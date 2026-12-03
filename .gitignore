@@ -1,0 +1,41 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# IDE and editor artifacts
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Testing and coverage caches
+.pytest_cache/
+.coverage
+htmlcov/
+.tempmediaStorage/
+
+# Environment and sensitive keys
+.env
+.env.local
+*.pem
+*.key
+
+# Large model checkpoints, archives & local legacy backup
+*.pt
+*.pth
+*.bin
+*.zip
+_archive_legacy_nckh/
+logs/

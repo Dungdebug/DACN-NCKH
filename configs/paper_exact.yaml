@@ -1,0 +1,27 @@
+# Cấu hình Phương án 2: Paper Exact Scale (arXiv:2512.24695v1 Section 9.1, 9.2, 9.3)
+preset: paper_exact
+
+scratch_hope:
+  vocab_size: 32000
+  d_model: 1280
+  n_layers: 22
+  n_heads: 16
+  d_ff: 1344
+  d_mem: 384
+  mem_chunk_size: 16
+  proj_chunk_size: 64
+  conv_kernel_size: 4
+  cms_num_levels: 4
+  cms_lowest_freq_chunk: 2048
+  cms_base_lr: 0.001
+  cms_variant: sequential
+
+pretrained_cms:
+  model_name_or_path: meta-llama/Llama-3.2-3B
+  cms_variant: independent
+  adapted_layers: all
+  memory_levels_to_test: [1, 2, 3, 4]
+  lowest_freq_chunks: [512, 2048, 8192]
+  cms_base_lr: 0.001
+  step_chunk_size: 128
+  context_lengths: [4096, 8192, 16384]

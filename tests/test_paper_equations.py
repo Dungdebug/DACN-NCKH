@@ -1,0 +1,328 @@
+"""
+Comprehensive Mathematical & Architectural Verification Suite for Nested Learning (arXiv:2512.24695v1).
+Tests every core equation and architectural invariant reported in the paper.
+"""
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import pytest
+
+from nested_learning.optimizers import (
+    DeltaGD,
+    dgd_step_matrix,
+    DeltaMomentumOptimizer,
+    DeepMomentumGD,
+    M3Optimizer,
+    newton_schulz_orthogonalize,
+)
+from nested_learning.cms import ContinuumMemorySystem, SwiGLUFFN
+from nested_learning.titans import DeepSelfReferentialTitans, CausalLocalConv1d
+from nested_learning.hope import HOPELanguageModel
+from nested_learning.hope.pretrained import _LayerFFNToCMSWrapper
+from nested_learning.configs import get_preset
+from nested_learning.experiments import run_figure4_toy_curvature
+
+
+def test_eq56_eq57_dgd_sherman_morrison_exactness():
+    """
+    Verifies Section 4.5 Equations (56)–(57) & Appendix C Equations (113)–(121):
+    `dgd_step_matrix` must match the exact closed-form minimizer of:
+        argmin_W  1/2 ||W x_t - u_t||_2^2 + 1/(2 eta) ||W - W_t||_F^2
+    where u_t = -grad_y L(W_t; x_t) and grad_W L = grad_y L @ x_t^T.
+    """
+    torch.manual_seed(0)
+    d_out, d_in = 12, 8
+    W_t = torch.randn(d_out, d_in, dtype=torch.float64)
+    x_t = F.normalize(torch.randn(d_in, dtype=torch.float64), p=2, dim=0)  # ||x_t||_2 = 1
+    grad_y = torch.randn(d_out, dtype=torch.float64)
+    u_t = -grad_y
+    grad_W = torch.outer(grad_y, x_t)
+    eta = 0.35
+
+    # Exact closed-form solution via matrix inverse: (W_t + eta u_t x_t^T) (I + eta x_t x_t^T)^{-1}
+    eye = torch.eye(d_in, dtype=torch.float64)
+    W_exact = (W_t + eta * torch.outer(u_t, x_t)) @ torch.linalg.inv(eye + eta * torch.outer(x_t, x_t))
+
+    # DGD Sherman-Morrison formula (Equation 57)
+    W_dgd = dgd_step_matrix(
+        weight=W_t,
+        grad_weight=grad_W,
+        layer_input=x_t.unsqueeze(0),
+        lr=eta,
+        retention=1.0,
+        normalize_input=False,
+    )
+    assert torch.allclose(W_exact, W_dgd, atol=1e-10)
+
+
+def test_delta_gd_optimizer_hooks_decrease_loss():
+    """Verifies DeltaGD PyTorch Optimizer with forward pre-hooks decreases regression loss."""
+    torch.manual_seed(1)
+    model = nn.Sequential(nn.Linear(16, 32), nn.SiLU(), nn.Linear(32, 4))
+    opt = DeltaGD(model.parameters(), lr=0.25, retention=1.0, normalize_input=True, input_decay_scale=0.01)
+    opt.register_model(model)
+
+    x = torch.randn(64, 16)
+    w_true = torch.randn(16, 4) * 0.5
+    y = torch.tanh(x @ w_true)
+    init_loss = F.mse_loss(model(x), y).item()
+    for _ in range(50):
+        opt.zero_grad()
+        loss = F.mse_loss(model(x), y)
+        loss.backward()
+        opt.step()
+    final_loss = F.mse_loss(model(x), y).item()
+    opt.remove_hooks()
+    assert final_loss < init_loss * 0.5
+
+
+def test_figure4_delta_momentum_and_dmgd():
+    """Verifies Equations (48)–(53): Delta Momentum converges faster on Figure 4 psi(r, theta), and DMGD works."""
+    res = run_figure4_toy_curvature(steps=250)
+    assert res["delta_momentum"]["final_loss"] <= res["standard_momentum"]["final_loss"]
+    assert res["delta_momentum"]["steps_to_1e-3"] <= res["standard_momentum"]["steps_to_1e-3"]
+
+    torch.manual_seed(2)
+    lin = nn.Linear(10, 2)
+    opt = DeepMomentumGD(lin.parameters(), lr=1e-2, inner_lr=5e-2, chunk_dim=10, output_nonlinearity="tanh")
+    x = torch.randn(32, 10)
+    y = torch.randn(32, 2)
+    l0 = F.mse_loss(lin(x), y).item()
+    for _ in range(20):
+        opt.zero_grad()
+        F.mse_loss(lin(x), y).backward()
+        opt.step()
+    assert F.mse_loss(lin(x), y).item() < l0
+
+
+def test_m3_optimizer_and_newton_schulz_orthogonality():
+    """
+    Verifies Section 4.2 Eq. (44) & Section 7.2 Algorithm 1 (M3 Optimizer):
+    - Both quintic and cubic_eq44 Newton-Schulz map random matrices close to semi-orthogonal (O O^T ~ I).
+    - M3 updates slow memory M^(2) strictly at multiples of `frequency`.
+    """
+    torch.manual_seed(3)
+    G = torch.randn(8, 16)
+    O_quin = newton_schulz_orthogonalize(G, steps=6, variant="quintic")
+    O_cubic = newton_schulz_orthogonalize(G, steps=12, variant="cubic_eq44", zeta=0.2)
+    eye = torch.eye(8)
+    # Semi-orthogonal rows have singular values clustered near 1
+    assert torch.norm(O_quin @ O_quin.T - eye) < 1.5
+    assert torch.norm(O_cubic @ O_cubic.T - eye) < 1.5
+
+    model = nn.Linear(12, 6, bias=False)
+    opt = M3Optimizer(model.parameters(), lr=5e-3, frequency=4, alpha=0.5)
+    x = torch.randn(16, 12)
+    y = torch.randn(16, 6)
+
+    for step_idx in range(1, 5):
+        opt.zero_grad()
+        F.mse_loss(model(x), y).backward()
+        opt.step()
+        st = opt.state[model.weight]
+        if step_idx < 4:
+            # Before step 4, slow momentum M^(2) has not fired yet!
+            assert torch.all(st["m2"] == 0.0)
+        else:
+            # At step 4 (t % frequency == 0), slow momentum M^(2) updates!
+            assert torch.norm(st["m2"]) > 0.0
+
+
+def test_eq71_exact_multi_step_gradient_accumulation():
+    """
+    CRITICAL TEST — Equation (71) (page 27):
+    Verifies that feeding 4 consecutive mini-chunks of 4 tokens (total 16 tokens) into a CMS
+    with chunk_sizes=[4, 16]:
+    1. Leaves Level 1 (C=16) weights STRICTLY UNCHANGED after steps 1, 2, 3 (tokens 4, 8, 12).
+    2. At step 4 (token 16), updates Level 1 using the EXACT accumulated gradient across ALL 4 mini-chunks
+       (not merely the 4th mini-chunk!).
+    """
+    torch.manual_seed(4)
+    cms_stream = ContinuumMemorySystem(
+        d_model=16,
+        d_ff=32,
+        num_levels=2,
+        chunk_sizes=[4, 16],
+        learning_rates=[0.0, 0.1],  # Freeze Level 0 so intermediate state is identical across chunks!
+        variant="sequential",
+        grad_reduction="mean",
+    )
+    cms_batch = ContinuumMemorySystem(
+        d_model=16,
+        d_ff=32,
+        num_levels=2,
+        chunk_sizes=[4, 16],
+        learning_rates=[0.0, 0.1],
+        variant="sequential",
+        grad_reduction="mean",
+    )
+    cms_batch.load_state_dict(cms_stream.state_dict())
+    cms_batch.save_initial_state()
+
+    x_full = torch.randn(1, 16, 16)
+    target_full = torch.randn(1, 16, 16)
+
+    init_lvl1_w = cms_stream.blocks[1].ffn.gate_proj.weight.detach().clone()
+
+    # Stream in 4 chunks of 4 tokens
+    for i in range(4):
+        x_sub = x_full[:, i * 4 : (i + 1) * 4, :]
+        t_sub = target_full[:, i * 4 : (i + 1) * 4, :]
+        y_sub = cms_stream(x_sub)
+        loss_sub = 0.5 * ((y_sub - t_sub) ** 2).mean()
+        updated = cms_stream.accumulate_and_step(loss_sub, num_tokens=4)
+        if i < 3:
+            assert 1 not in updated
+            assert torch.equal(cms_stream.blocks[1].ffn.gate_proj.weight, init_lvl1_w)
+        else:
+            assert 1 in updated
+
+    # Compare against single 16-token full-window gradient update!
+    y_all = cms_batch(x_full)
+    loss_all = 0.5 * ((y_all - target_full) ** 2).mean()
+    cms_batch.accumulate_and_step(loss_all, num_tokens=16)
+
+    for p_stream, p_batch in zip(cms_stream.blocks[1].parameters(), cms_batch.blocks[1].parameters()):
+        assert torch.allclose(p_stream, p_batch, atol=1e-6)
+
+
+def test_eq72_nested_cms_and_section7_3_pretrained_identity():
+    """
+    Verifies:
+    1. Equation (72) Nested CMS resets faster child level to theta_0 when slower level updates.
+    2. Section 7.3 Ad-hoc Level Stacking produces 100% bit-identical outputs to original SwiGLU MLP
+       across 1, 2, 3, and 4 levels when eta == 0 (zero representation jump!).
+    """
+    torch.manual_seed(5)
+    cms_nested = ContinuumMemorySystem(
+        d_model=16,
+        d_ff=32,
+        num_levels=2,
+        chunk_sizes=[4, 8],
+        learning_rates=[0.05, 0.05],
+        variant="nested",
+    )
+    init_fast_w = cms_nested.blocks[0].ffn.up_proj.weight.detach().clone()
+
+    # Step 1 (4 tokens): fast level 0 updates, slow level 1 does not
+    out1 = cms_nested(torch.randn(1, 4, 16))
+    cms_nested.accumulate_and_step(out1.pow(2).mean(), num_tokens=4)
+    assert not torch.equal(cms_nested.blocks[0].ffn.up_proj.weight, init_fast_w)
+
+    # Step 2 (4 more tokens -> 8 total): slow level 1 updates AND re-initializes fast level 0 to theta_0!
+    out2 = cms_nested(torch.randn(1, 4, 16))
+    cms_nested.accumulate_and_step(out2.pow(2).mean(), num_tokens=4)
+    assert torch.allclose(cms_nested.blocks[0].ffn.up_proj.weight, init_fast_w, atol=1e-7)
+
+    # Section 7.3 Pre-trained SwiGLU identity test across k=1,2,3,4
+    orig_mlp = SwiGLUFFN(d_model=32, d_ff=64, bias=False)
+    norm_layer = nn.RMSNorm(32) if hasattr(nn, "RMSNorm") else nn.LayerNorm(32)
+    x_test = torch.randn(2, 10, 32)
+    expected = orig_mlp(norm_layer(x_test))
+
+    for k in (1, 2, 3, 4):
+        wrapper = _LayerFFNToCMSWrapper(
+            orig_mlp=orig_mlp,
+            post_attn_norm=norm_layer,
+            d_model=32,
+            d_ff=64,
+            num_levels=k,
+            chunk_sizes=None,
+            lowest_freq_chunk=64,
+            learning_rates=None,
+            base_lr=0.0,
+            variant="independent",
+            inner_optimizer="sgd",
+        )
+        actual = wrapper(norm_layer(x_test))
+        assert torch.allclose(expected, actual, atol=1e-6), f"Mismatch for k={k} levels!"
+
+
+def test_self_referential_titans_causality_and_meta_gradients():
+    """
+    Verifies Section 8.1–8.3:
+    1. CausalLocalConv1d(k=4) + DeepSelfReferentialTitans is strictly causal within and across chunks.
+    2. Outer-loop gradients flow cleanly into ALL 6 meta-learned initial states M_{square, 0}
+       (square in {k, v, q, eta, alpha, memory}).
+    3. Linear recurrent variants Eq. (92) and Eq. (93) execute cleanly.
+    """
+    torch.manual_seed(6)
+    titans = DeepSelfReferentialTitans(
+        d_model=32,
+        d_mem=16,
+        mem_chunk_size=1,  # Token-by-token online mode (Eq. 86–88)
+        proj_chunk_size=1,
+        conv_kernel_size=4,
+    )
+
+    x1 = torch.randn(2, 12, 32)
+    x2 = x1.clone()
+    x2[:, 7:, :] += 5.0  # Perturb future tokens t >= 7
+
+    y1, _ = titans(x1)
+    y2, _ = titans(x2)
+    # Strict causality: tokens 0..6 must be completely unaffected by perturbations at t >= 7!
+    assert torch.allclose(y1[:, :7, :], y2[:, :7, :], atol=1e-6)
+
+    # Outer-loop backpropagation to meta-learned initial states M_{square, 0}
+    titans_chunk = DeepSelfReferentialTitans(d_model=32, d_mem=16, mem_chunk_size=4, proj_chunk_size=4)
+    out, _ = titans_chunk(torch.randn(2, 12, 32))
+    loss = out.pow(2).mean()
+    loss.backward()
+
+    for sq_name, mem_mod in titans_chunk.memories.items():
+        assert mem_mod.w1_init.grad is not None, f"Missing outer grad on {sq_name}.w1_init"
+        assert mem_mod.w2_init.grad is not None, f"Missing outer grad on {sq_name}.w2_init"
+
+    # Linear matrix-valued variants (Eq. 92 & Eq. 93)
+    for arch in ("linear_l2", "linear_dot"):
+        t_lin = DeepSelfReferentialTitans(d_model=16, memory_arch=arch, mem_chunk_size=4, proj_chunk_size=4)
+        y_lin, _ = t_lin(torch.randn(2, 8, 16))
+        assert y_lin.shape == (2, 8, 16)
+
+
+def test_hope_hope_attention_and_dual_presets():
+    """
+    Verifies full HOPE, Hope-Attention, streaming CMS updates, and meta-device instantiation
+    of both `small_gpu` and `paper_exact` (760M+ scale) presets.
+    """
+    torch.manual_seed(7)
+    for arch in ("hope", "hope_attention", "transformer"):
+        model = HOPELanguageModel(
+            vocab_size=64,
+            d_model=32,
+            n_layers=2,
+            n_heads=4,
+            d_ff=64,
+            architecture=arch,
+            cms_num_levels=3,
+            cms_lowest_freq_chunk=16,
+            mem_chunk_size=4,
+            proj_chunk_size=4,
+        )
+        ids = torch.randint(0, 64, (1, 24))
+        stats = model.stream_sequence_online(ids, step_chunk_size=4, update_cms=True)
+        assert stats["tokens_processed"] == 23
+        assert stats["perplexity"] > 1.0
+
+    # Verify both presets instantiate cleanly (paper_exact on meta device)
+    p_small = get_preset("small_gpu")
+    p_exact = get_preset("paper_exact")
+    assert p_exact.pretrained_cms.lowest_freq_chunks == [512, 2048, 8192]
+    assert p_small.pretrained_cms.model_name_or_path == "HuggingFaceTB/SmolLM2-135M"
+
+    with torch.device("meta"):
+        sc = p_exact.scratch_hope
+        m_exact = HOPELanguageModel(
+            vocab_size=sc.vocab_size,
+            d_model=sc.d_model,
+            n_layers=sc.n_layers,
+            n_heads=sc.n_heads,
+            d_ff=sc.d_ff,
+            d_mem=sc.d_mem,
+            architecture="hope",
+            cms_num_levels=sc.cms_num_levels,
+            cms_lowest_freq_chunk=sc.cms_lowest_freq_chunk,
+        )
+        assert m_exact.count_parameters()["total"] > 700_000_000

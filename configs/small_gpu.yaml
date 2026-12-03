@@ -1,0 +1,27 @@
+# Cấu hình Phương án 1: Small GPU (~4GB VRAM: RTX 3050 / GTX 1650 Ti) hoặc CPU
+preset: small_gpu
+
+scratch_hope:
+  vocab_size: 2048
+  d_model: 192
+  n_layers: 4
+  n_heads: 4
+  d_ff: 512
+  d_mem: 96
+  mem_chunk_size: 16
+  proj_chunk_size: 16
+  conv_kernel_size: 4
+  cms_num_levels: 3
+  cms_lowest_freq_chunk: 64
+  cms_base_lr: 0.005
+  cms_variant: sequential
+
+pretrained_cms:
+  model_name_or_path: HuggingFaceTB/SmolLM2-135M
+  cms_variant: independent
+  adapted_layers: all
+  memory_levels_to_test: [1, 2, 3, 4]
+  lowest_freq_chunks: [64, 128, 256]
+  cms_base_lr: 0.002
+  step_chunk_size: 32
+  context_lengths: [256, 512, 1024]

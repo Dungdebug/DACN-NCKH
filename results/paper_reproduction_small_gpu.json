@@ -1,0 +1,123 @@
+{
+  "paper": "Nested Learning: The Illusion of Deep Learning Architecture (arXiv:2512.24695v1)",
+  "preset": "small_gpu",
+  "hardware": {
+    "cuda_available": true,
+    "device_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "vram_gb": 4.0,
+    "recommended_preset": "small_gpu"
+  },
+  "architecture_inspection": {
+    "preset": "small_gpu",
+    "title": "Phương án 1: Small GPU / Local Runnable (RTX 3050 / GTX 1650 Ti ~4GB VRAM hoặc CPU)",
+    "description": "Giữ nguyên 100% phương trình toán học của bài báo (DGD, M3, CMS Eq. 70-74, §7.3, Self-Referential Titans Eq. 83-97) nhưng dùng SmolLM2-135M và HOPE cỡ nhỏ để chạy trực tiếp ngay trên laptop GPU 4GB VRAM hoặc CPU.",
+    "scratch_hope_config": {
+      "vocab_size": 2048,
+      "d_model": 192,
+      "n_layers": 4,
+      "n_heads": 4,
+      "d_ff": 512,
+      "d_mem": 96,
+      "mem_chunk_size": 16,
+      "proj_chunk_size": 16,
+      "conv_kernel_size": 4,
+      "cms_num_levels": 3,
+      "cms_lowest_freq_chunk": 64,
+      "cms_base_lr": 0.005,
+      "cms_variant": "sequential"
+    },
+    "pretrained_cms_config": {
+      "model_name_or_path": "HuggingFaceTB/SmolLM2-135M",
+      "fallback_models": [
+        "HuggingFaceTB/SmolLM2-360M"
+      ],
+      "cms_variant": "independent",
+      "adapted_layers": "all",
+      "memory_levels_to_test": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "lowest_freq_chunks": [
+        64,
+        128,
+        256
+      ],
+      "cms_base_lr": 0.002,
+      "step_chunk_size": 32,
+      "context_lengths": [
+        256,
+        512,
+        1024
+      ],
+      "min_recommended_vram_gb": 2.0
+    },
+    "extra_scales": {},
+    "scratch_hope_parameter_counts": {
+      "total": 5418632,
+      "cms": 3543552,
+      "non_cms": 1875080
+    }
+  },
+  "experiments": {
+    "figure7_cms_levels": {
+      "status": "completed",
+      "preset": "small_gpu",
+      "backbone": "HuggingFaceTB/SmolLM2-135M",
+      "results_by_level": [
+        {
+          "memory_levels": 1,
+          "mode": "ICL Baseline (Section 7.3 eta=0)",
+          "lowest_freq_chunk": 64,
+          "chunk_schedule": [
+            64
+          ],
+          "qasper_perplexity": 70.3876,
+          "mkniah_target_prob": 0.465931,
+          "mkniah_prefix_acc_pct": 50.0
+        },
+        {
+          "memory_levels": 2,
+          "mode": "Hope-Attention (2-level CMS)",
+          "lowest_freq_chunk": 64,
+          "chunk_schedule": [
+            32,
+            64
+          ],
+          "qasper_perplexity": 70.3504,
+          "mkniah_target_prob": 0.468148,
+          "mkniah_prefix_acc_pct": 50.0
+        },
+        {
+          "memory_levels": 3,
+          "mode": "Hope-Attention (3-level CMS)",
+          "lowest_freq_chunk": 64,
+          "chunk_schedule": [
+            16,
+            32,
+            64
+          ],
+          "qasper_perplexity": 70.3539,
+          "mkniah_target_prob": 0.468221,
+          "mkniah_prefix_acc_pct": 50.0
+        },
+        {
+          "memory_levels": 4,
+          "mode": "Hope-Attention (4-level CMS)",
+          "lowest_freq_chunk": 64,
+          "chunk_schedule": [
+            8,
+            16,
+            32,
+            64
+          ],
+          "qasper_perplexity": 70.3587,
+          "mkniah_target_prob": 0.467966,
+          "mkniah_prefix_acc_pct": 50.0
+        }
+      ]
+    }
+  },
+  "elapsed_seconds": 150.18
+}

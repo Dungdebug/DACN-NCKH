@@ -1,0 +1,87 @@
+{
+  "paper": "Nested Learning: The Illusion of Deep Learning Architecture (arXiv:2512.24695v1)",
+  "preset": "paper_exact",
+  "hardware": {
+    "cuda_available": true,
+    "device_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "vram_gb": 4.0,
+    "recommended_preset": "small_gpu"
+  },
+  "architecture_inspection": {
+    "preset": "paper_exact",
+    "title": "Phương án 2: Paper Exact Scale (Llama-3 3B/8B, HOPE 760M/1.3B, Context 4K–16K)",
+    "description": "Cấu hình khớp nguyên bản các thông số quy mô lớn trong bài báo arXiv:2512.24695v1: Llama-3-3B / Llama-3-8B cho Continual Learning & Figure 7 (Lowest Freq = 512, 2K, 8K; NIAH 4K-16K), và HOPE 760M / 1.3B với vocab 32K cho Language Modeling (Table 2).",
+    "scratch_hope_config": {
+      "vocab_size": 32000,
+      "d_model": 1280,
+      "n_layers": 22,
+      "n_heads": 16,
+      "d_ff": 1344,
+      "d_mem": 384,
+      "mem_chunk_size": 16,
+      "proj_chunk_size": 64,
+      "conv_kernel_size": 4,
+      "cms_num_levels": 4,
+      "cms_lowest_freq_chunk": 2048,
+      "cms_base_lr": 0.001,
+      "cms_variant": "sequential"
+    },
+    "pretrained_cms_config": {
+      "model_name_or_path": "meta-llama/Llama-3.2-3B",
+      "fallback_models": [
+        "meta-llama/Meta-Llama-3-8B",
+        "meta-llama/Llama-3.1-8B"
+      ],
+      "cms_variant": "independent",
+      "adapted_layers": "all",
+      "memory_levels_to_test": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "lowest_freq_chunks": [
+        512,
+        2048,
+        8192
+      ],
+      "cms_base_lr": 0.001,
+      "step_chunk_size": 128,
+      "context_lengths": [
+        4096,
+        8192,
+        16384
+      ],
+      "min_recommended_vram_gb": 16.0
+    },
+    "extra_scales": {
+      "hope_760m": {
+        "vocab_size": 32000,
+        "d_model": 1280,
+        "n_layers": 22,
+        "n_heads": 16,
+        "d_ff": 1344,
+        "d_mem": 384,
+        "cms_num_levels": 4,
+        "training_tokens": "30B (FineWeb-Edu + long-context)"
+      },
+      "hope_1_3b": {
+        "vocab_size": 32000,
+        "d_model": 1536,
+        "n_layers": 24,
+        "n_heads": 16,
+        "d_ff": 1664,
+        "d_mem": 512,
+        "cms_num_levels": 4,
+        "training_tokens": "100B (FineWeb-Edu + long-context)"
+      }
+    },
+    "scratch_hope_parameter_counts": {
+      "total": 769546284,
+      "cms": 454389760,
+      "non_cms": 315156524
+    }
+  },
+  "experiments": {},
+  "elapsed_seconds": 0.17
+}
