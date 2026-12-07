@@ -11,12 +11,99 @@ Supports BOTH:
 """
 
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+import json
 import math
+import os
+import struct
+import sys
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from nested_learning.cms.continuum_memory import ContinuumMemorySystem
+
+
+_SAFETENSORS_DTYPE_MAP: Dict[str, torch.dtype] = {
+    "F32": torch.float32,
+    "F16": torch.float16,
+    "BF16": torch.bfloat16,
+    "I64": torch.int64,
+    "I32": torch.int32,
+    "I16": torch.int16,
+    "I8": torch.int8,
+    "U8": torch.uint8,
+    "BOOL": torch.bool,
+}
+
+
+def _read_single_safetensors_pure(path: str, target_dtype: torch.dtype) -> Dict[str, torch.Tensor]:
+    """Pure-Python binary safetensors reader avoiding C-extension ABI crashes on Python 3.15+."""
+    with open(path, "rb") as f:
+        header_len = struct.unpack("<Q", f.read(8))[0]
+        header = json.loads(f.read(header_len).decode("utf-8"))
+        raw = memoryview(f.read())
+    sd: Dict[str, torch.Tensor] = {}
+    for k, meta in header.items():
+        if k == "__metadata__":
+            continue
+        dt = _SAFETENSORS_DTYPE_MAP[meta["dtype"]]
+        s, e = meta["data_offsets"]
+        t = torch.frombuffer(bytearray(raw[s:e]), dtype=dt).reshape(meta["shape"])
+        sd[k] = t.to(target_dtype) if t.is_floating_point() else t
+    return sd
+
+
+def _load_hf_causal_lm_safe(
+    model_name_or_path: str,
+    torch_dtype: torch.dtype,
+    device_obj: torch.device,
+) -> nn.Module:
+    """
+    Loads a HuggingFace CausalLM safely across Python 3.10–3.15 and Transformers v4/v5.
+    On Python >= 3.15 (where safetensors cp310-abi3 Rust extension can hit an access violation),
+    uses the pure-Python safetensors loader directly into `AutoModelForCausalLM.from_config`.
+    """
+    from transformers import AutoConfig, AutoModelForCausalLM
+    from huggingface_hub import hf_hub_download
+
+    if sys.version_info >= (3, 15):
+        try:
+            cfg = AutoConfig.from_pretrained(model_name_or_path, local_files_only=True)
+            local_only = True
+        except Exception:
+            cfg = AutoConfig.from_pretrained(model_name_or_path)
+            local_only = False
+
+        # Try single model.safetensors first, then sharded index
+        sd: Dict[str, torch.Tensor] = {}
+        try:
+            st_path = hf_hub_download(model_name_or_path, "model.safetensors", local_files_only=local_only)
+            sd = _read_single_safetensors_pure(st_path, target_dtype=torch_dtype)
+        except Exception:
+            idx_path = hf_hub_download(model_name_or_path, "model.safetensors.index.json", local_files_only=local_only)
+            index_data = json.loads(open(idx_path, "r", encoding="utf-8").read())
+            for shard_name in sorted(set(index_data["weight_map"].values())):
+                shard_path = hf_hub_download(model_name_or_path, shard_name, local_files_only=local_only)
+                sd.update(_read_single_safetensors_pure(shard_path, target_dtype=torch_dtype))
+
+        model = AutoModelForCausalLM.from_config(cfg)
+        model.to(dtype=torch_dtype)
+        model.load_state_dict(sd, strict=False)
+        if hasattr(model, "tie_weights"):
+            model.tie_weights()
+        return model.to(device_obj)
+
+    try:
+        return AutoModelForCausalLM.from_pretrained(
+            model_name_or_path,
+            dtype=torch_dtype,
+            local_files_only=True,
+        ).to(device_obj)
+    except Exception:
+        return AutoModelForCausalLM.from_pretrained(
+            model_name_or_path,
+            dtype=torch_dtype,
+        ).to(device_obj)
 
 
 class _LayerFFNToCMSWrapper(nn.Module):
@@ -137,17 +224,11 @@ class PretrainedCMSLanguageModel(nn.Module):
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
 
-        try:
-            self.backbone = AutoModelForCausalLM.from_pretrained(
-                model_name_or_path,
-                torch_dtype=torch_dtype,
-                local_files_only=True,
-            ).to(self.device_obj)
-        except Exception:
-            self.backbone = AutoModelForCausalLM.from_pretrained(
-                model_name_or_path,
-                torch_dtype=torch_dtype,
-            ).to(self.device_obj)
+        self.backbone = _load_hf_causal_lm_safe(
+            model_name_or_path=model_name_or_path,
+            torch_dtype=torch_dtype,
+            device_obj=self.device_obj,
+        )
 
         # Freeze non-CMS parameters (attention, embeddings, norms, lm_head) during online CMS updates
         for p in self.backbone.parameters():
@@ -239,9 +320,16 @@ class PretrainedCMSLanguageModel(nn.Module):
 
     @staticmethod
     def _detach_past_key_values(past_kv: Any) -> Any:
-        """Detaches KV-cache tensors across chunks so autograd only backpropagates within current chunk."""
+        """Detaches KV-cache tensors across chunks (supports Transformers v4 & v5 DynamicCache)."""
         if past_kv is None:
             return None
+        if hasattr(past_kv, "layers"):
+            for layer_cache in past_kv.layers:
+                if hasattr(layer_cache, "keys") and isinstance(layer_cache.keys, torch.Tensor):
+                    layer_cache.keys = layer_cache.keys.detach()
+                if hasattr(layer_cache, "values") and isinstance(layer_cache.values, torch.Tensor):
+                    layer_cache.values = layer_cache.values.detach()
+            return past_kv
         if hasattr(past_kv, "key_cache") and hasattr(past_kv, "value_cache"):
             for i in range(len(past_kv.key_cache)):
                 past_kv.key_cache[i] = past_kv.key_cache[i].detach()

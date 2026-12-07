@@ -158,6 +158,7 @@ class DeepSelfReferentialTitans(nn.Module):
         max_inner_lr: float = 0.1,
         inner_momentum: float = 0.9,
         # Table 6 Ablation switches (all True = full HOPE)
+        self_referential: bool = True,  # False -> Standard Titans baseline (Section 8.1, Eq. 76-78)
         use_dgd: bool = True,
         use_momentum: bool = True,
         use_weight_decay: bool = True,
@@ -175,13 +176,14 @@ class DeepSelfReferentialTitans(nn.Module):
         self.memory_arch = memory_arch
         self.max_inner_lr = max_inner_lr
         self.inner_momentum = inner_momentum
+        self.self_referential = self_referential
 
         self.use_dgd = use_dgd
         self.use_momentum = use_momentum
         self.use_weight_decay = use_weight_decay
-        self.adaptive_k = adaptive_k
-        self.adaptive_v = adaptive_v
-        self.adaptive_q = adaptive_q
+        self.adaptive_k = adaptive_k and self_referential
+        self.adaptive_v = adaptive_v and self_referential
+        self.adaptive_q = adaptive_q and self_referential
         self.use_conv = use_conv
         self.l2_norm_qk = l2_norm_qk
 
@@ -397,7 +399,11 @@ class DeepSelfReferentialTitans(nn.Module):
         step_c = min(self.mem_chunk_size, self.proj_chunk_size)
         outputs = []
 
-        # Pending chunk buffers when proj_chunk_size > mem_chunk_size (or vice-versa)
+        # Pending chunk buffers so dual chunk sizes (Section 8.2: mem_chunk_size != proj_chunk_size)
+        # accumulate ALL tokens across each memory's full chunk window before updating!
+        mem_buf: Dict[str, list] = {"k": [], "v": [], "eta": [], "alpha": []}
+        proj_buf: Dict[str, list] = {"k": [], "v": [], "eta": [], "alpha": []}
+
         for start in range(0, T, step_c):
             end = min(start + step_c, T)
             x_c = x_conv[:, start:end, :]  # (B, c_len, D)
@@ -420,8 +426,8 @@ class DeepSelfReferentialTitans(nn.Module):
                     k_t = F.normalize(k_t, p=2, dim=-1, eps=1e-6)
                     q_t = F.normalize(q_t, p=2, dim=-1, eps=1e-6)
 
-                h_eta = Residual2LayerMemoryInit.apply_functional(x_c, *fw["eta"])
-                h_alpha = Residual2LayerMemoryInit.apply_functional(x_c, *fw["alpha"])
+                h_eta = Residual2LayerMemoryInit.apply_functional(x_c, *fw["eta"]) if self.self_referential else x_c
+                h_alpha = Residual2LayerMemoryInit.apply_functional(x_c, *fw["alpha"]) if self.self_referential else x_c
 
                 eta_t = self.max_inner_lr * torch.sigmoid(self.eta_head(h_eta))  # (B, c_len, 1)
                 alpha_t = torch.sigmoid(self.alpha_head(h_alpha))                # (B, c_len, 1)
@@ -430,33 +436,63 @@ class DeepSelfReferentialTitans(nn.Module):
                 o_t = Residual2LayerMemoryInit.apply_functional(q_t, *fw["memory"])
                 outputs.append(o_t)
 
-                # Equation (87)/(90)/(95): Self-generated target values v_hat_{square, t} = M_{square, prev}(v_t)
+                # Buffer current mini-chunk for both memory and projection chunk windows (Section 8.2, Eq. 90)
+                mem_buf["k"].append(k_t)
+                mem_buf["v"].append(v_t)
+                mem_buf["eta"].append(eta_t)
+                mem_buf["alpha"].append(alpha_t)
+
+                proj_buf["k"].append(k_t)
+                proj_buf["v"].append(v_t)
+                proj_buf["eta"].append(eta_t)
+                proj_buf["alpha"].append(alpha_t)
+
                 new_tokens_pos = state["step"] + (end - start)
 
                 # Update M_memory when reaching mem_chunk_size boundary (or end of sequence)
                 if (new_tokens_pos % self.mem_chunk_size == 0) or (end == T):
-                    v_hat_mem = Residual2LayerMemoryInit.apply_functional(v_t, *fw["memory"])
+                    k_mem = torch.cat(mem_buf["k"], dim=1) if len(mem_buf["k"]) > 1 else mem_buf["k"][0]
+                    v_mem = torch.cat(mem_buf["v"], dim=1) if len(mem_buf["v"]) > 1 else mem_buf["v"][0]
+                    eta_mem = torch.cat(mem_buf["eta"], dim=1) if len(mem_buf["eta"]) > 1 else mem_buf["eta"][0]
+                    alpha_mem = torch.cat(mem_buf["alpha"], dim=1) if len(mem_buf["alpha"]) > 1 else mem_buf["alpha"][0]
+
+                    # Self-generated target (Eq. 87) when self_referential=True, else raw v_t (standard Titans Eq. 77)
+                    v_hat_mem = (
+                        Residual2LayerMemoryInit.apply_functional(v_mem, *fw["memory"])
+                        if self.self_referential
+                        else v_mem
+                    )
                     w1_m, w2_m, m1_m, m2_m = self._update_mlp_memory_chunk(
-                        *fw["memory"], *mw["memory"], k_t, v_hat_mem, eta_t, alpha_t
+                        *fw["memory"], *mw["memory"], k_mem, v_hat_mem, eta_mem, alpha_mem
                     )
                     fw["memory"] = (w1_m, w2_m)
                     mw["memory"] = (m1_m, m2_m)
+                    for key in mem_buf:
+                        mem_buf[key].clear()
 
                 # Update projection/control memories {k, v, q, eta, alpha} at proj_chunk_size boundary
                 if (new_tokens_pos % self.proj_chunk_size == 0) or (end == T):
-                    for sq in ("k", "v", "q", "eta", "alpha"):
-                        if sq == "k" and not self.adaptive_k:
-                            continue
-                        if sq == "v" and not self.adaptive_v:
-                            continue
-                        if sq == "q" and not self.adaptive_q:
-                            continue
-                        v_hat_sq = Residual2LayerMemoryInit.apply_functional(v_t, *fw[sq])
-                        w1_s, w2_s, m1_s, m2_s = self._update_mlp_memory_chunk(
-                            *fw[sq], *mw[sq], k_t, v_hat_sq, eta_t, alpha_t
-                        )
-                        fw[sq] = (w1_s, w2_s)
-                        mw[sq] = (m1_s, m2_s)
+                    if self.self_referential:
+                        k_proj = torch.cat(proj_buf["k"], dim=1) if len(proj_buf["k"]) > 1 else proj_buf["k"][0]
+                        v_proj = torch.cat(proj_buf["v"], dim=1) if len(proj_buf["v"]) > 1 else proj_buf["v"][0]
+                        eta_proj = torch.cat(proj_buf["eta"], dim=1) if len(proj_buf["eta"]) > 1 else proj_buf["eta"][0]
+                        alpha_proj = torch.cat(proj_buf["alpha"], dim=1) if len(proj_buf["alpha"]) > 1 else proj_buf["alpha"][0]
+
+                        for sq in ("k", "v", "q", "eta", "alpha"):
+                            if sq == "k" and not self.adaptive_k:
+                                continue
+                            if sq == "v" and not self.adaptive_v:
+                                continue
+                            if sq == "q" and not self.adaptive_q:
+                                continue
+                            v_hat_sq = Residual2LayerMemoryInit.apply_functional(v_proj, *fw[sq])
+                            w1_s, w2_s, m1_s, m2_s = self._update_mlp_memory_chunk(
+                                *fw[sq], *mw[sq], k_proj, v_hat_sq, eta_proj, alpha_proj
+                            )
+                            fw[sq] = (w1_s, w2_s)
+                            mw[sq] = (m1_s, m2_s)
+                    for key in proj_buf:
+                        proj_buf[key].clear()
 
                 state["step"] = new_tokens_pos
 
@@ -473,28 +509,58 @@ class DeepSelfReferentialTitans(nn.Module):
                     k_t = F.normalize(k_t, p=2, dim=-1, eps=1e-6)
                     q_t = F.normalize(q_t, p=2, dim=-1, eps=1e-6)
 
-                h_eta = torch.bmm(x_c, fm["eta"].transpose(1, 2))
-                h_alpha = torch.bmm(x_c, fm["alpha"].transpose(1, 2))
+                h_eta = torch.bmm(x_c, fm["eta"].transpose(1, 2)) if self.self_referential else x_c
+                h_alpha = torch.bmm(x_c, fm["alpha"].transpose(1, 2)) if self.self_referential else x_c
                 eta_t = self.max_inner_lr * torch.sigmoid(self.eta_head(h_eta))
                 alpha_t = torch.sigmoid(self.alpha_head(h_alpha))
 
                 o_t = torch.bmm(q_t, fm["memory"].transpose(1, 2))
                 outputs.append(o_t)
 
+                mem_buf["k"].append(k_t)
+                mem_buf["v"].append(v_t)
+                mem_buf["eta"].append(eta_t)
+                mem_buf["alpha"].append(alpha_t)
+
+                proj_buf["k"].append(k_t)
+                proj_buf["v"].append(v_t)
+                proj_buf["eta"].append(eta_t)
+                proj_buf["alpha"].append(alpha_t)
+
                 new_tokens_pos = state["step"] + (end - start)
                 if (new_tokens_pos % self.mem_chunk_size == 0) or (end == T):
-                    v_hat_mem = torch.bmm(v_t, fm["memory"].transpose(1, 2))
-                    fm["memory"], mm["memory"] = self._update_linear_memory_chunk(
-                        fm["memory"], mm["memory"], k_t, v_hat_mem, eta_t, alpha_t
+                    k_mem = torch.cat(mem_buf["k"], dim=1) if len(mem_buf["k"]) > 1 else mem_buf["k"][0]
+                    v_mem = torch.cat(mem_buf["v"], dim=1) if len(mem_buf["v"]) > 1 else mem_buf["v"][0]
+                    eta_mem = torch.cat(mem_buf["eta"], dim=1) if len(mem_buf["eta"]) > 1 else mem_buf["eta"][0]
+                    alpha_mem = torch.cat(mem_buf["alpha"], dim=1) if len(mem_buf["alpha"]) > 1 else mem_buf["alpha"][0]
+
+                    v_hat_mem = (
+                        torch.bmm(v_mem, fm["memory"].transpose(1, 2))
+                        if self.self_referential
+                        else v_mem
                     )
+                    fm["memory"], mm["memory"] = self._update_linear_memory_chunk(
+                        fm["memory"], mm["memory"], k_mem, v_hat_mem, eta_mem, alpha_mem
+                    )
+                    for key in mem_buf:
+                        mem_buf[key].clear()
+
                 if (new_tokens_pos % self.proj_chunk_size == 0) or (end == T):
-                    for sq in ("k", "v", "q", "eta", "alpha"):
-                        if (sq == "k" and not self.adaptive_k) or (sq == "v" and not self.adaptive_v) or (sq == "q" and not self.adaptive_q):
-                            continue
-                        v_hat_sq = torch.bmm(v_t, fm[sq].transpose(1, 2))
-                        fm[sq], mm[sq] = self._update_linear_memory_chunk(
-                            fm[sq], mm[sq], k_t, v_hat_sq, eta_t, alpha_t
-                        )
+                    if self.self_referential:
+                        k_proj = torch.cat(proj_buf["k"], dim=1) if len(proj_buf["k"]) > 1 else proj_buf["k"][0]
+                        v_proj = torch.cat(proj_buf["v"], dim=1) if len(proj_buf["v"]) > 1 else proj_buf["v"][0]
+                        eta_proj = torch.cat(proj_buf["eta"], dim=1) if len(proj_buf["eta"]) > 1 else proj_buf["eta"][0]
+                        alpha_proj = torch.cat(proj_buf["alpha"], dim=1) if len(proj_buf["alpha"]) > 1 else proj_buf["alpha"][0]
+
+                        for sq in ("k", "v", "q", "eta", "alpha"):
+                            if (sq == "k" and not self.adaptive_k) or (sq == "v" and not self.adaptive_v) or (sq == "q" and not self.adaptive_q):
+                                continue
+                            v_hat_sq = torch.bmm(v_proj, fm[sq].transpose(1, 2))
+                            fm[sq], mm[sq] = self._update_linear_memory_chunk(
+                                fm[sq], mm[sq], k_proj, v_hat_sq, eta_proj, alpha_proj
+                            )
+                    for key in proj_buf:
+                        proj_buf[key].clear()
                 state["step"] = new_tokens_pos
 
         out_seq = torch.cat(outputs, dim=1)  # (B, T, D)

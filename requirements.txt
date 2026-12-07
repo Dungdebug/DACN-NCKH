@@ -1,0 +1,7 @@
+# Core dependencies for Nested Learning (arXiv:2512.24695v1) Reproduction
+torch>=2.2.0
+pyyaml>=6.0
+transformers>=4.44.0
+accelerate>=0.33.0
+pytest>=8.0.0
+numpy>=1.26.0

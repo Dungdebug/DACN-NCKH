@@ -221,8 +221,114 @@ class M3Optimizer(Optimizer):
                 else:
                     combined = (m1 / b1_corr) + alpha * o2_cached
 
-                # Parameter update (Algorithm 1 Line 10): Theta_t <- Theta_{t-1} - lr * (O^(1) + alpha O^(2)) / (sqrt(V_t) + eps)
-                denom = torch.sqrt(v_hat) + eps
+                # Parameter update (Algorithm 1 Line 10 & Appendix B Eq. 102/105):
+                # Theta_t <- Theta_{t-1} - lr * (O^(1) + alpha O^(2)) / (sqrt(V_t + lambda I) + eps)
+                # Isotropic variance floor prevents orthogonalized entries from blowing up on near-zero grad coordinates.
+                if p.ndim >= 2:
+                    v_damped = v_hat + 0.05 * v_hat.mean()
+                else:
+                    v_damped = v_hat
+                denom = torch.sqrt(v_damped) + eps
                 p.addcdiv_(combined, denom, value=-lr)
 
         return loss
+
+
+class MuonOptimizer(Optimizer):
+    """
+    Exact Muon Optimizer (Jordan et al. 2024; Paper Section 4.2, Equation 42, page 17):
+        m_{t+1} = alpha * m_t - lr * grad L(W_t; x_{t+1})
+        W_{t+1} = W_t + NewtonSchulz_T(m_{t+1})
+
+    Used as a primary baseline alongside AdamW in Section 9.7 (Figure 11 & Figure 12).
+    """
+
+    def __init__(
+        self,
+        params: Iterable[torch.nn.Parameter],
+        lr: float = 1e-2,
+        momentum: float = 0.9,
+        ns_steps: int = 5,
+        ns_variant: str = "quintic",
+        weight_decay: float = 0.0,
+        eps: float = 1e-8,
+    ):
+        defaults = dict(
+            lr=lr,
+            momentum=momentum,
+            ns_steps=ns_steps,
+            ns_variant=ns_variant,
+            weight_decay=weight_decay,
+            eps=eps,
+        )
+        super().__init__(params, defaults)
+
+    @torch.no_grad()
+    def step(self, closure: Optional[Callable[[], torch.Tensor]] = None) -> Optional[torch.Tensor]:
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+
+        for group in self.param_groups:
+            lr = group["lr"]
+            beta = group["momentum"]
+            ns_steps = group["ns_steps"]
+            ns_variant = group["ns_variant"]
+            wd = group["weight_decay"]
+            eps = group["eps"]
+
+            for p in group["params"]:
+                if p.grad is None:
+                    continue
+                g = p.grad
+                state = self.state[p]
+                if "momentum_buffer" not in state:
+                    state["momentum_buffer"] = torch.zeros_like(p)
+
+                if wd != 0.0:
+                    p.mul_(1.0 - lr * wd)
+
+                m = state["momentum_buffer"]
+                m.mul_(beta).add_(g)
+
+                if p.ndim >= 2:
+                    o_unit = newton_schulz_orthogonalize(m, steps=ns_steps, variant=ns_variant)
+                    # RMS-matched scaling following Muon practice: sqrt(max(1, rows/cols))
+                    scale = max(1.0, p.shape[0] / float(max(1, p.numel() // p.shape[0]))) ** 0.5
+                    p.add_(o_unit, alpha=-lr * scale)
+                else:
+                    p.add_(m / (m.norm() + eps), alpha=-lr)
+
+        return loss
+
+
+class AdaMuonOptimizer(M3Optimizer):
+    """
+    AdaMuon Optimizer (Si et al. 2025; benchmarked in Paper Section 9.7, Figure 12, page 40).
+    Combines single-scale Newton-Schulz orthogonalized momentum with Adam's second-moment
+    adaptive denominator sqrt(V_t) + eps (equivalent to M3 with slow-memory weight alpha = 0).
+    """
+
+    def __init__(
+        self,
+        params: Iterable[torch.nn.Parameter],
+        lr: float = 1e-3,
+        betas: tuple = (0.1, 0.01),
+        ns_steps: int = 5,
+        ns_variant: str = "quintic",
+        weight_decay: float = 0.0,
+        eps: float = 1e-8,
+    ):
+        super().__init__(
+            params=params,
+            lr=lr,
+            betas=(betas[0], betas[1], 0.1),
+            alpha=0.0,
+            frequency=1,
+            ns_steps=ns_steps,
+            ns_variant=ns_variant,
+            ema_mode=True,
+            weight_decay=weight_decay,
+            eps=eps,
+        )

@@ -158,6 +158,34 @@ PRESET_PAPER_EXACT = ReproductionPreset(
             "cms_num_levels": 4,
             "training_tokens": "100B (FineWeb-Edu + long-context)",
         },
+        "vit_24m_fig11": {
+            "dataset": "ImageNet-21K (11M images, 10,450 classes)",
+            "patch_size": 16,
+            "mlp_dim": 1536,
+            "target_params": "24M",
+        },
+        "vit_86m_fig11": {
+            "dataset": "ImageNet-21K (11M images, 10,450 classes)",
+            "patch_size": 16,
+            "mlp_dim": 3072,
+            "target_params": "86M",
+        },
+        "lm_140m_fig12": {
+            "vocab_size": 32000,
+            "d_model": 768,
+            "n_layers": 12,
+            "n_heads": 12,
+            "d_ff": 2048,
+            "optimizers": ["Muon", "AdaMuon", "M3"],
+        },
+        "lm_1_3b_fig12": {
+            "vocab_size": 32000,
+            "d_model": 2048,
+            "n_layers": 24,
+            "n_heads": 16,
+            "d_ff": 5504,
+            "optimizers": ["Muon", "AdaMuon", "M3"],
+        },
     },
 )
 

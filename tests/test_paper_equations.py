@@ -12,16 +12,30 @@ from nested_learning.optimizers import (
     DeltaGD,
     dgd_step_matrix,
     DeltaMomentumOptimizer,
+    FeatureMapMomentumOptimizer,
     DeepMomentumGD,
     M3Optimizer,
+    MuonOptimizer,
+    AdaMuonOptimizer,
     newton_schulz_orthogonalize,
 )
 from nested_learning.cms import ContinuumMemorySystem, SwiGLUFFN
 from nested_learning.titans import DeepSelfReferentialTitans, CausalLocalConv1d
-from nested_learning.hope import HOPELanguageModel
+from nested_learning.hope import (
+    HOPELanguageModel,
+    EWCRegularizer,
+    InCAExternalLearner,
+)
 from nested_learning.hope.pretrained import _LayerFFNToCMSWrapper
 from nested_learning.configs import get_preset
-from nested_learning.experiments import run_figure4_toy_curvature
+from nested_learning.paper_reference_data import (
+    get_complete_paper_reference,
+    render_paper_tables_markdown,
+)
+from nested_learning.experiments import (
+    run_figure4_toy_curvature,
+    compute_chrf,
+)
 
 
 def test_eq56_eq57_dgd_sherman_morrison_exactness():
@@ -326,3 +340,102 @@ def test_hope_hope_attention_and_dual_presets():
             cms_lowest_freq_chunk=sc.cms_lowest_freq_chunk,
         )
         assert m_exact.count_parameters()["total"] > 700_000_000
+
+
+def test_eq42_eq51_eq52_muon_adamuon_feature_map_and_ns_dmgd():
+    """Verifies Muon (Eq. 42), AdaMuon (Fig. 12), FeatureMapMomentum (Eq. 51), and DMGD+NewtonSchulz (Eq. 52)."""
+    torch.manual_seed(11)
+    x = torch.randn(32, 12)
+    y = torch.randn(32, 4)
+
+    for opt_cls, kwargs in [
+        (MuonOptimizer, dict(lr=5e-3, momentum=0.9)),
+        (AdaMuonOptimizer, dict(lr=5e-3, betas=(0.1, 0.02))),
+        (FeatureMapMomentumOptimizer, dict(lr=2e-3, alpha=0.9, feature_map="poly3", preconditioner="rms")),
+        (DeltaMomentumOptimizer, dict(lr=2e-3, alpha=0.9, preconditioner="rms")),
+        (DeepMomentumGD, dict(lr=5e-3, inner_lr=2e-2, chunk_dim=12, output_nonlinearity="newton_schulz")),
+    ]:
+        lin = nn.Linear(12, 4, bias=False)
+        opt = opt_cls(lin.parameters(), **kwargs)
+        l0 = F.mse_loss(lin(x), y).item()
+        for _ in range(15):
+            opt.zero_grad()
+            F.mse_loss(lin(x), y).backward()
+            opt.step()
+        l1 = F.mse_loss(lin(x), y).item()
+        assert l1 < l0, f"{opt_cls.__name__} failed: l0={l0:.4f} -> l1={l1:.4f}"
+
+
+def test_titans_dual_chunk_buffering_and_all_baseline_architectures():
+    """
+    Verifies:
+    1. Section 8.2 dual chunking (`mem_chunk_size=4, proj_chunk_size=12`) runs cleanly and propagates gradients.
+    2. All paper baseline architectures ('transformer', 'duo_attention', 'linear', 'deltanet', 'titans', 'lstm') work.
+    3. EWCRegularizer, InCAExternalLearner, and ChrF helper behave accurately.
+    """
+    torch.manual_seed(12)
+    t_dual = DeepSelfReferentialTitans(d_model=24, d_mem=12, mem_chunk_size=4, proj_chunk_size=12)
+    out, _ = t_dual(torch.randn(2, 12, 24))
+    out.pow(2).mean().backward()
+    assert t_dual.memories["k"].w1_init.grad is not None
+    assert t_dual.memories["memory"].w1_init.grad is not None
+
+    ids = torch.randint(0, 32, (2, 16))
+    for arch in ("transformer", "duo_attention", "linear", "deltanet", "titans", "lstm", "hope_attention", "hope"):
+        m = HOPELanguageModel(vocab_size=32, d_model=24, n_layers=1, n_heads=4, d_ff=48, architecture=arch)
+        logits, loss, _ = m(ids[:, :-1], targets=ids[:, 1:])
+        assert logits.shape == (2, 15, 32)
+        assert loss is not None and torch.isfinite(loss)
+
+    # EWC & InCA & ChrF checks
+    clf = nn.Linear(8, 3)
+    ewc = EWCRegularizer(clf, lambda_ewc=10.0)
+    ewc.consolidate_task(torch.randn(10, 8), torch.randint(0, 3, (10,)), F.cross_entropy)
+    assert ewc.penalty().item() == 0.0
+    with torch.no_grad():
+        clf.weight.add_(0.1)
+    assert ewc.penalty().item() > 0.0
+
+    inca = InCAExternalLearner()
+    embs = torch.eye(4)
+    inca.update(embs, torch.tensor([0, 1, 2, 3]))
+    assert torch.equal(inca.predict(embs), torch.tensor([0, 1, 2, 3]))
+    assert compute_chrf("i eat fish", "i eat fish") == pytest.approx(100.0, abs=1e-4)
+
+
+def test_paper_reference_tables_completeness():
+    """Verifies all 6 verbatim tables & 8 figure specs from arXiv:2512.24695v1 are complete."""
+    ref = get_complete_paper_reference()
+    assert len(ref["table_1_niah"]["single_needle"]) == 3
+    assert len(ref["table_1_niah"]["multi_needle"]) == 3
+    assert len(ref["table_2_lm_reasoning"]["760M_30B"]) == 11
+    assert len(ref["table_2_lm_reasoning"]["1.3B_100B"]) == 11
+    assert ref["table_2_lm_reasoning"]["1.3B_100B"][-1]["avg"] == 58.04
+    assert len(ref["table_3_short_icr"]) == 5
+    assert len(ref["table_4_mad"]) == 5
+    assert len(ref["table_5_formal_languages"]) == 6
+    assert len(ref["table_6_ablations"]) == 8
+    assert len(ref["figures_spec"]) == 8
+    md = render_paper_tables_markdown()
+    assert "Table 1" in md and "Table 6" in md and "58.04" in md
+
+
+def test_training_tracker_persistence_and_ai_handoff_report(tmp_path):
+    """Verifies atomic training_state.json persistence, resume detection, and AI_HANDOFF_REPORT.md generation."""
+    from nested_learning.training_tracker import TrainingProgressTracker
+
+    tracker = TrainingProgressTracker(preset="small_gpu", workspace_root=str(tmp_path))
+    tracker.set_environment({"device_name": "TestGPU", "vram_gb": 4.0, "cuda_available": False}, "2.x", "none")
+    tracker.start_stage("train_hope")
+    tracker.complete_stage("train_hope", elapsed_seconds=1.25, summary="PPL 10.0 -> 3.2", metrics={"val_ppl": 3.2})
+    assert tracker.is_stage_completed("train_hope")
+    assert not tracker.is_stage_completed("optimizers")
+
+    # Reload from disk in a fresh instance (simulating next-day / next-AI session)
+    reloaded = TrainingProgressTracker(preset="small_gpu", workspace_root=str(tmp_path))
+    assert reloaded.is_stage_completed("train_hope")
+    assert "optimizers" in reloaded.get_pending_stage_ids()
+    handoff_file = tmp_path / "AI_HANDOFF_REPORT.md"
+    assert handoff_file.exists()
+    content = handoff_file.read_text(encoding="utf-8")
+    assert "PPL 10.0 -> 3.2" in content and "--resume" in content

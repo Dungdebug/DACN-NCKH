@@ -125,8 +125,13 @@ class HOPEBlock(nn.Module):
 
     Modes:
     - `mixer_type='titans'` + `use_cms=True`: Full HOPE block (Self-Modifying Titans + CMS)
+    - `mixer_type='titans_baseline'` + `use_cms=False`: Standard non-self-referential Titans baseline (Eq. 76–78)
     - `mixer_type='attention'` + `use_cms=True`: Hope-Attention block (Softmax Global Attention + CMS)
     - `mixer_type='attention'` + `use_cms=False`: Standard Transformer++ block (Attention + static SwiGLU)
+    - `mixer_type='duo_attention'` + `use_cms=False`: DuoAttention baseline (Section 9.1, Fig. 7)
+    - `mixer_type='linear'` + `use_cms=False`: Linear Attention / RetNet baseline (Section 5, Eq. 64–65)
+    - `mixer_type='deltanet'` + `use_cms=False`: DeltaNet baseline (Section 5, Eq. 66–67)
+    - `mixer_type='lstm'` + `use_cms=False`: LSTM baseline (Section 9.5, Table 5)
     - `mixer_type='titans'` + `use_cms=False`: Table 6 Ablation ("HOPE w/o CMS")
     """
 
@@ -171,7 +176,7 @@ class HOPEBlock(nn.Module):
         NormCls = nn.RMSNorm if hasattr(nn, "RMSNorm") else nn.LayerNorm
         self.pre_mixer_norm = NormCls(d_model)
 
-        if mixer_type == "titans":
+        if mixer_type in ("titans", "titans_baseline"):
             self.mixer = DeepSelfReferentialTitans(
                 d_model=d_model,
                 d_mem=d_mem,
@@ -180,6 +185,7 @@ class HOPEBlock(nn.Module):
                 conv_kernel_size=conv_kernel_size,
                 memory_arch=memory_arch,
                 max_inner_lr=max_inner_lr,
+                self_referential=(mixer_type == "titans"),
                 use_dgd=use_dgd,
                 use_momentum=use_momentum,
                 use_weight_decay=use_weight_decay,
@@ -196,6 +202,22 @@ class HOPEBlock(nn.Module):
                 dropout=dropout,
                 l2_norm_qk=False,
             )
+        elif mixer_type == "duo_attention":
+            from nested_learning.hope.baselines import DuoAttentionMixer
+            self.mixer = DuoAttentionMixer(
+                d_model=d_model,
+                n_heads=n_heads,
+                dropout=dropout,
+            )
+        elif mixer_type == "linear":
+            from nested_learning.hope.baselines import LinearAttentionMixer
+            self.mixer = LinearAttentionMixer(d_model=d_model, n_heads=n_heads)
+        elif mixer_type == "deltanet":
+            from nested_learning.hope.baselines import DeltaNetMixer
+            self.mixer = DeltaNetMixer(d_model=d_model, n_heads=n_heads)
+        elif mixer_type == "lstm":
+            from nested_learning.hope.baselines import LSTMSequenceMixer
+            self.mixer = LSTMSequenceMixer(d_model=d_model)
         else:
             raise ValueError(f"Unknown mixer_type: {mixer_type}")
 
@@ -232,15 +254,15 @@ class HOPEBlock(nn.Module):
         mixer_state: Optional[Any] = None,
         persist_state: bool = False,
     ) -> Tuple[torch.Tensor, Optional[Any]]:
-        # 1. Sequence Mixer (Self-Referential Titans Eq. 94–96 OR Softmax Attention)
+        # 1. Sequence Mixer (Self-Referential Titans Eq. 94–96 OR Softmax Attention OR Paper Baselines)
         normed_x = self.pre_mixer_norm(x)
-        if self.mixer_type == "titans":
+        if self.mixer_type in ("attention", "duo_attention"):
             mixer_out, new_state = self.mixer(
-                normed_x, state=mixer_state, persist_state=persist_state
+                normed_x, kv_cache=mixer_state, persist_cache=persist_state
             )
         else:
             mixer_out, new_state = self.mixer(
-                normed_x, kv_cache=mixer_state, persist_cache=persist_state
+                normed_x, state=mixer_state, persist_state=persist_state
             )
         x = x + mixer_out
 

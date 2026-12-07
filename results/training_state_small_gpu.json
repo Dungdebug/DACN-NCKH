@@ -1,0 +1,270 @@
+{
+  "state_version": "1.0",
+  "paper": "Nested Learning: The Illusion of Deep Learning Architecture (arXiv:2512.24695v1)",
+  "preset": "small_gpu",
+  "created_at": "2026-12-07 09:14:59",
+  "updated_at": "2026-12-07 09:35:33",
+  "environment": {
+    "os": "Windows 11",
+    "python": "3.15.2",
+    "torch": "2.14.1+cu126",
+    "cuda": "12.6",
+    "device_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "vram_gb": 4.0,
+    "cuda_available": true,
+    "recommended_preset": "small_gpu"
+  },
+  "pytest_status": {
+    "status": "passed",
+    "summary": "12/12 tests passed in 5.21s (PyTorch 2.14.1+cu126 on RTX 3050)",
+    "updated_at": "2026-12-07 09:14:59"
+  },
+  "stages": {
+    "train_hope": {
+      "id": "train_hope",
+      "name": "HOPE Language Model Training (Checkpointed)",
+      "paper_ref": "Section 8.3 (Eq. 94–97) & Section 9.3",
+      "cli_flag": "train_hope",
+      "status": "completed",
+      "started_at": "2026-12-07 09:15:03",
+      "finished_at": "2026-12-07 09:15:48",
+      "elapsed_seconds": 44.76,
+      "summary": "Step 120: PPL 2180.305 -> 58.496 (Best 58.496)",
+      "metrics": {
+        "init_val_ppl": 2180.305,
+        "final_val_ppl": 58.496,
+        "best_val_ppl": 58.496
+      },
+      "checkpoint_path": "checkpoints/small_gpu/hope_lm_best.pt",
+      "error": null
+    },
+    "optimizers": {
+      "id": "optimizers",
+      "name": "Expressive Optimizers (§4.3, Fig. 4, Fig. 11 ViT, Fig. 12 Efficiency)",
+      "paper_ref": "Sections 4.2–4.5, 7.2 & 9.7",
+      "cli_flag": "optimizers",
+      "status": "completed",
+      "started_at": "2026-12-07 09:15:48",
+      "finished_at": "2026-12-07 09:15:58",
+      "elapsed_seconds": 9.57,
+      "summary": "Fig4 Delta step=250; Fig11 M3 test_loss=0.0022 (acc=100.0%)",
+      "metrics": {
+        "fig4_delta_steps": 250,
+        "fig11_m3_test_loss": 0.0022
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "continual_cl": {
+      "id": "continual_cl",
+      "name": "Class-Incremental Learning (CLINC / Banking / DBpedia — ICL, EWC, InCA, HOPE)",
+      "paper_ref": "Section 9.1, Figure 6",
+      "cli_flag": "continual_cl",
+      "status": "completed",
+      "started_at": "2026-12-07 09:16:25",
+      "finished_at": "2026-12-07 09:16:29",
+      "elapsed_seconds": 3.66,
+      "summary": "CLINC:HOPE=20.0%, Banking:HOPE=16.41%, DBpedia:HOPE=17.92%",
+      "metrics": {
+        "CLINC": 20.0,
+        "Banking": 16.41,
+        "DBpedia": 17.92
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "cms_levels": {
+      "id": "cms_levels",
+      "name": "CMS Memory Levels (1..4) & Lowest Frequency Sweep (MK-NIAH, LongHealth, QASPER)",
+      "paper_ref": "Section 7.3 & Section 9.1, Figure 7",
+      "cli_flag": "cms_levels",
+      "status": "completed",
+      "started_at": "2026-12-07 09:20:05",
+      "finished_at": "2026-12-07 09:29:48",
+      "elapsed_seconds": 583.02,
+      "summary": "Completed 10 CMS configs on HuggingFaceTB/SmolLM2-135M",
+      "metrics": {
+        "num_configs": 10,
+        "status": "completed"
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "ctnl": {
+      "id": "ctnl",
+      "name": "Continual Translation of a Novel Language (Kalamang & Manchu ChrF)",
+      "paper_ref": "Section 9.1, Figure 8",
+      "cli_flag": "ctnl",
+      "status": "completed",
+      "started_at": "2026-12-07 09:29:48",
+      "finished_at": "2026-12-07 09:30:12",
+      "elapsed_seconds": 23.7,
+      "summary": "Hope-3 Continual ChrF: Manchu=79.17, Kalamang=10.82",
+      "metrics": {
+        "Manchu_to_En_ChrF": 79.17,
+        "Kalamang_to_En_ChrF": 10.82
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "niah_table1": {
+      "id": "niah_table1",
+      "name": "Complete 6-Task RULER Needle-In-A-Haystack Suite",
+      "paper_ref": "Section 9.2, Table 1",
+      "cli_flag": "niah_table1",
+      "status": "completed",
+      "started_at": "2026-12-07 09:30:12",
+      "finished_at": "2026-12-07 09:30:27",
+      "elapsed_seconds": 15.49,
+      "summary": "Completed all 6 NIAH tasks x 5 architectures x 3 context lengths",
+      "metrics": {
+        "tasks": 6
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "babilong_ctx": {
+      "id": "babilong_ctx",
+      "name": "BABILong Multi-Hop Reasoning & Context Usage vs Perplexity",
+      "paper_ref": "Section 9.2 Fig. 9 & Section 9.6 Fig. 10",
+      "cli_flag": "babilong_ctx",
+      "status": "completed",
+      "started_at": "2026-12-07 09:30:27",
+      "finished_at": "2026-12-07 09:30:49",
+      "elapsed_seconds": 21.25,
+      "summary": "BABILong HOPE={'L=32': 3.12, 'L=64': 0.0, 'L=128': 3.12}; Context PPL={'ctx=32': 61.144, 'ctx=64': 60.273, 'ctx=128': 60.662, 'ctx=256': 60.524}",
+      "metrics": {
+        "babilong_hope": {
+          "L=32": 3.12,
+          "L=64": 0.0,
+          "L=128": 3.12
+        }
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "lm_benchmarks": {
+      "id": "lm_benchmarks",
+      "name": "LM & Common-Sense Reasoning, Short In-Context Recall & MAD Synthetic (5 tasks)",
+      "paper_ref": "Section 9.3 Table 2, Section 9.4 Tables 3–4",
+      "cli_flag": "lm_benchmarks",
+      "status": "completed",
+      "started_at": "2026-12-07 09:30:49",
+      "finished_at": "2026-12-07 09:32:13",
+      "elapsed_seconds": 84.4,
+      "summary": "Table2 HOPE PPL=113.97 MC=39.06%; Table3 & Table4 (5 MAD tasks) done",
+      "metrics": {
+        "hope_lm_ppl": 113.97,
+        "hope_mc_acc": 39.06
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "formal_lang": {
+      "id": "formal_lang",
+      "name": "Formal Language Recognition (6 Languages x Bin0/Bin1)",
+      "paper_ref": "Section 9.5, Table 5",
+      "cli_flag": "formal_lang",
+      "status": "completed",
+      "started_at": "2026-12-07 09:32:13",
+      "finished_at": "2026-12-07 09:34:59",
+      "elapsed_seconds": 165.47,
+      "summary": "6 formal languages x 5 models done; HOPE Parity Bin0=69.53% Bin1=60.39%",
+      "metrics": {
+        "hope_parity": {
+          "Bin0": 69.53,
+          "Bin1": 60.39
+        }
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "hope_ablations": {
+      "id": "hope_ablations",
+      "name": "HOPE 8-Variant Ablation Study",
+      "paper_ref": "Section 9.6, Table 6",
+      "cli_flag": "hope_ablations",
+      "status": "completed",
+      "started_at": "2026-12-07 09:34:59",
+      "finished_at": "2026-12-07 09:35:33",
+      "elapsed_seconds": 34.72,
+      "summary": "All 8 variants done; Full HOPE PPL=30.934 Recall=3.91%",
+      "metrics": {
+        "full_hope_ppl": 30.934,
+        "full_hope_recall_pct": 3.91
+      },
+      "checkpoint_path": null,
+      "error": null
+    }
+  },
+  "checkpoints": {
+    "hope_lm_latest": {
+      "path": "checkpoints/small_gpu/hope_lm_latest.pt",
+      "step": 120,
+      "total_steps": 120,
+      "is_finished": true,
+      "size_mb": 62.14,
+      "metrics": {
+        "val_loss": 4.069,
+        "val_ppl": 58.496,
+        "best_val_ppl": 58.496
+      },
+      "config": {
+        "d_model": 192,
+        "n_layers": 4,
+        "params": 5415368
+      },
+      "saved_at": "2026-12-07 09:15:48"
+    },
+    "hope_lm_best": {
+      "path": "checkpoints/small_gpu/hope_lm_best.pt",
+      "step": 120,
+      "total_steps": 120,
+      "is_finished": true,
+      "size_mb": 62.14,
+      "metrics": {
+        "best_val_ppl": 58.496
+      },
+      "config": {
+        "d_model": 192,
+        "n_layers": 4,
+        "params": 5415368
+      },
+      "saved_at": "2026-12-07 09:15:48"
+    }
+  },
+  "completed_work_log": [
+    {
+      "area": "Core Expressive Optimizers",
+      "details": "Implemented DeltaGD (Eq. 56–57, App. C), Preconditioned & Delta Momentum (Eq. 46–49), FeatureMapMomentum (Eq. 51), DMGD + Newton-Schulz (Eq. 50 & 52), Muon (Eq. 42), AdaMuon (Fig. 12), and M3 (Alg. 1, Eq. 75).",
+      "files": "nested_learning/optimizers/{dgd.py, momentum_variants.py, m3.py}"
+    },
+    {
+      "area": "Continuum Memory System (CMS)",
+      "details": "Implemented Sequential (Eq. 70/73), Exact Chunk-Accumulated Eq. 71, Nested (Eq. 72), Independent (Eq. 74), and Section 7.3 Pre-trained SwiGLU Ad-hoc Level Stacking (bit-exact at eta=0).",
+      "files": "nested_learning/cms/{blocks.py, continuum_memory.py}, nested_learning/hope/pretrained.py"
+    },
+    {
+      "area": "Deep Self-Referential Titans & HOPE + Baselines",
+      "details": "Implemented 6 self-modifying 2-layer MLP memories, Conv1d(k=4), L2 q/k norm, dual-chunk accumulation fix (Eq. 90), linear memory forms (Eq. 92–93), HOPE/Hope-Attention, and baselines (Transformer++, Linear/RetNet, DeltaNet, Titans, LSTM, DuoAttention, EWC, InCA).",
+      "files": "nested_learning/titans/self_referential_titans.py, nested_learning/hope/{blocks.py, model.py, baselines.py}"
+    },
+    {
+      "area": "Paper Experiments & Verbatim Numerical Registry",
+      "details": "Implemented all Section 4 & Section 9.1–9.7 experiments plus 100% verbatim Table 1–6 & Figure 4–12 registry and complete Markdown report.",
+      "files": "nested_learning/paper_reference_data.py, nested_learning/experiments/*.py, docs/PAPER_COMPLETE_REPORT.md"
+    },
+    {
+      "area": "Training Persistence & AI Handoff System",
+      "details": "Added atomic `results/training_state.json`, PyTorch checkpoint save/resume (`checkpoints/<preset>/`), `--resume` CLI mode, and auto-updating `AI_HANDOFF_REPORT.md`.",
+      "files": "nested_learning/training_tracker.py, run_paper.py"
+    }
+  ],
+  "session_history": [
+    {
+      "timestamp": "2026-12-07 09:35:33",
+      "note": "Ran `--preset small_gpu --experiment all` (resume=True) in 931.55s — Progress: 10/10 (100.0%)."
+    }
+  ],
+  "custom_next_steps": []
+}

@@ -17,6 +17,11 @@ class HOPELanguageModel(nn.Module):
     1. `architecture='hope'`           — Deep Self-Referential Titans + CMS (Section 8.3, Eq. 94–97)
     2. `architecture='hope_attention'` — Softmax Global Attention + CMS (Section 8.3)
     3. `architecture='transformer'`    — Standard Transformer++ baseline (Attention + 1-level static FFN)
+    4. `architecture='duo_attention'`  — DuoAttention baseline (Section 9.1, Fig. 7)
+    5. `architecture='titans'`         — Non-self-referential Titans baseline (Section 8.1, Eq. 76–78)
+    6. `architecture='deltanet'`       — DeltaNet linear delta-rule baseline (Section 5, Eq. 66–67)
+    7. `architecture='linear'`         — Linear Attention / RetNet Hebbian baseline (Section 5, Eq. 64–65)
+    8. `architecture='lstm'`           — LSTM non-linear recurrent baseline (Section 9.5, Table 5)
 
     Supports both:
     - Outer-loop pre-training / fine-tuning (meta-learning initial memory states M_{square, 0} and theta_0^(f_l))
@@ -60,8 +65,18 @@ class HOPELanguageModel(nn.Module):
         l2_norm_qk: bool = True,
     ):
         super().__init__()
-        if architecture not in ("hope", "hope_attention", "transformer"):
-            raise ValueError(f"Unknown architecture: {architecture}")
+        valid_archs = (
+            "hope",
+            "hope_attention",
+            "transformer",
+            "duo_attention",
+            "titans",
+            "deltanet",
+            "linear",
+            "lstm",
+        )
+        if architecture not in valid_archs:
+            raise ValueError(f"Unknown architecture: {architecture}. Supported: {valid_archs}")
 
         self.vocab_size = vocab_size
         self.d_model = d_model
@@ -70,7 +85,17 @@ class HOPELanguageModel(nn.Module):
         self.d_ff = d_ff if d_ff is not None else int(8 * d_model / 3 / 64 + 1) * 64
         self.architecture = architecture
 
-        mixer_type = "titans" if architecture == "hope" else "attention"
+        mixer_map = {
+            "hope": "titans",
+            "titans": "titans_baseline",
+            "hope_attention": "attention",
+            "transformer": "attention",
+            "duo_attention": "duo_attention",
+            "deltanet": "deltanet",
+            "linear": "linear",
+            "lstm": "lstm",
+        }
+        mixer_type = mixer_map[architecture]
         enable_cms = use_cms if use_cms is not None else (architecture in ("hope", "hope_attention"))
 
         self.tok_emb = nn.Embedding(vocab_size, d_model)
