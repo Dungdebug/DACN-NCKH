@@ -167,6 +167,9 @@ class DeepSelfReferentialTitans(nn.Module):
         adaptive_q: bool = True,
         use_conv: bool = True,
         l2_norm_qk: bool = True,
+        # Improved long-context stability mode (baseline-cai-tien)
+        elastic_anchor: bool = False,
+        dropout: float = 0.0,
     ):
         super().__init__()
         self.d_model = d_model
@@ -186,6 +189,9 @@ class DeepSelfReferentialTitans(nn.Module):
         self.adaptive_q = adaptive_q and self_referential
         self.use_conv = use_conv
         self.l2_norm_qk = l2_norm_qk
+        self.elastic_anchor = bool(elastic_anchor)
+        self.out_drop = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
+        self.out_scale = nn.Parameter(torch.ones(d_model)) if self.elastic_anchor else None
 
         # Optional local causal convolution (window size = 4, Section 8.3)
         self.local_conv = CausalLocalConv1d(d_model, kernel_size=conv_kernel_size) if use_conv else None
@@ -233,6 +239,8 @@ class DeepSelfReferentialTitans(nn.Module):
                 mom_w[name] = (torch.zeros_like(w1), torch.zeros_like(w2))
             state["fast_w"] = fast_w
             state["mom_w"] = mom_w
+            if self.elastic_anchor:
+                state["init_w"] = {k: (v[0], v[1]) for k, v in fast_w.items()}
         else:
             fast_m = {}
             mom_m = {}
@@ -255,6 +263,8 @@ class DeepSelfReferentialTitans(nn.Module):
         v_hat_chunk: torch.Tensor,
         eta_chunk: torch.Tensor,
         alpha_chunk: torch.Tensor,
+        w1_init: Optional[torch.Tensor] = None,
+        w2_init: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Chunk-parallel analytical gradient + DGD update for 2-layer MLP memory (Section 8.2, Eq. 90).
@@ -299,6 +309,8 @@ class DeepSelfReferentialTitans(nn.Module):
         # Retention / weight decay factor across chunk
         if self.use_weight_decay:
             alpha_bar = alpha_chunk.mean(dim=1).unsqueeze(-1)  # (B, 1, 1)
+            if self.elastic_anchor:
+                alpha_bar = torch.clamp(alpha_bar, min=0.50, max=0.985)
         else:
             alpha_bar = torch.ones((B, 1, 1), device=w1.device, dtype=w1.dtype)
 
@@ -310,7 +322,17 @@ class DeepSelfReferentialTitans(nn.Module):
             m1_new = grad_w1
             m2_new = grad_w2
 
+        if self.elastic_anchor:
+            # Soft momentum norm clamp prevents cumulative drift across long contexts (ctx=256+)
+            m1_norm = m1_new.norm(dim=(-2, -1), keepdim=True) + 1e-6
+            m2_norm = m2_new.norm(dim=(-2, -1), keepdim=True) + 1e-6
+            m1_new = m1_new * torch.clamp(2.5 / m1_norm, max=1.0)
+            m2_new = m2_new * torch.clamp(2.5 / m2_norm, max=1.0)
+
         # DGD state-dependent input outer-product decay W (alpha I - eta' x x^T) (Eq. 88 & 90)
+        anchor_w1 = (1.0 - alpha_bar) * w1_init if (self.elastic_anchor and w1_init is not None) else 0.0
+        anchor_w2 = (1.0 - alpha_bar) * w2_init if (self.elastic_anchor and w2_init is not None) else 0.0
+
         if self.use_dgd:
             k_scaled = k_chunk * torch.sqrt(eta_w2 * inv_c + 1e-12)
             kkt = torch.bmm(k_scaled.transpose(1, 2), k_scaled)  # (B, D, D)
@@ -318,18 +340,23 @@ class DeepSelfReferentialTitans(nn.Module):
             z_scaled = z * torch.sqrt(eta_w1 * inv_c + 1e-12)
             zzt = torch.bmm(z_scaled.transpose(1, 2), z_scaled)  # (B, d_mem, d_mem)
 
-            w2_new = alpha_bar * w2 - torch.bmm(w2, kkt) - m2_new
-            w1_new = alpha_bar * w1 - torch.bmm(w1, zzt) - m1_new
+            w2_new = alpha_bar * w2 + anchor_w2 - torch.bmm(w2, kkt) - m2_new
+            w1_new = alpha_bar * w1 + anchor_w1 - torch.bmm(w1, zzt) - m1_new
         else:
-            w2_new = alpha_bar * w2 - m2_new
-            w1_new = alpha_bar * w1 - m1_new
+            w2_new = alpha_bar * w2 + anchor_w2 - m2_new
+            w1_new = alpha_bar * w1 + anchor_w1 - m1_new
 
-        # Smooth spectral/Frobenius norm safeguard to prevent cubic fast-weight explosion on long sequences
-        max_fw_norm = 5.0 * (D ** 0.5)
+        # Smooth spectral/Frobenius norm safeguard to prevent fast-weight explosion on long sequences
+        if self.elastic_anchor and w1_init is not None and w2_init is not None:
+            max_w1_norm = 3.5 * w1_init.norm(dim=(-2, -1), keepdim=True) + 1.5
+            max_w2_norm = 3.5 * w2_init.norm(dim=(-2, -1), keepdim=True) + 1.5
+        else:
+            max_w1_norm = 5.0 * (D ** 0.5)
+            max_w2_norm = 5.0 * (D ** 0.5)
         w1_norm = w1_new.norm(dim=(-2, -1), keepdim=True) + 1e-6
         w2_norm = w2_new.norm(dim=(-2, -1), keepdim=True) + 1e-6
-        w1_new = w1_new * torch.clamp(max_fw_norm / w1_norm, max=1.0)
-        w2_new = w2_new * torch.clamp(max_fw_norm / w2_norm, max=1.0)
+        w1_new = w1_new * torch.clamp(max_w1_norm / w1_norm, max=1.0)
+        w2_new = w2_new * torch.clamp(max_w2_norm / w2_norm, max=1.0)
 
         return w1_new, w2_new, m1_new, m2_new
 
@@ -462,8 +489,10 @@ class DeepSelfReferentialTitans(nn.Module):
                         if self.self_referential
                         else v_mem
                     )
+                    init_w_mem = state.get("init_w", {}).get("memory", (None, None))
                     w1_m, w2_m, m1_m, m2_m = self._update_mlp_memory_chunk(
-                        *fw["memory"], *mw["memory"], k_mem, v_hat_mem, eta_mem, alpha_mem
+                        *fw["memory"], *mw["memory"], k_mem, v_hat_mem, eta_mem, alpha_mem,
+                        w1_init=init_w_mem[0], w2_init=init_w_mem[1],
                     )
                     fw["memory"] = (w1_m, w2_m)
                     mw["memory"] = (m1_m, m2_m)
@@ -486,8 +515,10 @@ class DeepSelfReferentialTitans(nn.Module):
                             if sq == "q" and not self.adaptive_q:
                                 continue
                             v_hat_sq = Residual2LayerMemoryInit.apply_functional(v_proj, *fw[sq])
+                            init_w_sq = state.get("init_w", {}).get(sq, (None, None))
                             w1_s, w2_s, m1_s, m2_s = self._update_mlp_memory_chunk(
-                                *fw[sq], *mw[sq], k_proj, v_hat_sq, eta_proj, alpha_proj
+                                *fw[sq], *mw[sq], k_proj, v_hat_sq, eta_proj, alpha_proj,
+                                w1_init=init_w_sq[0], w2_init=init_w_sq[1],
                             )
                             fw[sq] = (w1_s, w2_s)
                             mw[sq] = (m1_s, m2_s)
@@ -564,7 +595,11 @@ class DeepSelfReferentialTitans(nn.Module):
                 state["step"] = new_tokens_pos
 
         out_seq = torch.cat(outputs, dim=1)  # (B, T, D)
-        out_seq = self.out_proj(out_seq)
+        if self.elastic_anchor:
+            # Smooth identity-preserving soft-bound: exact identity near 0, strictly bounded on long ctx=256+
+            out_seq = 6.0 * torch.tanh(out_seq / 6.0)
+            out_seq = out_seq * self.out_scale.to(out_seq.dtype)
+        out_seq = self.out_drop(self.out_proj(out_seq))
 
         if persist_state:
             # Detach fast weights across outer-loop streaming episodes to prevent unbounded computation graphs

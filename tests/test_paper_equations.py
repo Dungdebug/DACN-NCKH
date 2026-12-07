@@ -556,3 +556,61 @@ def test_hardware_scanner_and_cross_machine_training_plan():
     assert p_low_free["training_params"]["batch_size"] <= 8
     assert p_low_free["training_params"]["seq_len"] <= 64
     assert len(p_low_free["warnings"]) >= 1
+
+
+def test_structure_aligned_cms_and_elastic_anchor_titans():
+    """
+    Verifies core `baseline-cai-tien` research contributions:
+      1. DocumentStructureParser hierarchical parsing & query-grounded evidence retrieval
+      2. StructureAlignedCMS boundary-triggered RMS-normalized update + elastic anchor
+      3. Elastic-Anchor Bounded Titans long-context (ctx=256) finite & norm-bounded outputs
+      4. SQuAD EM & Token F1 helper accuracy
+    """
+    from nested_learning.cms.structure_aligned_cms import (
+        DocumentStructureParser,
+        StructureAlignedCMS,
+        compute_qa_em_f1,
+    )
+
+    doc = (
+        "## Section 1: Introduction\n"
+        "Nested Learning models memory as multi-timescale associative optimization.\n\n"
+        "## Section 2: Experiments\n"
+        "Mary went to the kitchen. Later John moved to the garden. Finally Mary travelled to the office."
+    )
+    units = DocumentStructureParser.parse_document(doc)
+    assert len(units) >= 4
+    assert any(u.is_paragraph_end for u in units) and any(u.is_section_end for u in units)
+
+    grounded, scored = DocumentStructureParser.select_grounded_evidence(doc, "Where is Mary?", top_k_units=2)
+    assert "office" in grounded.lower() and max(u.relevance_score for u in scored) > 0.0
+
+    # SA-CMS boundary-triggered RMS-normalized update with elastic anchor
+    torch.manual_seed(7)
+    sa_cms = StructureAlignedCMS(d_model=24, d_ff=48, num_levels=3, chunk_sizes=[16, 64, 256], base_lr=0.01, anchor_lambda=0.05)
+    x = torch.randn(1, 6, 24)
+    loss = sa_cms(x).pow(2).mean()
+    # Even though num_tokens=6 < chunk_sizes[0]=16, sentence boundary trigger flushes level 0 immediately!
+    updated = sa_cms.accumulate_and_step_structured(
+        loss, num_tokens=6, structural_triggers={0: True, 1: False, 2: False}, importance_weight=1.5
+    )
+    assert updated == [0] and sa_cms.update_counts[0] == 1 and sa_cms.update_counts[1] == 0
+
+    # Elastic-Anchor Bounded Titans long-context stability (ctx=256)
+    torch.manual_seed(9)
+    hope_imp = HOPELanguageModel(
+        vocab_size=64, d_model=32, n_layers=2, n_heads=4, d_ff=64, d_mem=16,
+        architecture="hope", dropout=0.1, elastic_anchor=True, structure_aligned_cms=True,
+    )
+    hope_imp.eval()
+    long_ids = torch.randint(0, 64, (2, 256))
+    with torch.no_grad():
+        logits, _, _ = hope_imp(long_ids)
+    assert logits.shape == (2, 256, 64) and torch.isfinite(logits).all()
+    assert logits.abs().max().item() < 50.0
+
+    # SQuAD EM / Token F1 checks
+    em1, f1_1 = compute_qa_em_f1("the office", "office")
+    assert em1 == 100.0 and f1_1 == 100.0
+    em2, f1_2 = compute_qa_em_f1("blue sky", "blue ocean")
+    assert em2 == 0.0 and f1_2 == pytest.approx(50.0, abs=0.1)

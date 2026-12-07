@@ -66,6 +66,8 @@ from nested_learning.experiments import (
 
 EXPERIMENT_CHOICES = [
     "all",
+    "improved_suite",
+    "lm_suite",
     "scan",
     "real_pretrain",
     "live_action",
@@ -146,6 +148,7 @@ def main() -> None:
     parser.add_argument("--preset", choices=["small_gpu", "paper_exact"], default=None)
     parser.add_argument("--config", type=str, default=None)
     parser.add_argument("--experiment", choices=EXPERIMENT_CHOICES, default="all")
+    parser.add_argument("--mode", choices=["improved", "baseline"], default="improved", help="Chế độ thuật toán: improved (SA-CMS-HOPE + EA-Titans + Warmup/Cosine + Dropout) hoặc baseline (bản gốc)")
     parser.add_argument("--resume", action="store_true", help="Bỏ qua các giai đoạn đã DONE và tiếp tục từ checkpoint (tự mở rộng step nếu máy mới mạnh hơn)")
     parser.add_argument("--fresh", action="store_true", help="Xóa toàn bộ kết quả/checkpoint cũ và train lại 100%% thực từ đầu")
     parser.add_argument("--scan-only", action="store_true", help="Chỉ quét CPU/GPU/RAM máy hiện tại và đề xuất phương án train, chưa chạy training")
@@ -239,7 +242,7 @@ def main() -> None:
 
     # Shared CPU-prepared pinned real corpus (loaded once on CPU threads & reused cleanly by Stages 1,2,3,4,8!)
     shared_corpus: Optional[Dict[str, Any]] = None
-    needs_lm_corpus = experiment in ("all", "real_pretrain", "live_action", "real_context_ppl", "hope_ablations", "optimizers")
+    needs_lm_corpus = experiment in ("all", "improved_suite", "lm_suite", "real_pretrain", "live_action", "real_context_ppl", "hope_ablations", "optimizers")
     if needs_lm_corpus:
         print(
             f"\n[CPU Prefetch] Đang stream & đóng gói song song TinyStories ({corpus_cfg['n_tinystories']}) + "
@@ -297,7 +300,7 @@ def main() -> None:
             raise
 
     # 1. Real Pre-training (HOPE + Baselines on TinyStories + FineWeb-Edu -> WikiText-2)
-    if experiment in ("all", "real_pretrain"):
+    if experiment in ("all", "improved_suite", "lm_suite", "real_pretrain"):
         prev_ckpt_step = int(existing_ckpts.get(preset_name, {}).get("step", 0))
         needs_extend_steps = bool(args.resume and not args.fresh and resolved_train_steps > prev_ckpt_step)
         def _s1():
@@ -311,26 +314,27 @@ def main() -> None:
                 seq_len=resolved_seq_len,
                 resume=(args.resume and not args.fresh),
                 tracker=tracker,
+                mode=args.mode,
             )
             report["experiments"]["real_pretrain_table2"] = res
             h = res["hope"]
             tr = [r for r in res["real_table2_comparison"] if r["model"] == "transformer"][0]
             return (
-                f"HOPE Holdout PPL {h['init_holdout_ppl']}->{h['final_holdout_ppl']} (Tr={tr['holdout_ppl']}); WikiText-2={h['final_wikitext2_ppl']} (Tr={tr['wikitext2_val_ppl']}); {h['gpu_tokens_per_sec']} tok/s",
+                f"HOPE-{args.mode} Holdout PPL {h['init_holdout_ppl']}->{h['final_holdout_ppl']} (Tr={tr['holdout_ppl']}); WikiText-2={h['final_wikitext2_ppl']} (Tr={tr['wikitext2_val_ppl']}); {h['gpu_tokens_per_sec']} tok/s",
                 {"hope_holdout_ppl": h["final_holdout_ppl"], "hope_wikitext2_ppl": h["final_wikitext2_ppl"], "tr_wikitext2_ppl": tr["wikitext2_val_ppl"], "hope_tps": h["gpu_tokens_per_sec"]},
                 h["best_checkpoint"],
                 "completed",
             )
         _run_tracked_stage(
             "real_pretrain_table2",
-            "[1/10] Real Pre-training & Table 2 (TinyStories + FineWeb-Edu -> WikiText-2)...",
+            f"[1/10] Real Pre-training & Table 2 ({args.mode.upper()}: TinyStories + FineWeb-Edu -> WikiText-2)...",
             "CPU+GPU",
             _s1,
             force_run=needs_extend_steps,
         )
 
     # 2. Live Checkpoint Inference Verification (Training -> Action!)
-    if experiment in ("all", "live_action"):
+    if experiment in ("all", "improved_suite", "lm_suite", "live_action"):
         def _s2():
             res = run_live_checkpoint_inference_action(preset=preset, scheduler=scheduler, corpus=shared_corpus)
             report["experiments"]["live_checkpoint_action"] = res
@@ -346,7 +350,7 @@ def main() -> None:
         _run_tracked_stage("live_checkpoint_action", "[2/10] Training -> Action Verification (Load Real .pt Checkpoint & Generate)...", "GPU", _s2)
 
     # 3. Real Figure 10: Context Usage vs Perplexity on Real WikiText-2 Articles
-    if experiment in ("all", "real_context_ppl"):
+    if experiment in ("all", "improved_suite", "lm_suite", "real_context_ppl"):
         def _s3():
             res = run_real_context_usage_fig10(preset=preset, scheduler=scheduler, corpus=shared_corpus)
             report["experiments"]["real_context_ppl_fig10"] = res
@@ -375,48 +379,55 @@ def main() -> None:
         _run_tracked_stage("real_ablations_table6", "[4/10] Real Table 6 (8-Variant HOPE Ablations on TinyStories+FineWeb-Edu)...", "GPU", _s4)
 
     # 5. Real Figure 7: allenai/qasper CMS Levels 1..4 & Lowest Frequency Sweep
-    if experiment in ("all", "real_qasper"):
+    if experiment in ("all", "improved_suite", "real_qasper"):
         def _s5():
-            res = run_real_qasper_cms(preset=preset, scheduler=scheduler, max_papers=4, sweep_frequencies=True)
+            res = run_real_qasper_cms(
+                preset=preset,
+                scheduler=scheduler,
+                max_papers=4,
+                sweep_frequencies=(experiment == "all"),
+                mode=args.mode,
+            )
             report["experiments"]["real_qasper_cms_fig7"] = res
             rows = res["results_by_level"]
             best = min(rows, key=lambda r: r["avg_qasper_perplexity"])
             return (
-                f"10 real QASPER CMS configs done; Best PPL={best['avg_qasper_perplexity']} (L={best['memory_levels']}, F={best['lowest_freq_chunk']})",
+                f"{len(rows)} real QASPER {args.mode} CMS configs done; Best PPL={best['avg_qasper_perplexity']} (L={best['memory_levels']}, F={best['lowest_freq_chunk']})",
                 {"num_configs": len(rows), "best_qasper_ppl": best["avg_qasper_perplexity"]},
                 None,
                 "completed",
             )
-        _run_tracked_stage("real_qasper_cms_fig7", "[5/10] Real Figure 7 (allenai/qasper CMS Levels 1..4 & Freq Sweep)...", "CPU+GPU", _s5)
+        _run_tracked_stage("real_qasper_cms_fig7", f"[5/10] Real Figure 7 (allenai/qasper {args.mode.upper()} CMS Levels 1..4)...", "CPU+GPU", _s5)
 
     # 6. Real Table 3 (rajpurkar/squad) & Figure 9 (RMT-team/babilong 0k/1k/2k)
-    if experiment in ("all", "real_squad_babilong"):
+    if experiment in ("all", "improved_suite", "real_squad_babilong"):
         def _s6():
-            res = run_real_squad_and_babilong(preset=preset, scheduler=scheduler)
+            res = run_real_squad_and_babilong(preset=preset, scheduler=scheduler, mode=args.mode)
             report["experiments"]["real_squad_babilong"] = res
-            sq_h = res["squad"]["HOPE_CMS_3L"]
             sq_i = res["squad"]["ICL_Baseline"]
+            sq_best_key = "SA_CMS_HOPE_3L" if "SA_CMS_HOPE_3L" in res["squad"] else "HOPE_CMS_3L"
+            sq_h = res["squad"][sq_best_key]
             return (
-                f"Real SQuAD target_prob: HOPE-CMS={sq_h['avg_target_token_prob']} vs ICL={sq_i['avg_target_token_prob']}; BABILong 0k/1k/2k done",
-                {"squad_hope": sq_h, "squad_icl": sq_i},
+                f"Real SQuAD {sq_best_key}: prob={sq_h['avg_target_token_prob']} EM={sq_h.get('exact_match_pct', 0)}% F1={sq_h.get('token_f1_pct', 0)}% vs ICL prob={sq_i['avg_target_token_prob']} EM={sq_i.get('exact_match_pct', 0)}%",
+                {"squad_best": sq_h, "squad_icl": sq_i},
                 None,
                 "completed",
             )
-        _run_tracked_stage("real_squad_babilong", "[6/10] Real Table 3 (SQuAD) & Figure 9 (BABILong 0k/1k/2k)...", "CPU+GPU", _s6)
+        _run_tracked_stage("real_squad_babilong", f"[6/10] Real Table 3 (SQuAD) & Figure 9 (BABILong 0k/1k/2k, {args.mode.upper()})...", "CPU+GPU", _s6)
 
     # 7. Real Figure 6: fancyzhx/dbpedia_14 Class-Incremental Learning
-    if experiment in ("all", "real_dbpedia"):
+    if experiment in ("all", "improved_suite", "real_dbpedia"):
         def _s7():
-            res = run_real_dbpedia_continual_learning(preset=preset, scheduler=scheduler)
+            res = run_real_dbpedia_continual_learning(preset=preset, scheduler=scheduler, mode=args.mode)
             report["experiments"]["real_dbpedia_cl_fig6"] = res
             m = res["methods"]
             return (
-                f"Real DBpedia-14 (14 cls): ICL={m['ICL']['final_acc_pct']}%, EWC={m['EWC']['final_acc_pct']}%, InCA={m['InCA']['final_acc_pct']}%, HOPE-CMS={m['HOPE']['final_acc_pct']}%",
+                f"Real DBpedia-14 ({args.mode}, 14 cls): ICL={m['ICL']['final_acc_pct']}%, EWC={m['EWC']['final_acc_pct']}%, InCA={m['InCA']['final_acc_pct']}%, HOPE={m['HOPE']['final_acc_pct']}%",
                 {k: v["final_acc_pct"] for k, v in m.items()},
                 None,
                 "completed",
             )
-        _run_tracked_stage("real_dbpedia_cl_fig6", "[7/10] Real Figure 6 (fancyzhx/dbpedia_14 — 14-Class Continual Learning)...", "CPU+GPU", _s7)
+        _run_tracked_stage("real_dbpedia_cl_fig6", f"[7/10] Real Figure 6 (fancyzhx/dbpedia_14 — 14-Class Continual Learning, {args.mode.upper()})...", "CPU+GPU", _s7)
 
     # 8. Expressive Optimizers: Parallel CPU (Fig. 4 & §4.3) + GPU (Fig. 11 & Real-Data Fig. 12)
     if experiment in ("all", "optimizers"):

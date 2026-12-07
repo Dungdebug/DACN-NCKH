@@ -140,21 +140,42 @@ class _LayerFFNToCMSWrapper(nn.Module):
         base_lr: float,
         variant: str,
         inner_optimizer: str,
+        structure_aligned: bool = False,
+        anchor_lambda: float = 0.04,
     ):
         super().__init__()
-        self.cms = ContinuumMemorySystem(
-            d_model=d_model,
-            d_ff=d_ff,
-            num_levels=num_levels,
-            chunk_sizes=chunk_sizes,
-            lowest_freq_chunk=lowest_freq_chunk,
-            learning_rates=learning_rates,
-            base_lr=base_lr,
-            variant=variant,
-            ffn_type="swiglu",
-            bias=getattr(orig_mlp.down_proj, "bias", None) is not None,
-            inner_optimizer=inner_optimizer,
-        )
+        if structure_aligned:
+            from nested_learning.cms.structure_aligned_cms import StructureAlignedCMS
+            self.cms = StructureAlignedCMS(
+                d_model=d_model,
+                d_ff=d_ff,
+                num_levels=num_levels,
+                chunk_sizes=chunk_sizes,
+                lowest_freq_chunk=lowest_freq_chunk,
+                learning_rates=learning_rates,
+                base_lr=base_lr,
+                variant=variant,
+                ffn_type="swiglu",
+                bias=getattr(orig_mlp.down_proj, "bias", None) is not None,
+                inner_optimizer=inner_optimizer,
+                anchor_lambda=anchor_lambda,
+                rms_normalize=True,
+                use_level_gates=False,
+            )
+        else:
+            self.cms = ContinuumMemorySystem(
+                d_model=d_model,
+                d_ff=d_ff,
+                num_levels=num_levels,
+                chunk_sizes=chunk_sizes,
+                lowest_freq_chunk=lowest_freq_chunk,
+                learning_rates=learning_rates,
+                base_lr=base_lr,
+                variant=variant,
+                ffn_type="swiglu",
+                bias=getattr(orig_mlp.down_proj, "bias", None) is not None,
+                inner_optimizer=inner_optimizer,
+            )
         # Move CMS to exact device & dtype of orig_mlp before copying pre-trained weights
         ref_param = next(orig_mlp.parameters())
         self.cms.to(device=ref_param.device, dtype=ref_param.dtype)
@@ -202,6 +223,8 @@ class PretrainedCMSLanguageModel(nn.Module):
         adapted_layers: Union[str, Sequence[int]] = "all",  # "all" | "top_half" | list of layer indices
         device: Optional[str] = None,
         torch_dtype: Optional[torch.dtype] = None,
+        structure_aligned: bool = False,
+        anchor_lambda: float = 0.04,
     ):
         super().__init__()
         from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -244,6 +267,8 @@ class PretrainedCMSLanguageModel(nn.Module):
             target_indices = list(range(n_total_layers))
         elif adapted_layers == "top_half":
             target_indices = list(range(n_total_layers // 2, n_total_layers))
+        elif adapted_layers == "top_quarter":
+            target_indices = list(range(max(0, n_total_layers - max(4, n_total_layers // 4)), n_total_layers))
         elif isinstance(adapted_layers, Sequence):
             target_indices = [int(i) for i in adapted_layers]
         else:
@@ -268,6 +293,8 @@ class PretrainedCMSLanguageModel(nn.Module):
                 base_lr=base_lr,
                 variant=cms_variant,
                 inner_optimizer=inner_optimizer,
+                structure_aligned=structure_aligned,
+                anchor_lambda=anchor_lambda,
             )
             layer.mlp = wrapper
 
@@ -414,6 +441,138 @@ class PretrainedCMSLanguageModel(nn.Module):
             "avg_loss": avg_loss,
             "perplexity": ppl,
             "tokens_processed": total_toks,
+            "past_key_values": past_kv,
+            "total_updates_per_level": total_updates_per_level,
+        }
+
+    def stream_document_structure_aligned(
+        self,
+        document_text: str,
+        query: Optional[str] = None,
+        max_tokens: int = 512,
+        update_cms: bool = True,
+        reset_before: bool = True,
+        surprise_alpha: float = 0.35,
+        query_beta: float = 1.6,
+    ) -> Dict[str, Any]:
+        """
+        Structure-Aligned Continuum Memory Online Adaptation (`SA-CMS` — baseline-cai-tien):
+        Streams a real document unit-by-unit along true hierarchical boundaries:
+          - Level 0 (Fast): Sentence boundary
+          - Level 1 (Mid):  Paragraph boundary
+          - Level 2 (Slow): Section boundary
+          - Level 3 (Doc):  Document end
+        Weights each structural unit's CMS consolidation gradient by
+        `w_u = sigmoid(surprise_alpha * (loss_u - running_loss) + query_beta * rel(u, query)) * 2.0`,
+        focusing memory capacity on high-surprise & query-relevant evidence spans!
+        """
+        from nested_learning.cms.structure_aligned_cms import DocumentStructureParser, StructureAlignedCMS
+
+        if reset_before:
+            self.reset_memories()
+
+        units = DocumentStructureParser.parse_document(document_text)
+        if query:
+            units = DocumentStructureParser.score_units_for_query(units, query)
+
+        if not units:
+            return {"avg_loss": 0.0, "perplexity": 1.0, "tokens_processed": 0, "num_units": 0}
+
+        cms_list = self.get_cms_modules()
+        for p in self.get_cms_parameters():
+            p.requires_grad_(update_cms)
+
+        past_kv = None
+        total_nll = 0.0
+        total_toks = 0
+        running_loss = 3.0
+        total_updates_per_level = [0] * self.num_levels
+        prev_last_tok: Optional[torch.Tensor] = None
+
+        for u_idx, unit in enumerate(units):
+            if total_toks >= max_tokens:
+                break
+            unit_ids = self.tokenizer(
+                unit.text + ("\n" if unit.is_paragraph_end else " "),
+                return_tensors="pt",
+                add_special_tokens=(u_idx == 0),
+                truncation=True,
+                max_length=max(8, max_tokens - total_toks + 1),
+            ).input_ids.to(self.device_obj)
+
+            if prev_last_tok is not None:
+                seq = torch.cat([prev_last_tok, unit_ids], dim=1)
+            else:
+                seq = unit_ids
+
+            if seq.shape[1] < 2:
+                prev_last_tok = seq[:, -1:]
+                continue
+
+            inp = seq[:, :-1]
+            tgt = seq[:, 1:]
+            prev_last_tok = seq[:, -1:].detach()
+            n_toks = int(inp.shape[1])
+
+            if update_cms and any(c.learning_rates[l] > 0.0 for c in cms_list for l in range(c.num_levels)):
+                logits, loss, past_kv = self.forward(
+                    inp, targets=tgt, past_key_values=past_kv, use_cache=True
+                )
+                past_kv = self._detach_past_key_values(past_kv)
+                loss_val = float(loss.item())
+                total_nll += loss_val * n_toks
+                total_toks += n_toks
+
+                # Surprise + Query-Relevance Consolidation Gate
+                surprise = loss_val - running_loss
+                running_loss = 0.85 * running_loss + 0.15 * loss_val
+                rel = float(unit.relevance_score) if query else 0.25
+                gate_logit = surprise_alpha * surprise + query_beta * rel
+                importance_w = 2.0 / (1.0 + math.exp(-max(-6.0, min(6.0, gate_logit))))
+
+                # Map hierarchical document boundaries to CMS frequency levels
+                triggers = {
+                    0: unit.is_sentence_end,
+                    1: unit.is_paragraph_end,
+                    2: unit.is_section_end or (unit.is_paragraph_end and rel >= 0.45),
+                    3: unit.is_document_end or (total_toks >= max_tokens),
+                }
+
+                for idx_c, cms in enumerate(cms_list):
+                    retain = idx_c < (len(cms_list) - 1)
+                    if isinstance(cms, StructureAlignedCMS):
+                        updated = cms.accumulate_and_step_structured(
+                            chunk_mean_loss=loss,
+                            num_tokens=n_toks,
+                            structural_triggers=triggers,
+                            importance_weight=importance_w,
+                            retain_graph=retain,
+                            allow_partial_flush=unit.is_document_end,
+                        )
+                    else:
+                        updated = cms.accumulate_and_step(
+                            chunk_mean_loss=loss,
+                            num_tokens=n_toks,
+                            retain_graph=retain,
+                            allow_partial_flush=unit.is_document_end,
+                        )
+                    for lvl in updated:
+                        total_updates_per_level[lvl] += 1
+            else:
+                with torch.no_grad():
+                    logits, loss, past_kv = self.forward(
+                        inp, targets=tgt, past_key_values=past_kv, use_cache=True
+                    )
+                    total_nll += float(loss.item()) * n_toks
+                    total_toks += n_toks
+
+        avg_loss = total_nll / max(1, total_toks)
+        ppl = math.exp(min(avg_loss, 20.0))
+        return {
+            "avg_loss": avg_loss,
+            "perplexity": ppl,
+            "tokens_processed": total_toks,
+            "num_units": len(units),
             "past_key_values": past_kv,
             "total_updates_per_level": total_updates_per_level,
         }

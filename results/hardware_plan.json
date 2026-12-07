@@ -16,8 +16,8 @@
     },
     "memory": {
       "ram_total_gb": 15.71,
-      "ram_available_gb": 4.16,
-      "disk_free_gb": 239.18
+      "ram_available_gb": 7.68,
+      "disk_free_gb": 238.83
     },
     "accelerator": {
       "type": "cuda",
@@ -52,7 +52,7 @@
   "training_params": {
     "batch_size": 8,
     "seq_len": 96,
-    "train_steps": 240,
+    "train_steps": 160,
     "baseline_steps": 100,
     "precision": "tf32",
     "pin_memory": true,
@@ -67,10 +67,11 @@
   "existing_checkpoints": {
     "small_gpu": {
       "path": "checkpoints/small_gpu/hope_lm_real_latest.pt",
-      "size_mb": 165.65,
+      "size_mb": 165.67,
       "step": 160,
-      "best_holdout_ppl": 385.74,
+      "best_holdout_ppl": 532.929,
       "config": {
+        "mode": "improved",
         "vocab_size": 49152,
         "d_model": 192,
         "n_layers": 4,
@@ -79,16 +80,19 @@
         "d_mem": 96,
         "cms_num_levels": 3,
         "cms_lowest_freq_chunk": 64,
+        "dropout": 0.01,
+        "elastic_anchor": true,
+        "structure_aligned_cms": true,
         "tokenizer": "HuggingFaceTB/SmolLM2-135M"
       }
     }
   },
   "hardware_migration": null,
   "rationale": "Phát hiện GPU NVIDIA GeForce RTX 3050 Laptop GPU (4.0GB VRAM, còn trống 3.23GB). Chọn preset `small_gpu` + dọn VRAM giữa các stage + TF32 để chạy trọn vẹn 10/10 giai đoạn trong giới hạn 4–6GB VRAM.",
-  "resume_note": "Checkpoint hiện đang ở step 160 — tự động đặt mục tiêu train tiếp lên 240 bước.",
+  "resume_note": null,
   "warnings": [],
   "recommended_commands": {
-    "continue_training": "python -u run_paper.py --preset small_gpu --experiment real_pretrain --resume --train-steps 240 --batch-size 8 --seq-len 96",
-    "fresh_full_pipeline": "python -u run_paper.py --preset small_gpu --experiment all --fresh --train-steps 240 --batch-size 8 --seq-len 96"
+    "continue_training": "python -u run_paper.py --preset small_gpu --experiment real_pretrain --resume --train-steps 160 --batch-size 8 --seq-len 96",
+    "fresh_full_pipeline": "python -u run_paper.py --preset small_gpu --experiment all --fresh --train-steps 160 --batch-size 8 --seq-len 96"
   }
 }
