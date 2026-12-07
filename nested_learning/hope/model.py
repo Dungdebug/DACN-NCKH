@@ -63,6 +63,9 @@ class HOPELanguageModel(nn.Module):
         adaptive_q: bool = True,
         use_conv: bool = True,
         l2_norm_qk: bool = True,
+        # Improved SA-CMS & Elastic-Anchor Titans options (baseline-cai-tien)
+        elastic_anchor: bool = False,
+        structure_aligned_cms: bool = False,
     ):
         super().__init__()
         valid_archs = (
@@ -131,6 +134,8 @@ class HOPELanguageModel(nn.Module):
                 adaptive_q=adaptive_q,
                 use_conv=use_conv,
                 l2_norm_qk=l2_norm_qk,
+                elastic_anchor=elastic_anchor,
+                structure_aligned_cms=structure_aligned_cms,
             )
             for _ in range(n_layers)
         ])

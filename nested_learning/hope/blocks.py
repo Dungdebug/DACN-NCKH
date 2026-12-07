@@ -13,6 +13,7 @@ import torch.nn.functional as F
 
 from nested_learning.cms.blocks import ResidualMLPBlock
 from nested_learning.cms.continuum_memory import ContinuumMemorySystem
+from nested_learning.cms.structure_aligned_cms import StructureAlignedCMS
 from nested_learning.titans.self_referential_titans import DeepSelfReferentialTitans
 
 
@@ -167,6 +168,9 @@ class HOPEBlock(nn.Module):
         adaptive_q: bool = True,
         use_conv: bool = True,
         l2_norm_qk: bool = True,
+        # Improved SA-CMS & Elastic-Anchor Titans options (baseline-cai-tien)
+        elastic_anchor: bool = False,
+        structure_aligned_cms: bool = False,
     ):
         super().__init__()
         self.d_model = d_model
@@ -194,6 +198,8 @@ class HOPEBlock(nn.Module):
                 adaptive_q=adaptive_q,
                 use_conv=use_conv,
                 l2_norm_qk=l2_norm_qk,
+                elastic_anchor=elastic_anchor,
+                dropout=dropout,
             )
         elif mixer_type == "attention":
             self.mixer = CausalSoftmaxAttention(
@@ -222,7 +228,8 @@ class HOPEBlock(nn.Module):
             raise ValueError(f"Unknown mixer_type: {mixer_type}")
 
         if use_cms:
-            self.cms = ContinuumMemorySystem(
+            CMSCls = StructureAlignedCMS if structure_aligned_cms else ContinuumMemorySystem
+            self.cms = CMSCls(
                 d_model=d_model,
                 d_ff=d_ff,
                 num_levels=cms_num_levels,
@@ -232,7 +239,7 @@ class HOPEBlock(nn.Module):
                 base_lr=cms_base_lr,
                 variant=cms_variant,
                 ffn_type=ffn_type,
-                dropout=dropout,
+                dropout=0.0 if structure_aligned_cms else dropout,
                 inner_optimizer=cms_inner_optimizer,
             )
             self.post_mixer_norm = NormCls(d_model) if cms_variant == "independent" else None

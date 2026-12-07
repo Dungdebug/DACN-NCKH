@@ -15,6 +15,11 @@ const state = {
   activeMode: localStorage.getItem(STORAGE_MODE_KEY) || "cms_rag",
   isStreaming: false,
   abortController: null,
+  activeView: "chat", // "chat" | "dashboard"
+  dashboardData: null,
+  curveMetric: "holdout_ppl", // "holdout_ppl" | "wikitext2_val_ppl"
+  barMode: "babilong",        // "babilong" | "dbpedia"
+  hparamFilter: "all",        // "all" | "optimization" | "regularization" | "architecture"
 };
 
 // DOM References
@@ -23,6 +28,28 @@ const sidebar = $("sidebar");
 const sidebarBackdrop = $("sidebarBackdrop");
 const toggleSidebarBtn = $("toggleSidebarBtn");
 const newChatBtn = $("newChatBtn");
+const sidebarDashboardBtn = $("sidebarDashboardBtn");
+const viewChatBtn = $("viewChatBtn");
+const viewDashboardBtn = $("viewDashboardBtn");
+const dashboardViewport = $("dashboardViewport");
+const composerWrap = $("composerWrap");
+const dashResearchTitle = $("dashResearchTitle");
+const dashBudgetBadge = $("dashBudgetBadge");
+const dashHardwareBadge = $("dashHardwareBadge");
+const dashRefreshBtn = $("dashRefreshBtn");
+const dashCopyMdBtn = $("dashCopyMdBtn");
+const dashKpiGrid = $("dashKpiGrid");
+const convergenceChartWrap = $("convergenceChartWrap");
+const curveModeHoldout = $("curveModeHoldout");
+const curveModeWt2 = $("curveModeWt2");
+const comparisonBarsWrap = $("comparisonBarsWrap");
+const barModeBabi = $("barModeBabi");
+const barModeDbpedia = $("barModeDbpedia");
+const hparamFilterTabs = $("hparamFilterTabs");
+const dashHparamBody = $("dashHparamBody");
+const dashLeaderboardBody = $("dashLeaderboardBody");
+const contextPplWrap = $("contextPplWrap");
+const dashFullMetricsBody = $("dashFullMetricsBody");
 const chatHistoryList = $("chatHistoryList");
 const docList = $("docList");
 const docCountBadge = $("docCountBadge");
@@ -248,6 +275,7 @@ function renderHistory() {
 
     row.addEventListener("click", () => {
       state.activeSessionId = sess.id;
+      setActiveView("chat");
       renderHistory();
       renderActiveSession();
       if (window.innerWidth <= 820) {
@@ -262,6 +290,7 @@ function renderHistory() {
 newChatBtn.addEventListener("click", () => {
   if (state.isStreaming) return;
   state.activeSessionId = null;
+  setActiveView("chat");
   renderHistory();
   renderActiveSession();
   promptInput.focus();
@@ -848,6 +877,364 @@ document.querySelectorAll(".suggestion-card").forEach((card) => {
     if (prompt) sendPrompt(prompt);
   });
 });
+
+// ==========================================================================
+// Comparison Dashboard (Baseline Gốc vs Baseline Cải Tiến SA-CMS-HOPE)
+// ==========================================================================
+function setActiveView(view) {
+  state.activeView = view;
+  const isDash = view === "dashboard";
+  chatViewport.classList.toggle("hidden", isDash);
+  if (composerWrap) composerWrap.classList.toggle("hidden", isDash);
+  if (dashboardViewport) dashboardViewport.classList.toggle("hidden", !isDash);
+
+  if (viewChatBtn) {
+    viewChatBtn.classList.toggle("active", !isDash);
+    viewChatBtn.setAttribute("aria-selected", String(!isDash));
+  }
+  if (viewDashboardBtn) {
+    viewDashboardBtn.classList.toggle("active", isDash);
+    viewDashboardBtn.setAttribute("aria-selected", String(isDash));
+  }
+  if (sidebarDashboardBtn) {
+    sidebarDashboardBtn.classList.toggle("active", isDash);
+  }
+  if (isDash && !state.dashboardData) {
+    loadComparisonDashboard();
+  }
+  if (window.innerWidth <= 820) {
+    sidebar.classList.remove("mobile-open");
+    sidebarBackdrop.classList.add("hidden");
+  }
+}
+
+async function loadComparisonDashboard(showNotify = false) {
+  try {
+    const res = await fetch("/api/dashboard/comparison");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.dashboardData = await res.json();
+    renderComparisonDashboard();
+    if (showNotify) showToast("Đã cập nhật số liệu đối chiếu mới nhất từ đĩa.");
+  } catch (err) {
+    showToast(`Không tải được dữ liệu Dashboard: ${err.message}`);
+  }
+}
+
+function renderComparisonDashboard() {
+  const d = state.dashboardData;
+  if (!d) return;
+
+  if (dashResearchTitle && d.meta?.research_title) {
+    dashResearchTitle.textContent = d.meta.research_title;
+  }
+  if (dashBudgetBadge && d.meta?.budget_badge) {
+    dashBudgetBadge.textContent = d.meta.budget_badge;
+  }
+  if (dashHardwareBadge && d.meta?.hardware_badge) {
+    dashHardwareBadge.textContent = d.meta.hardware_badge;
+  }
+
+  // 1. Hero KPI Cards (tăng = xanh delta-up, giảm = đỏ delta-down)
+  if (dashKpiGrid) {
+    dashKpiGrid.innerHTML = (d.kpi_cards || [])
+      .map((k) => {
+        const badgeHtml = Array.isArray(k.delta_badges)
+          ? `<span class="kpi-delta-group">${k.delta_badges
+              .map(
+                (b) =>
+                  `<span class="kpi-delta ${b.direction === "down" ? "delta-down" : "delta-up"}">${escapeHtml(b.text)}</span>`
+              )
+              .join("")}</span>`
+          : `<span class="kpi-delta ${k.direction === "down" ? "delta-down" : "delta-up"}">${escapeHtml(k.delta)}</span>`;
+        return `
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-title">${escapeHtml(k.title)}</span>
+          ${badgeHtml}
+        </div>
+        <div class="kpi-values">
+          <span class="kpi-improved">${escapeHtml(k.improved)}</span>
+          <span class="kpi-baseline">gốc: ${escapeHtml(k.baseline)}</span>
+        </div>
+        <div class="kpi-sub">${escapeHtml(k.sub || "")}</div>
+      </div>`;
+      })
+      .join("");
+  }
+
+  // 2. Charts
+  renderConvergenceChart();
+  renderComparisonBars();
+
+  // 3. 3-Group Hyperparameter Table
+  renderHyperparameterTable();
+
+  // 4. LM Leaderboard
+  if (dashLeaderboardBody) {
+    dashLeaderboardBody.innerHTML = (d.lm_leaderboard || [])
+      .map((r, idx) => {
+        const cls = r.is_ours ? "dash-row-winner" : "";
+        const badge = r.is_ours ? " 🥇" : r.is_baseline ? " (Gốc)" : "";
+        return `
+        <tr class="${cls}">
+          <td>${idx + 1}. ${escapeHtml(r.model)}${badge}</td>
+          <td class="num-col">${Number(r.holdout_ppl).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+          <td class="num-col">${Number(r.wikitext2_ppl).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</td>
+          <td class="num-col">${Number(r.tps).toLocaleString("en-US", { maximumFractionDigits: 1 })}</td>
+        </tr>`;
+      })
+      .join("");
+  }
+
+  // 5. Context PPL Cards (ctx=32..256)
+  if (contextPplWrap && d.context_ppl_comparison) {
+    const c = d.context_ppl_comparison;
+    contextPplWrap.innerHTML = c.lengths
+      .map((lenLbl, i) => {
+        const bVal = Number(c.baseline_hope[i]);
+        const iVal = Number(c.improved_hope[i]);
+        const tVal = Number(c.transformer[i]);
+        const pctNum = bVal > 0 ? ((iVal - bVal) / bVal) * 100 : 0;
+        const pct = `${pctNum > 0 ? "+" : ""}${pctNum.toFixed(1)}`;
+        const dirCls = pctNum < 0 ? "delta-down" : "delta-up";
+        return `
+        <div class="ctx-card">
+          <div class="ctx-head">
+            <span>${escapeHtml(lenLbl)}</span>
+            <span class="dash-delta-badge ${dirCls}">${pct}%</span>
+          </div>
+          <div class="ctx-line"><span>SA-CMS-HOPE</span><strong>${iVal.toLocaleString("en-US", { maximumFractionDigits: 1 })}</strong></div>
+          <div class="ctx-line"><span class="dash-muted-cell">HOPE gốc</span><span class="dash-muted-cell">${bVal.toLocaleString("en-US", { maximumFractionDigits: 1 })}</span></div>
+          <div class="ctx-line"><span class="dash-muted-cell">Transformer++</span><span class="dash-muted-cell">${tVal.toLocaleString("en-US", { maximumFractionDigits: 1 })}</span></div>
+        </div>`;
+      })
+      .join("");
+  }
+
+  // 6. Full 14-row real metrics comparison table
+  if (dashFullMetricsBody) {
+    dashFullMetricsBody.innerHTML = (d.full_comparison_rows || [])
+      .map(
+        (r) => `
+      <tr>
+        <td><strong>${escapeHtml(r.dataset)}</strong></td>
+        <td>${escapeHtml(r.metric)}</td>
+        <td class="num-col dash-muted-cell">${escapeHtml(r.baseline)}</td>
+        <td class="num-col"><strong>${escapeHtml(r.improved)}</strong></td>
+        <td class="num-col"><span class="dash-delta-badge ${r.direction === "down" ? "delta-down" : "delta-up"}">${escapeHtml(r.delta)}</span></td>
+      </tr>`
+      )
+      .join("");
+  }
+}
+
+function renderConvergenceChart() {
+  if (!convergenceChartWrap || !state.dashboardData) return;
+  const curves = state.dashboardData.convergence_curves;
+  const key = state.curveMetric;
+  const basePts = curves.baseline || [];
+  const impPts = curves.improved || [];
+  if (!basePts.length || !impPts.length) return;
+
+  const allVals = [...basePts, ...impPts].map((p) => Number(p[key]));
+  const minV = Math.min(...allVals) * 0.86;
+  const maxV = Math.max(...allVals) * 1.08;
+  const W = 500;
+  const H = 225;
+  const padL = 56;
+  const padR = 26;
+  const padT = 24;
+  const padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const steps = basePts.map((p) => p.step);
+  const minStep = Math.min(...steps);
+  const maxStep = Math.max(...steps);
+
+  const mapX = (s) => padL + ((s - minStep) / Math.max(1, maxStep - minStep)) * plotW;
+  const mapY = (v) => padT + plotH - ((v - minV) / Math.max(1e-6, maxV - minV)) * plotH;
+
+  const toPath = (pts) =>
+    pts.map((p, idx) => `${idx === 0 ? "M" : "L"}${mapX(p.step).toFixed(1)},${mapY(Number(p[key])).toFixed(1)}`).join(" ");
+
+  const yTicks = [0, 0.33, 0.66, 1].map((t) => minV + t * (maxV - minV));
+  const gridSvg = yTicks
+    .map((tv) => {
+      const y = mapY(tv).toFixed(1);
+      return `
+        <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="3,3" />
+        <text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" font-size="10.5" fill="var(--text-muted)" font-family="var(--font-mono)">${Math.round(tv)}</text>
+      `;
+    })
+    .join("");
+
+  const xTicksSvg = steps
+    .map((s) => {
+      const x = mapX(s).toFixed(1);
+      return `<text x="${x}" y="${H - 10}" text-anchor="middle" font-size="11" fill="var(--text-muted)" font-family="var(--font-mono)">Step ${s}</text>`;
+    })
+    .join("");
+
+  const baseDots = basePts
+    .map((p) => {
+      const x = mapX(p.step);
+      const y = mapY(Number(p[key]));
+      return `
+        <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4" fill="var(--text-muted)" />
+        <text x="${x.toFixed(1)}" y="${(y - 9).toFixed(1)}" text-anchor="middle" font-size="10.5" fill="var(--text-muted)" font-family="var(--font-mono)">${Math.round(p[key])}</text>
+      `;
+    })
+    .join("");
+
+  const impDots = impPts
+    .map((p) => {
+      const x = mapX(p.step);
+      const y = mapY(Number(p[key]));
+      return `
+        <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.8" fill="var(--accent)" stroke="var(--bg-surface)" stroke-width="1.5" />
+        <text x="${x.toFixed(1)}" y="${(y + 17).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">${Math.round(p[key])}</text>
+      `;
+    })
+    .join("");
+
+  convergenceChartWrap.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Biểu đồ hội tụ huấn luyện">
+      ${gridSvg}
+      ${xTicksSvg}
+      <path d="${toPath(basePts)}" fill="none" stroke="var(--text-muted)" stroke-width="2.2" stroke-dasharray="6,4" />
+      <path d="${toPath(impPts)}" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+      ${baseDots}
+      ${impDots}
+    </svg>
+  `;
+}
+
+function renderComparisonBars() {
+  if (!comparisonBarsWrap || !state.dashboardData) return;
+  if (state.barMode === "babilong") {
+    const rows = state.dashboardData.qa_babilong_bars || [];
+    comparisonBarsWrap.innerHTML = rows
+      .map(
+        (r) => `
+      <div class="bar-group">
+        <div class="bar-row-head">
+          <span class="bar-label">${escapeHtml(r.label)}</span>
+          <span class="bar-nums">Gốc: ${r.baseline}% → <strong>Cải tiến: ${r.improved}%</strong></span>
+        </div>
+        <div class="bar-pair">
+          <div class="bar-track" title="Baseline gốc: ${r.baseline}%">
+            <div class="bar-fill base" style="width:${Math.max(2, Math.min(100, r.baseline))}%"></div>
+          </div>
+          <div class="bar-track" title="SA-CMS-HOPE cải tiến: ${r.improved}%">
+            <div class="bar-fill imp" style="width:${Math.max(2, Math.min(100, r.improved))}%"></div>
+          </div>
+        </div>
+      </div>`
+      )
+      .join("");
+  } else {
+    const rows = state.dashboardData.dbpedia_bars || [];
+    comparisonBarsWrap.innerHTML = rows
+      .map((r) => {
+        const fillCls = r.highlight === "improved" ? "imp" : r.highlight === "competitor" ? "comp" : "base";
+        return `
+        <div class="bar-group">
+          <div class="bar-row-head">
+            <span class="bar-label">${escapeHtml(r.label)}</span>
+            <span class="bar-nums"><strong>${r.acc}%</strong></span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill ${fillCls}" style="width:${Math.max(3, Math.min(100, r.acc))}%"></div>
+          </div>
+        </div>`;
+      })
+      .join("");
+  }
+}
+
+function renderHyperparameterTable() {
+  if (!dashHparamBody || !state.dashboardData) return;
+  const groups = state.dashboardData.hyperparameter_groups || [];
+  const filtered = state.hparamFilter === "all" ? groups : groups.filter((g) => g.group_id === state.hparamFilter);
+  const htmlParts = [];
+  filtered.forEach((g) => {
+    htmlParts.push(`<tr class="dash-group-banner"><td colspan="4">${escapeHtml(g.group_title)}</td></tr>`);
+    g.rows.forEach((r) => {
+      htmlParts.push(`
+        <tr>
+          <td class="dash-param-name">${escapeHtml(r.param)}</td>
+          <td class="dash-muted-cell">${escapeHtml(r.baseline)}</td>
+          <td class="dash-imp-cell">${escapeHtml(r.improved)}</td>
+          <td class="dash-muted-cell">${escapeHtml(r.impact)}</td>
+        </tr>
+      `);
+    });
+  });
+  dashHparamBody.innerHTML = htmlParts.join("");
+}
+
+if (viewChatBtn) viewChatBtn.addEventListener("click", () => setActiveView("chat"));
+if (viewDashboardBtn) viewDashboardBtn.addEventListener("click", () => setActiveView("dashboard"));
+if (sidebarDashboardBtn) sidebarDashboardBtn.addEventListener("click", () => setActiveView("dashboard"));
+if (dashRefreshBtn) dashRefreshBtn.addEventListener("click", () => loadComparisonDashboard(true));
+
+if (dashCopyMdBtn) {
+  dashCopyMdBtn.addEventListener("click", async () => {
+    const md = state.dashboardData?.markdown_export || "";
+    if (!md) {
+      showToast("Chưa có nội dung bảng Markdown để sao chép.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(md);
+      showToast("Đã sao chép toàn bộ bảng so sánh Markdown vào Clipboard!");
+    } catch {
+      showToast("Trình duyệt chặn Clipboard — hãy mở results/baseline_vs_improved_comparison.md.");
+    }
+  });
+}
+
+if (curveModeHoldout && curveModeWt2) {
+  curveModeHoldout.addEventListener("click", () => {
+    state.curveMetric = "holdout_ppl";
+    curveModeHoldout.classList.add("active");
+    curveModeWt2.classList.remove("active");
+    renderConvergenceChart();
+  });
+  curveModeWt2.addEventListener("click", () => {
+    state.curveMetric = "wikitext2_val_ppl";
+    curveModeWt2.classList.add("active");
+    curveModeHoldout.classList.remove("active");
+    renderConvergenceChart();
+  });
+}
+
+if (barModeBabi && barModeDbpedia) {
+  barModeBabi.addEventListener("click", () => {
+    state.barMode = "babilong";
+    barModeBabi.classList.add("active");
+    barModeDbpedia.classList.remove("active");
+    renderComparisonBars();
+  });
+  barModeDbpedia.addEventListener("click", () => {
+    state.barMode = "dbpedia";
+    barModeDbpedia.classList.add("active");
+    barModeBabi.classList.remove("active");
+    renderComparisonBars();
+  });
+}
+
+if (hparamFilterTabs) {
+  hparamFilterTabs.querySelectorAll(".filter-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.hparamFilter = btn.getAttribute("data-group") || "all";
+      hparamFilterTabs.querySelectorAll(".filter-chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderHyperparameterTable();
+    });
+  });
+}
 
 // ==========================================================================
 // Boot

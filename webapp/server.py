@@ -27,6 +27,7 @@ from pydantic import BaseModel
 
 from nested_learning.configs import detect_hardware_info
 from webapp.rag_engine import DocumentRAGEngine
+from webapp.comparison_data import build_comparison_dashboard_payload
 
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
@@ -84,6 +85,11 @@ def health() -> Dict[str, Any]:
             },
         ],
     }
+
+
+@app.get("/api/dashboard/comparison")
+def get_comparison_dashboard() -> Dict[str, Any]:
+    return build_comparison_dashboard_payload(WORKSPACE_ROOT)
 
 
 @app.get("/api/documents")

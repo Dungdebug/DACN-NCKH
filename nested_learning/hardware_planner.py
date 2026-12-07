@@ -357,7 +357,7 @@ def _classify_hardware_tier(hw: Dict[str, Any]) -> Dict[str, Any]:
                 f"VRAM trống hiện tại là {free_vram_gb} GB / {vram_gb} GB — tự động giới hạn batch_size={batch_size}, seq_len={seq_len} để đảm bảo an toàn."
             )
 
-    if avail_ram_gb < 4.0:
+    if avail_ram_gb < 1.8:
         cpu_workers = min(cpu_workers, 2)
         corpus_cfg = {k: max(40, v // 2) for k, v in corpus_cfg.items()}
 

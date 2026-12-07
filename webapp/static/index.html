@@ -54,6 +54,15 @@
           </svg>
           <span>Cuộc trò chuyện mới</span>
         </button>
+        <button id="sidebarDashboardBtn" class="sidebar-dash-btn" type="button">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="20" x2="18" y2="10"/>
+            <line x1="12" y1="20" x2="12" y2="4"/>
+            <line x1="6" y1="20" x2="6" y2="14"/>
+          </svg>
+          <span>Dashboard So sánh</span>
+          <span class="dash-nav-pill">Mới</span>
+        </button>
       </div>
 
       <!-- Chat History Section -->
@@ -121,6 +130,23 @@
           </div>
         </div>
 
+        <div class="topbar-center">
+          <div class="view-switcher" role="tablist" aria-label="Chuyển chế độ xem">
+            <button id="viewChatBtn" class="view-tab active" type="button" role="tab" aria-selected="true">
+              <span>✦</span>
+              <span>Hỏi đáp tài liệu</span>
+            </button>
+            <button id="viewDashboardBtn" class="view-tab" type="button" role="tab" aria-selected="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                <line x1="18" y1="20" x2="18" y2="10"/>
+                <line x1="12" y1="20" x2="12" y2="4"/>
+                <line x1="6" y1="20" x2="6" y2="14"/>
+              </svg>
+              <span>Dashboard So sánh</span>
+            </button>
+          </div>
+        </div>
+
         <div class="topbar-right">
           <button id="themeToggleBtn" class="theme-toggle-btn" title="Chuyển chế độ Sáng / Tối" type="button">
             <!-- Sun Icon (shown in dark mode) -->
@@ -171,8 +197,173 @@
         <div id="messagesList" class="messages-list hidden"></div>
       </div>
 
+      <!-- Comparison Dashboard Viewport -->
+      <section id="dashboardViewport" class="dashboard-viewport hidden">
+        <div class="dashboard-container">
+          <!-- Dashboard Hero Header -->
+          <div class="dash-header-card">
+            <div class="dash-header-info">
+              <div class="dash-eyebrow">
+                <span class="dash-live-dot"></span>
+                <span>ĐỐI CHIẾU THỰC NGHIỆM 100% DỮ LIỆU THẬT • 7 HUGGINGFACE DATASETS</span>
+              </div>
+              <h1 id="dashResearchTitle" class="dash-title">
+                So Sánh Baseline Gốc vs Baseline Cải Tiến (SA-CMS-HOPE)
+              </h1>
+              <div class="dash-meta-row">
+                <span id="dashBudgetBadge" class="dash-pill">110,289 tokens • 160 steps • batch=8 • seq=96</span>
+                <span id="dashHardwareBadge" class="dash-pill">Đang tải thông số phần cứng...</span>
+              </div>
+            </div>
+            <div class="dash-header-actions">
+              <button id="dashRefreshBtn" class="dash-action-btn" type="button" title="Tải lại số liệu thực tế từ đĩa">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+                </svg>
+                <span>Làm mới</span>
+              </button>
+              <button id="dashCopyMdBtn" class="dash-action-btn primary" type="button" title="Sao chép bảng đối chiếu Markdown cho báo cáo">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                </svg>
+                <span>Copy bảng báo cáo</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 6 Hero KPI Cards -->
+          <div id="dashKpiGrid" class="kpi-grid"></div>
+
+          <!-- Visual Charts Grid -->
+          <div class="charts-grid">
+            <!-- Chart 1: Convergence Curve SVG -->
+            <div class="dash-card">
+              <div class="dash-card-header">
+                <div>
+                  <h2 class="dash-card-title">Đường cong hội tụ huấn luyện (Step 40 → 160)</h2>
+                  <p class="dash-card-sub">So sánh tốc độ giảm Perplexity trên cùng 110,289 token thật</p>
+                </div>
+                <div class="mini-segmented">
+                  <button id="curveModeHoldout" class="mini-seg-btn active" type="button">Holdout PPL</button>
+                  <button id="curveModeWt2" class="mini-seg-btn" type="button">WikiText-2</button>
+                </div>
+              </div>
+              <div id="convergenceChartWrap" class="svg-chart-wrap"></div>
+              <div class="chart-legend">
+                <span class="legend-item"><span class="legend-swatch swatch-base"></span>Baseline gốc (`baseline-hoan-chinh`)</span>
+                <span class="legend-item"><span class="legend-swatch swatch-imp"></span>SA-CMS-HOPE (`baseline-cai-tien`)</span>
+              </div>
+            </div>
+
+            <!-- Chart 2: Document-Grounded QA & Continual Learning Bars -->
+            <div class="dash-card">
+              <div class="dash-card-header">
+                <div>
+                  <h2 class="dash-card-title">Document-Grounded QA &amp; Continual Learning</h2>
+                  <p class="dash-card-sub">BABILong (0k/1k/2k) và DBpedia-14 (14 lớp tuần tự)</p>
+                </div>
+                <div class="mini-segmented">
+                  <button id="barModeBabi" class="mini-seg-btn active" type="button">BABILong QA</button>
+                  <button id="barModeDbpedia" class="mini-seg-btn" type="button">DBpedia-14</button>
+                </div>
+              </div>
+              <div id="comparisonBarsWrap" class="bars-chart-wrap"></div>
+            </div>
+          </div>
+
+          <!-- 3 Hyperparameter Groups Comparison Table -->
+          <div class="dash-card">
+            <div class="dash-card-header wrap-header">
+              <div>
+                <h2 class="dash-card-title">So sánh 3 nhóm thông số huấn luyện cốt lõi</h2>
+                <p class="dash-card-sub">Optimization • Regularization • Model Architecture</p>
+              </div>
+              <div id="hparamFilterTabs" class="hparam-filter-tabs">
+                <button class="filter-chip active" data-group="all" type="button">Tất cả (11)</button>
+                <button class="filter-chip" data-group="optimization" type="button">1. Optimization</button>
+                <button class="filter-chip" data-group="regularization" type="button">2. Regularization</button>
+                <button class="filter-chip" data-group="architecture" type="button">3. Architecture</button>
+              </div>
+            </div>
+            <div class="dash-table-scroll">
+              <table class="dash-table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">Thông số</th>
+                    <th style="width: 26%;">Baseline Gốc (<code>baseline-hoan-chinh</code>)</th>
+                    <th style="width: 28%;">Baseline Cải Tiến (<code>SA-CMS-HOPE</code>)</th>
+                    <th style="width: 26%;">Tác động kỹ thuật</th>
+                  </tr>
+                </thead>
+                <tbody id="dashHparamBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- LM Leaderboard + Context PPL Side-by-Side -->
+          <div class="charts-grid">
+            <div class="dash-card">
+              <div class="dash-card-header">
+                <div>
+                  <h2 class="dash-card-title">Bảng xếp hạng mô hình LM (Table 2 Thực)</h2>
+                  <p class="dash-card-sub">Cùng bộ dữ liệu TinyStories + FineWeb-Edu → WikiText-2</p>
+                </div>
+              </div>
+              <div class="dash-table-scroll">
+                <table class="dash-table compact">
+                  <thead>
+                    <tr>
+                      <th>Mô hình</th>
+                      <th class="num-col">Holdout PPL ↓</th>
+                      <th class="num-col">WikiText-2 PPL ↓</th>
+                      <th class="num-col">GPU tok/s ↑</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dashLeaderboardBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="dash-card">
+              <div class="dash-card-header">
+                <div>
+                  <h2 class="dash-card-title">Độ ổn định ngữ cảnh dài (WikiText-2 Fig. 10)</h2>
+                  <p class="dash-card-sub">So sánh ngoại suy PPL từ ctx=32 đến ctx=256</p>
+                </div>
+              </div>
+              <div id="contextPplWrap" class="ctx-grid-wrap"></div>
+            </div>
+          </div>
+
+          <!-- Full 14-Row Real Metrics Comparison Table -->
+          <div class="dash-card">
+            <div class="dash-card-header">
+              <div>
+                <h2 class="dash-card-title">Bảng đối chiếu chi tiết toàn bộ 14 chỉ số thực đo</h2>
+                <p class="dash-card-sub">Đọc trực tiếp từ <code>results/paper_reproduction_small_gpu.json</code></p>
+              </div>
+            </div>
+            <div class="dash-table-scroll">
+              <table class="dash-table">
+                <thead>
+                  <tr>
+                    <th>Dataset / Thực nghiệm</th>
+                    <th>Chỉ số đánh giá</th>
+                    <th class="num-col">Baseline Gốc</th>
+                    <th class="num-col">Baseline Cải Tiến</th>
+                    <th class="num-col">Mức cải tiến (Δ)</th>
+                  </tr>
+                </thead>
+                <tbody id="dashFullMetricsBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Floating Bottom Pill Composer -->
-      <div class="composer-wrap">
+      <div id="composerWrap" class="composer-wrap">
         <form id="chatForm" class="composer-pill">
           <input id="fileInput" type="file" accept=".pdf,.md,.txt,.json,.csv" multiple hidden />
           <button id="attachBtn" type="button" class="composer-icon-btn" title="Đính kèm tài liệu (.pdf, .md, .txt, .json, .csv)">
