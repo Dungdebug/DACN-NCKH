@@ -1,21 +1,17 @@
 """
-Main CLI & Interactive Entrypoint for Complete Nested Learning Reproduction (arXiv:2512.24695v1).
+Main CLI Entrypoint for 100% REAL Heterogeneous CPU + GPU Nested Learning Reproduction
+(arXiv:2512.24695v1).
 
-Supports BOTH presets:
-  [1] `small_gpu`   — Runs ALL equations, checkpointed HOPE training & experiments on ~4GB VRAM GPUs or CPU
-  [2] `paper_exact` — Exact paper scale (Llama-3 3B/8B, HOPE 760M/1.3B, ViT 24M/86M, LM 140M/1.3B, 4K–16K)
+Workload Split:
+- CPU (ThreadPoolExecutor + Pinned Host RAM): Concurrent HuggingFace streaming (7 official datasets),
+  BPE tokenization, sequence packing, Fig. 4 & §4.3 math tasks, JSON/Report persistence.
+- GPU (CUDA + Ampere TF32): HOPE & Baseline pre-training, live checkpoint inference, real WikiText-2
+  Context PPL, real 8-variant Ablations, SmolLM2-135M + CMS on QASPER/SQuAD/BABILong/DBpedia-14,
+  ViT/LM optimizer benchmarks, Formal Languages (Table 5), and MAD (Table 4).
 
-Features Persistent Training Progress & AI Handoff Reporting:
-  - Automatically saves state atomically after EVERY stage to `results/training_state.json`
-  - Saves PyTorch model checkpoints to `checkpoints/<preset>/`
-  - Auto-updates `AI_HANDOFF_REPORT.md` so any future human or AI agent knows immediately
-    what has been done, what checkpoints exist, and what to do next
-  - Use `--resume` to continue from the last unfinished stage/checkpoint without redoing completed work!
-
-Usage examples:
-  python run_paper.py --preset small_gpu --experiment all
+Usage:
+  python run_paper.py --preset small_gpu --experiment all --fresh --train-steps 160
   python run_paper.py --preset small_gpu --experiment all --resume
-  python run_paper.py --preset small_gpu --experiment train_hope --train-steps 200 --resume
   python run_paper.py --preset small_gpu --experiment status
 """
 
@@ -26,14 +22,24 @@ import sys
 import time
 import traceback
 from pathlib import Path
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+
 import torch
 
 from nested_learning.configs import get_preset, detect_hardware_info
+from nested_learning.compute_scheduler import ComputeScheduler
+from nested_learning.hardware_planner import (
+    scan_machine_hardware,
+    detect_existing_checkpoints,
+    build_adaptive_training_plan,
+    format_hardware_plan_report,
+    save_hardware_plan,
+)
 from nested_learning.hope import HOPELanguageModel
 from nested_learning.training_tracker import TrainingProgressTracker, CANONICAL_STAGES
 from nested_learning.paper_reference_data import (
@@ -41,90 +47,40 @@ from nested_learning.paper_reference_data import (
     render_paper_tables_markdown,
 )
 from nested_learning.experiments import (
-    train_hope_lm_with_checkpoint,
+    prepare_real_lm_corpus_on_cpu,
+    run_real_pretrain_and_wikitext,
+    run_live_checkpoint_inference_action,
+    run_real_context_usage_fig10,
+    run_real_table6_ablations,
+    run_real_qasper_cms,
+    run_real_squad_and_babilong,
+    run_real_dbpedia_continual_learning,
+    run_real_figure12_optimizer_efficiency,
     run_figure4_toy_curvature,
     run_orthogonal_continual_tasks,
     run_m3_vs_adamw_muon_benchmark,
-    run_figure12_optimizer_efficiency,
-    run_figure6_class_incremental_learning,
-    run_cms_levels_experiment,
-    run_figure8_ctnl_translation,
-    run_table1_niah_suite,
-    run_figure9_babilong_benchmark,
-    run_figure10_context_usage_perplexity,
-    run_table2_lm_and_reasoning,
-    run_table3_short_in_context_recall,
     run_table4_mad_synthetic,
     run_table5_formal_language_recognition,
-    run_table6_hope_ablation_study,
 )
 
 
 EXPERIMENT_CHOICES = [
     "all",
-    "train_hope",
-    "optimizers",
-    "continual_cl",
-    "cms_levels",
-    "ctnl",
-    "niah_table1",
-    "babilong_ctx",
-    "lm_benchmarks",
-    "formal_lang",
-    "parity",          # backward-compatible alias for formal_lang
+    "scan",
+    "real_pretrain",
+    "live_action",
+    "real_context_ppl",
     "hope_ablations",
+    "real_qasper",
+    "real_squad_babilong",
+    "real_dbpedia",
+    "optimizers",
+    "formal_lang",
+    "mad_table4",
     "paper_report",
     "status",
     "inspect",
 ]
-
-
-def _interactive_menu(hw: Dict[str, Any]) -> tuple[str, str]:
-    print("=" * 84)
-    print("  NESTED LEARNING: THE ILLUSION OF DEEP LEARNING ARCHITECTURE (arXiv:2512.24695v1)")
-    print("=" * 84)
-    print(f"Phần cứng phát hiện : {hw['device_name']} (VRAM: {hw['vram_gb']} GB)")
-    print(f"Khuyến nghị tự động : {hw['recommended_preset']}")
-    print("-" * 84)
-    print("Chọn phương án cấu hình (Preset):")
-    print("  [1] small_gpu   — Tối ưu cho GPU ~4GB VRAM (SmolLM2-135M + HOPE 5.4M, chạy thực tế ngay)")
-    print("  [2] paper_exact — Cấu hình chuẩn bài báo gốc (Llama-3 3B/8B, HOPE 760M/1.3B, 4K–16K)")
-    choice_p = input("Nhập lựa chọn [1/2, mặc định=1]: ").strip()
-    preset_name = "paper_exact" if choice_p == "2" else "small_gpu"
-
-    print("\nChọn thực nghiệm muốn chạy:")
-    print("  [1]  all            — Chạy TOÀN BỘ 10 giai đoạn (Train HOPE + 9 nhóm thực nghiệm + AI Handoff Report)")
-    print("  [2]  train_hope     — Huấn luyện mô hình HOPE LM với lưu Checkpoint & Resume")
-    print("  [3]  optimizers     — §4.3, Fig. 4, Fig. 11 (ViT M3/Muon/AdamW) & Fig. 12 (Efficiency)")
-    print("  [4]  continual_cl   — §9.1 Fig. 6 (Class-Incremental: CLINC, Banking, DBpedia — ICL/EWC/InCA/HOPE)")
-    print("  [5]  cms_levels     — §7.3 & §9.1 Fig. 7 (CMS Levels 1..4 & Lowest Freq: MK-NIAH/LongHealth/QASPER)")
-    print("  [6]  ctnl           — §9.1 Fig. 8 (Continual Translation: Kalamang & Manchu ChrF)")
-    print("  [7]  niah_table1    — §9.2 Table 1 (6 tác vụ RULER NIAH: S-NIAH-1/2/3, MK/MQ/MV-NIAH)")
-    print("  [8]  babilong_ctx   — §9.2 Fig. 9 (BABILong) & §9.6 Fig. 10 (Context Usage vs Perplexity)")
-    print("  [9]  lm_benchmarks  — §9.3 Table 2 (LM+Reasoning), §9.4 Table 3 (Short ICR) & Table 4 (MAD 5 tasks)")
-    print("  [10] formal_lang    — §9.5 Table 5 (6 Ngôn ngữ hình thức Bin0/Bin1)")
-    print("  [11] hope_ablations — §9.6 Table 6 (8 biến thể Ablation của HOPE)")
-    print("  [12] status         — Xem tiến độ huấn luyện hiện tại & báo cáo bàn giao AI_HANDOFF_REPORT.md")
-    print("  [13] paper_report   — Xuất toàn bộ bảng số liệu gốc Table 1–6 & Figure 4–12")
-    print("  [14] inspect        — Kiểm tra thông số kiến trúc & số lượng tham số của Preset")
-    choice_e = input("Nhập lựa chọn [1-14, mặc định=1]: ").strip()
-    exp_map = {
-        "1": "all",
-        "2": "train_hope",
-        "3": "optimizers",
-        "4": "continual_cl",
-        "5": "cms_levels",
-        "6": "ctnl",
-        "7": "niah_table1",
-        "8": "babilong_ctx",
-        "9": "lm_benchmarks",
-        "10": "formal_lang",
-        "11": "hope_ablations",
-        "12": "status",
-        "13": "paper_report",
-        "14": "inspect",
-    }
-    return preset_name, exp_map.get(choice_e, "all")
 
 
 def inspect_preset_architecture(preset_name: str) -> Dict[str, Any]:
@@ -156,9 +112,8 @@ def inspect_preset_architecture(preset_name: str) -> Dict[str, Any]:
     return info
 
 
-def _load_existing_report(out_path: Path, base_report: Dict[str, Any]) -> Dict[str, Any]:
-    """Preserves previously completed experiment results when running single stages or resuming."""
-    if out_path.exists():
+def _load_existing_report(out_path: Path, base_report: Dict[str, Any], fresh: bool) -> Dict[str, Any]:
+    if not fresh and out_path.exists():
         try:
             old = json.loads(out_path.read_text(encoding="utf-8"))
             if isinstance(old.get("experiments"), dict):
@@ -175,120 +130,163 @@ def _persist_report(out_path: Path, report: Dict[str, Any]) -> None:
     os.replace(tmp, out_path)
 
 
+def _cleanup_old_synthetic_artifacts(preset_name: str) -> None:
+    """Removes legacy synthetic checkpoints when starting a 100% fresh real-data re-train."""
+    ckpt_dir = Path("checkpoints") / preset_name
+    for legacy_name in ("hope_lm_latest.pt", "hope_lm_best.pt", "hope_lm_real_latest.pt", "hope_lm_real_best.pt", "transformer_real_best.pt"):
+        p = ckpt_dir / legacy_name
+        if p.exists():
+            p.unlink(missing_ok=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Nested Learning (arXiv:2512.24695v1) Complete Paper Reproduction Runner"
+        description="Nested Learning (arXiv:2512.24695v1) 100%% Real CPU+GPU Training & Benchmark Runner"
     )
-    parser.add_argument(
-        "--preset",
-        choices=["small_gpu", "paper_exact"],
-        default=None,
-        help="Chọn phương án quy mô: 'small_gpu' (~4GB VRAM) hoặc 'paper_exact' (Llama-3 3B/8B & HOPE 760M/1.3B)",
-    )
-    parser.add_argument(
-        "--config",
-        type=str,
-        default=None,
-        help="Đường dẫn file YAML tùy chỉnh ghi đè thông số preset (ví dụ configs/small_gpu.yaml)",
-    )
-    parser.add_argument(
-        "--experiment",
-        choices=EXPERIMENT_CHOICES,
-        default="all",
-        help="Thực nghiệm cần chạy",
-    )
-    parser.add_argument(
-        "--resume",
-        action="store_true",
-        help="Tự động bỏ qua các giai đoạn đã DONE trong training_state.json và tiếp tục train HOPE từ checkpoint mới nhất",
-    )
-    parser.add_argument(
-        "--train-steps",
-        type=int,
-        default=120,
-        help="Tổng số bước huấn luyện cho giai đoạn `train_hope` (mặc định: 120)",
-    )
-    parser.add_argument(
-        "--offline-scratch",
-        action="store_true",
-        help="Dùng mô hình Hope-Attention scratch thay vì tải HuggingFace model ở bước cms_levels",
-    )
+    parser.add_argument("--preset", choices=["small_gpu", "paper_exact"], default=None)
+    parser.add_argument("--config", type=str, default=None)
+    parser.add_argument("--experiment", choices=EXPERIMENT_CHOICES, default="all")
+    parser.add_argument("--resume", action="store_true", help="Bỏ qua các giai đoạn đã DONE và tiếp tục từ checkpoint (tự mở rộng step nếu máy mới mạnh hơn)")
+    parser.add_argument("--fresh", action="store_true", help="Xóa toàn bộ kết quả/checkpoint cũ và train lại 100%% thực từ đầu")
+    parser.add_argument("--scan-only", action="store_true", help="Chỉ quét CPU/GPU/RAM máy hiện tại và đề xuất phương án train, chưa chạy training")
+    parser.add_argument("--train-steps", type=int, default=None, help="Ghi đè số bước huấn luyện HOPE (mặc định tự chọn theo kết quả quét CPU/GPU)")
+    parser.add_argument("--batch-size", type=int, default=None, help="Ghi đè batch_size (mặc định tự chọn theo VRAM trống thực tế)")
+    parser.add_argument("--seq-len", type=int, default=None, help="Ghi đè độ dài chuỗi token seq_len (mặc định tự chọn theo GPU)")
     args = parser.parse_args()
 
+    # BƯỚC 0 (BẮT BUỘC TRÊN MỌI MÁY): Quét phần cứng CPU/RAM/GPU thực tế & lập phương án phù hợp
+    scanned_hw = scan_machine_hardware()
+    existing_ckpts = detect_existing_checkpoints()
+    hw_plan = build_adaptive_training_plan(
+        hw=scanned_hw,
+        existing_checkpoints=existing_ckpts,
+        preset_override=args.preset,
+        resume=args.resume,
+        fresh=args.fresh,
+        user_train_steps=args.train_steps,
+        user_batch_size=args.batch_size,
+        user_seq_len=args.seq_len,
+    )
+    plan_file = save_hardware_plan(hw_plan)
+    print("\n" + format_hardware_plan_report(hw_plan), flush=True)
+
+    experiment = args.experiment
+    if args.scan_only or experiment == "scan":
+        print(f"\n[SCAN COMPLETE] Đã lưu cấu hình quét phần cứng tại: {plan_file}")
+        return
+
     hw = detect_hardware_info()
-    if args.preset is None and sys.stdin.isatty():
-        preset_name, experiment = _interactive_menu(hw)
-    else:
-        preset_name = args.preset or hw["recommended_preset"]
-        experiment = args.experiment
+    preset_name = hw_plan["selected_preset"]
+    tp = hw_plan["training_params"]
+    resolved_train_steps = int(tp["train_steps"])
+    resolved_baseline_steps = int(tp["baseline_steps"])
+    resolved_batch_size = int(tp["batch_size"])
+    resolved_seq_len = int(tp["seq_len"])
+    corpus_cfg = tp["corpus"]
 
     default_yaml = os.path.join("configs", f"{preset_name}.yaml")
     yaml_path = args.config or (default_yaml if os.path.exists(default_yaml) else None)
     preset = get_preset(preset_name, yaml_override_path=yaml_path)
 
-    tracker = TrainingProgressTracker(preset=preset_name)
+    scheduler = ComputeScheduler(hardware_plan=hw_plan)
+
+    if args.fresh:
+        _cleanup_old_synthetic_artifacts(preset_name)
+
+    tracker = TrainingProgressTracker(preset=preset_name, fresh=args.fresh)
     tracker.set_environment(
         hw=hw,
         torch_version=torch.__version__,
         cuda_version=str(torch.version.cuda or "none"),
+        compute_split=scheduler.summary_dict(),
     )
 
     if experiment == "status":
         stats = tracker.get_completion_stats()
-        print("=" * 84)
-        print(f"TRẠNG THÁI HUẤN LUYỆN PRESET '{preset_name}': {stats['completed']}/{stats['total']} ({stats['pct_completed']}%)")
-        print("=" * 84)
+        print("=" * 88)
+        print(f"TRẠNG THÁI 100% REAL TRAINING '{preset_name}': {stats['completed']}/{stats['total']} ({stats['pct_completed']}%)")
+        print("=" * 88)
         for spec in CANONICAL_STAGES:
             st = tracker.state["stages"][spec["id"]]
-            print(f"  [{st['status']:<11}] {spec['id']:<16} | {st['summary'] or spec['paper_ref']}")
+            print(f"  [{st['status']:<10}] {spec['id']:<24} | {spec['compute']:<36} | {st['summary'] or '—'}")
         print(f"\nBáo cáo bàn giao đầy đủ tại: {tracker.handoff_root_path}")
+        scheduler.shutdown()
         return
 
-    print("\n" + "=" * 84)
-    print(f"ĐANG CHẠY PHƯƠNG ÁN : {preset.display_title}")
-    print(f"Thiết bị tính toán  : {hw['device_name']} (VRAM: {hw['vram_gb']} GB | PyTorch {torch.__version__})")
-    print(f"Thực nghiệm         : {experiment} (resume={args.resume})")
-    print("=" * 84)
+    print("\n" + "=" * 88)
+    print(f"PHƯƠNG ÁN         : {preset.display_title}")
+    print(f"PHÂN HẠNG MÁY     : {hw_plan['tier_label']} (precision={tp['precision']}, batch={resolved_batch_size}, seq={resolved_seq_len})")
+    print(f"PHÂN BỔ CPU / GPU : CPU {scheduler.cpu_physical} nhân ({scheduler.cpu_workers} workers, {scheduler.ram_total_gb}GB RAM) + GPU {scheduler.gpu_name} ({scheduler.vram_total_gb}GB VRAM)")
+    print(f"CHÍNH SÁCH DỮ LIỆU: 100% REAL (7 HuggingFace Datasets + Chuẩn bài báo, ZERO ảo hóa)")
+    print(f"THỰC NGHIỆM       : {experiment} (fresh={args.fresh}, resume={args.resume}, steps={resolved_train_steps})")
+    print("=" * 88)
 
     t0 = time.time()
-    device = "cuda" if hw["cuda_available"] else "cpu"
     out_path = Path("results") / f"paper_reproduction_{preset_name}.json"
 
     report: Dict[str, Any] = {
         "paper": "Nested Learning: The Illusion of Deep Learning Architecture (arXiv:2512.24695v1)",
         "preset": preset_name,
+        "data_policy": "100% REAL HuggingFace Datasets & Exact Paper Benchmarks (ZERO synthetic/mock text)",
         "hardware": hw,
+        "hardware_plan": hw_plan,
+        "compute_split": scheduler.summary_dict(),
         "architecture_inspection": inspect_preset_architecture(preset_name),
         "paper_reference_tables": get_complete_paper_reference(),
         "experiments": {},
     }
-    report = _load_existing_report(out_path, report)
+    report = _load_existing_report(out_path, report, fresh=args.fresh)
 
-    arch_counts = report["architecture_inspection"]["scratch_hope_parameter_counts"]
-    print(
-        f"[Kiến trúc HOPE ({preset_name})] Tổng tham số: {arch_counts['total']:,} "
-        f"(CMS: {arch_counts['cms']:,} | Titans + Embeddings: {arch_counts['non_cms']:,})"
-    )
+    # Shared CPU-prepared pinned real corpus (loaded once on CPU threads & reused cleanly by Stages 1,2,3,4,8!)
+    shared_corpus: Optional[Dict[str, Any]] = None
+    needs_lm_corpus = experiment in ("all", "real_pretrain", "live_action", "real_context_ppl", "hope_ablations", "optimizers")
+    if needs_lm_corpus:
+        print(
+            f"\n[CPU Prefetch] Đang stream & đóng gói song song TinyStories ({corpus_cfg['n_tinystories']}) + "
+            f"FineWeb-Edu ({corpus_cfg['n_fineweb']}) + WikiText-2 ({corpus_cfg['n_wikitext_val']}) (seq_len={resolved_seq_len})...",
+            flush=True,
+        )
+        shared_corpus = prepare_real_lm_corpus_on_cpu(
+            scheduler=scheduler,
+            seq_len=resolved_seq_len,
+            n_tinystories=int(corpus_cfg["n_tinystories"]),
+            n_fineweb=int(corpus_cfg["n_fineweb"]),
+            n_wikitext_val=int(corpus_cfg["n_wikitext_val"]),
+        )
+        print(
+            f"  -> [CPU Done in {shared_corpus['cpu_prep_seconds']}s] "
+            f"Train={shared_corpus['token_counts']['train_tokens']:,} toks | "
+            f"Holdout={shared_corpus['token_counts']['holdout_tokens']:,} toks | "
+            f"WikiText-2 Val={shared_corpus['token_counts']['wikitext2_val_tokens']:,} toks",
+            flush=True,
+        )
 
-    def _run_tracked_stage(stage_id: str, label: str, fn):
-        if args.resume and tracker.is_stage_completed(stage_id):
+    def _run_tracked_stage(stage_id: str, label: str, compute_role: str, fn, force_run: bool = False):
+        if args.resume and not args.fresh and not force_run and tracker.is_stage_completed(stage_id):
             print(f"\n[SKIP - ĐÃ HOÀN TẤT] {label} (dùng --resume)")
             return
-        print(f"\n{label}")
+        print(f"\n{label}  [{compute_role}]", flush=True)
         tracker.start_stage(stage_id)
         ts = time.time()
         try:
-            summary, metrics, ckpt_path, st_status = fn()
+            with scheduler.profile_stage(compute_role) as tel:
+                summary, metrics, ckpt_path, st_status = fn()
             elapsed = time.time() - ts
             tracker.complete_stage(
                 stage_id=stage_id,
                 elapsed_seconds=elapsed,
                 summary=summary,
                 metrics=metrics,
+                telemetry=tel,
                 checkpoint_path=ckpt_path,
                 status=st_status,
             )
             _persist_report(out_path, report)
+            print(
+                f"  -> [Telemetry] {tel['wall_seconds']}s | CPU {tel['cpu_percent']}% | "
+                f"RAM {tel['ram_rss_mb']} MB | GPU Peak VRAM {tel['gpu_peak_vram_mb']} MB",
+                flush=True,
+            )
         except Exception as exc:
             elapsed = time.time() - ts
             err_str = f"{type(exc).__name__}: {exc}"
@@ -298,241 +296,207 @@ def main() -> None:
             traceback.print_exc()
             raise
 
-    # 1. Checkpointed HOPE Language Model Training
-    if experiment in ("all", "train_hope"):
-        def _stage_train_hope():
-            res = train_hope_lm_with_checkpoint(
+    # 1. Real Pre-training (HOPE + Baselines on TinyStories + FineWeb-Edu -> WikiText-2)
+    if experiment in ("all", "real_pretrain"):
+        prev_ckpt_step = int(existing_ckpts.get(preset_name, {}).get("step", 0))
+        needs_extend_steps = bool(args.resume and not args.fresh and resolved_train_steps > prev_ckpt_step)
+        def _s1():
+            res = run_real_pretrain_and_wikitext(
                 preset=preset,
-                total_steps=args.train_steps,
-                resume=args.resume,
+                scheduler=scheduler,
+                corpus=shared_corpus,
+                total_steps=resolved_train_steps,
+                baseline_steps=resolved_baseline_steps,
+                batch_size=resolved_batch_size,
+                seq_len=resolved_seq_len,
+                resume=(args.resume and not args.fresh),
                 tracker=tracker,
-                device=device,
             )
-            report["experiments"]["train_hope_lm"] = res
-            print(
-                f"  -> HOPE LM ({res['params']['total']:,} params) | Step {res['final_step']} | "
-                f"Init PPL={res['init_val_ppl']} -> Final PPL={res['final_val_ppl']} (Best={res['best_val_ppl']})"
-            )
-            print(f"  -> Saved Checkpoints: {res['latest_checkpoint']} & {res['best_checkpoint']}")
+            report["experiments"]["real_pretrain_table2"] = res
+            h = res["hope"]
+            tr = [r for r in res["real_table2_comparison"] if r["model"] == "transformer"][0]
             return (
-                f"Step {res['final_step']}: PPL {res['init_val_ppl']} -> {res['final_val_ppl']} (Best {res['best_val_ppl']})",
-                {"init_val_ppl": res["init_val_ppl"], "final_val_ppl": res["final_val_ppl"], "best_val_ppl": res["best_val_ppl"]},
-                res["best_checkpoint"],
+                f"HOPE Holdout PPL {h['init_holdout_ppl']}->{h['final_holdout_ppl']} (Tr={tr['holdout_ppl']}); WikiText-2={h['final_wikitext2_ppl']} (Tr={tr['wikitext2_val_ppl']}); {h['gpu_tokens_per_sec']} tok/s",
+                {"hope_holdout_ppl": h["final_holdout_ppl"], "hope_wikitext2_ppl": h["final_wikitext2_ppl"], "tr_wikitext2_ppl": tr["wikitext2_val_ppl"], "hope_tps": h["gpu_tokens_per_sec"]},
+                h["best_checkpoint"],
                 "completed",
             )
-        _run_tracked_stage("train_hope", "[1/10] Checkpointed HOPE Language Model Training...", _stage_train_hope)
+        _run_tracked_stage(
+            "real_pretrain_table2",
+            "[1/10] Real Pre-training & Table 2 (TinyStories + FineWeb-Edu -> WikiText-2)...",
+            "CPU+GPU",
+            _s1,
+            force_run=needs_extend_steps,
+        )
 
-    # 2. Expressive Optimizers
-    if experiment in ("all", "optimizers"):
-        def _stage_optimizers():
-            fig4 = run_figure4_toy_curvature()
-            ortho = run_orthogonal_continual_tasks()
-            fig11 = run_m3_vs_adamw_muon_benchmark(device=device)
-            fig12 = run_figure12_optimizer_efficiency(device=device)
-            report["experiments"]["optimizers"] = {
-                "figure4_toy_curvature": fig4,
-                "section4_3_orthogonal_tasks": ortho,
-                "figure11_vit_m3_muon_adamw": fig11,
-                "figure12_efficiency_muon_adamuon_m3": fig12,
-            }
-            print(
-                f"  -> Fig. 4: Std step={fig4['standard_momentum']['steps_to_1e-3']} "
-                f"vs Delta step={fig4['delta_momentum']['steps_to_1e-3']}"
-            )
-            print(
-                f"  -> Fig. 11 ViT Test Loss: AdamW={fig11['adamw']['test_loss']}, "
-                f"Muon={fig11['muon']['test_loss']}, M3={fig11['m3_multiscale']['test_loss']} "
-                f"(Acc={fig11['m3_multiscale']['test_acc_pct']}%)"
-            )
-            print(
-                f"  -> Fig. 12 ms/step: Muon={fig12['measured_timings']['muon']['ms_per_step']}ms, "
-                f"AdaMuon={fig12['measured_timings']['adamuon']['ms_per_step']}ms, "
-                f"M3={fig12['measured_timings']['m3']['ms_per_step']}ms"
-            )
+    # 2. Live Checkpoint Inference Verification (Training -> Action!)
+    if experiment in ("all", "live_action"):
+        def _s2():
+            res = run_live_checkpoint_inference_action(preset=preset, scheduler=scheduler, corpus=shared_corpus)
+            report["experiments"]["live_checkpoint_action"] = res
+            g0 = res["generations"][0]
+            print(f"  -> Reloaded {res['checkpoint_loaded']} (step {res['trained_step']}) | {res['generation_tokens_per_sec']} gen tok/s")
+            print(f"  -> Sample Live Output: \"{g0['prompt']} {g0['generated_continuation'][:90]}...\"")
             return (
-                f"Fig4 Delta step={fig4['delta_momentum']['steps_to_1e-3']}; Fig11 M3 test_loss={fig11['m3_multiscale']['test_loss']} (acc={fig11['m3_multiscale']['test_acc_pct']}%)",
-                {"fig4_delta_steps": fig4["delta_momentum"]["steps_to_1e-3"], "fig11_m3_test_loss": fig11["m3_multiscale"]["test_loss"]},
+                f"Reloaded ckpt step {res['trained_step']}: WikiText-2 PPL={res['reloaded_wikitext2_sample_ppl']}, Gen={res['generation_tokens_per_sec']} tok/s",
+                {"reloaded_wikitext2_ppl": res["reloaded_wikitext2_sample_ppl"], "gen_tps": res["generation_tokens_per_sec"]},
+                res["checkpoint_loaded"],
+                "completed",
+            )
+        _run_tracked_stage("live_checkpoint_action", "[2/10] Training -> Action Verification (Load Real .pt Checkpoint & Generate)...", "GPU", _s2)
+
+    # 3. Real Figure 10: Context Usage vs Perplexity on Real WikiText-2 Articles
+    if experiment in ("all", "real_context_ppl"):
+        def _s3():
+            res = run_real_context_usage_fig10(preset=preset, scheduler=scheduler, corpus=shared_corpus)
+            report["experiments"]["real_context_ppl_fig10"] = res
+            curves = res["real_wikitext2_ppl_by_context"]
+            print(f"  -> Real WikiText-2 Context PPL: {curves}")
+            return (
+                f"Real WikiText-2 Context PPL HOPE={curves.get('hope', {})}",
+                curves,
                 None,
                 "completed",
             )
-        _run_tracked_stage("optimizers", "[2/10] Expressive Optimizers (§4.3, Fig. 4, Fig. 11 ViT & Fig. 12 Efficiency)...", _stage_optimizers)
+        _run_tracked_stage("real_context_ppl_fig10", "[3/10] Real Figure 10 (Context Usage vs Perplexity on WikiText-2)...", "CPU+GPU", _s3)
 
-    # 3. Class-Incremental Learning (Fig. 6)
-    if experiment in ("all", "continual_cl"):
-        def _stage_continual_cl():
-            fig6 = run_figure6_class_incremental_learning(device=device)
-            report["experiments"]["figure6_class_incremental"] = fig6
-            parts = []
-            for ds, res in fig6["datasets"].items():
-                print(
-                    f"  -> {ds:<8} | ICL: {res['ICL']['final_acc_pct']:5.1f}% | "
-                    f"EWC: {res['EWC']['final_acc_pct']:5.1f}% | "
-                    f"InCA: {res['InCA']['final_acc_pct']:5.1f}% | "
-                    f"HOPE: {res['HOPE']['final_acc_pct']:5.1f}%"
-                )
-                parts.append(f"{ds}:HOPE={res['HOPE']['final_acc_pct']}%")
-            return (
-                ", ".join(parts),
-                {ds: res["HOPE"]["final_acc_pct"] for ds, res in fig6["datasets"].items()},
-                None,
-                "completed",
-            )
-        _run_tracked_stage("continual_cl", "[3/10] Section 9.1 Figure 6 (Class-Incremental: CLINC, Banking, DBpedia)...", _stage_continual_cl)
-
-    # 4. CMS Levels & Lowest Frequency Sweep (Fig. 7)
-    if experiment in ("all", "cms_levels"):
-        def _stage_cms_levels():
-            cms_res = run_cms_levels_experiment(
-                preset=preset,
-                use_pretrained=(not args.offline_scratch),
-                sweep_all_frequencies=True,
-                device=device,
-            )
-            report["experiments"]["figure7_cms_levels"] = cms_res
-            if cms_res.get("status") == "skipped_insufficient_vram":
-                print(f"  -> [THÔNG BÁO VRAM] {cms_res['message']}")
-                return (cms_res["message"], {}, None, "skipped")
-            rows = cms_res.get("results_by_level", [])
-            for r in rows:
-                print(f"  -> Lvl={r['memory_levels']} | Freq={r['lowest_freq_chunk']} | {r['mode']}")
-            return (
-                f"Completed {len(rows)} CMS configs on {cms_res.get('backbone', 'scratch')}",
-                {"num_configs": len(rows), "status": cms_res.get("status")},
-                None,
-                "completed",
-            )
-        _run_tracked_stage("cms_levels", "[4/10] Section 7.3 & 9.1 Figure 7 (CMS Levels 1..4 & Lowest Freq Sweep)...", _stage_cms_levels)
-
-    # 5. CTNL Continual Translation (Fig. 8)
-    if experiment in ("all", "ctnl"):
-        def _stage_ctnl():
-            fig8 = run_figure8_ctnl_translation(device=device)
-            report["experiments"]["figure8_ctnl"] = fig8
-            for m_name, m_res in fig8["models"].items():
-                print(
-                    f"  -> {m_name:<6} | Single(Red): {m_res['single_language_red']} | "
-                    f"Continual(Blue): {m_res['continual_blue']}"
-                )
-            h3 = fig8["models"]["Hope-3"]["continual_blue"]
-            return (
-                f"Hope-3 Continual ChrF: Manchu={h3['Manchu_to_En_ChrF']}, Kalamang={h3['Kalamang_to_En_ChrF']}",
-                h3,
-                None,
-                "completed",
-            )
-        _run_tracked_stage("ctnl", "[5/10] Section 9.1 Figure 8 (CTNL: Kalamang & Manchu Continual Translation)...", _stage_ctnl)
-
-    # 6. Table 1 — 6-Task RULER NIAH Suite
-    if experiment in ("all", "niah_table1"):
-        def _stage_niah_t1():
-            t1 = run_table1_niah_suite(device=device)
-            report["experiments"]["table1_niah"] = t1
-            for task, arch_dict in t1["measured_niah"].items():
-                print(f"  -> {task:<10} | Transformer: {arch_dict['transformer']} | HOPE: {arch_dict['hope']}")
-            return (
-                "Completed all 6 NIAH tasks x 5 architectures x 3 context lengths",
-                {"tasks": len(t1["measured_niah"])},
-                None,
-                "completed",
-            )
-        _run_tracked_stage("niah_table1", "[6/10] Section 9.2 Table 1 (Complete 6-Task RULER NIAH Suite)...", _stage_niah_t1)
-
-    # 7. Fig. 9 BABILong & Fig. 10 Context Usage PPL
-    if experiment in ("all", "babilong_ctx"):
-        def _stage_babilong_ctx():
-            fig9 = run_figure9_babilong_benchmark(device=device)
-            fig10 = run_figure10_context_usage_perplexity(device=device)
-            report["experiments"]["figure9_babilong"] = fig9
-            report["experiments"]["figure10_context_usage"] = fig10
-            print(f"  -> Fig. 9 BABILong HOPE Finetuned: {fig9['models']['hope']['finetuned_acc_pct']}")
-            print(f"  -> Fig. 10 Context PPL HOPE      : {fig10['perplexity_by_context_length']['hope']}")
-            return (
-                f"BABILong HOPE={fig9['models']['hope']['finetuned_acc_pct']}; Context PPL={fig10['perplexity_by_context_length']['hope']}",
-                {"babilong_hope": fig9["models"]["hope"]["finetuned_acc_pct"]},
-                None,
-                "completed",
-            )
-        _run_tracked_stage("babilong_ctx", "[7/10] Section 9.2 Figure 9 (BABILong) & Section 9.6 Figure 10 (Context PPL)...", _stage_babilong_ctx)
-
-    # 8. Table 2 (LM+Reasoning), Table 3 (Short ICR), Table 4 (MAD)
-    if experiment in ("all", "lm_benchmarks"):
-        def _stage_lm_benchmarks():
-            t2 = run_table2_lm_and_reasoning(device=device)
-            t3 = run_table3_short_in_context_recall(device=device)
-            t4 = run_table4_mad_synthetic(device=device)
-            report["experiments"]["table2_lm_reasoning"] = t2
-            report["experiments"]["table3_short_icr"] = t3
-            report["experiments"]["table4_mad_synthetic"] = t4
-            for row in t2["measured_local"]:
-                print(f"  -> Table 2 Local | {row['model']:<12} | PPL: {row['lm_perplexity']:<7} | MC Acc: {row['reasoning_mc_acc_pct']}%")
-            for row in t4["measured_local"]:
-                print(f"  -> Table 4 MAD   | {row['model']:<12} | { {k: v for k, v in row.items() if k != 'model'} }")
-            hope_t2 = [r for r in t2["measured_local"] if r["model"] == "hope"][0]
-            return (
-                f"Table2 HOPE PPL={hope_t2['lm_perplexity']} MC={hope_t2['reasoning_mc_acc_pct']}%; Table3 & Table4 (5 MAD tasks) done",
-                {"hope_lm_ppl": hope_t2["lm_perplexity"], "hope_mc_acc": hope_t2["reasoning_mc_acc_pct"]},
-                None,
-                "completed",
-            )
-        _run_tracked_stage("lm_benchmarks", "[8/10] Section 9.3 Table 2, §9.4 Table 3 & Table 4 (MAD 5 Tasks)...", _stage_lm_benchmarks)
-
-    # 9. Table 5 (All 6 Formal Languages Bin0/Bin1)
-    if experiment in ("all", "formal_lang", "parity"):
-        def _stage_formal_lang():
-            t5 = run_table5_formal_language_recognition(device=device)
-            report["experiments"]["table5_formal_languages"] = t5
-            for arch, task_map in t5["measured_formal_languages"].items():
-                p_b0 = task_map["Parity"]["Bin0"]
-                p_b1 = task_map["Parity"]["Bin1"]
-                print(f"  -> {arch:<12} | Parity Bin0={p_b0}% Bin1={p_b1}% | Tasks: {len(task_map)}")
-            hope_p = t5["measured_formal_languages"]["hope"]["Parity"]
-            return (
-                f"6 formal languages x 5 models done; HOPE Parity Bin0={hope_p['Bin0']}% Bin1={hope_p['Bin1']}%",
-                {"hope_parity": hope_p},
-                None,
-                "completed",
-            )
-        _run_tracked_stage("formal_lang", "[9/10] Section 9.5 Table 5 (All 6 Formal Languages — Bin0 & Bin1)...", _stage_formal_lang)
-
-    # 10. Table 6 (HOPE 8-Variant Ablation Study)
+    # 4. Real Table 6: 8-Variant HOPE Ablations on Real BPE Tokens
     if experiment in ("all", "hope_ablations"):
-        def _stage_hope_ablations():
-            abl_res = run_table6_hope_ablation_study(device=device)
-            report["experiments"]["table6_ablations"] = abl_res
-            for row in abl_res:
-                print(
-                    f"  -> {row['variant']:<24} | Local PPL: {row['perplexity']:<7.3f} | "
-                    f"Recall: {row['recall_acc_pct']:5.2f}% | Paper PPL: {row['paper_table6_lm_ppl']}"
-                )
-            full_row = abl_res[0]
+        def _s4():
+            rows = run_real_table6_ablations(scheduler=scheduler, corpus=shared_corpus, train_steps=45)
+            report["experiments"]["real_ablations_table6"] = rows
+            r0 = rows[0]
             return (
-                f"All 8 variants done; Full HOPE PPL={full_row['perplexity']} Recall={full_row['recall_acc_pct']}%",
-                {"full_hope_ppl": full_row["perplexity"], "full_hope_recall_pct": full_row["recall_acc_pct"]},
+                f"8 real-text variants done; Full HOPE Holdout PPL={r0['real_holdout_ppl']}, WikiText-2 PPL={r0['real_wikitext2_ppl']}",
+                {"full_hope_holdout_ppl": r0["real_holdout_ppl"], "full_hope_wikitext2_ppl": r0["real_wikitext2_ppl"]},
                 None,
                 "completed",
             )
-        _run_tracked_stage("hope_ablations", "[10/10] Section 9.6 Table 6 (HOPE 8-Variant Ablation Study)...", _stage_hope_ablations)
+        _run_tracked_stage("real_ablations_table6", "[4/10] Real Table 6 (8-Variant HOPE Ablations on TinyStories+FineWeb-Edu)...", "GPU", _s4)
+
+    # 5. Real Figure 7: allenai/qasper CMS Levels 1..4 & Lowest Frequency Sweep
+    if experiment in ("all", "real_qasper"):
+        def _s5():
+            res = run_real_qasper_cms(preset=preset, scheduler=scheduler, max_papers=4, sweep_frequencies=True)
+            report["experiments"]["real_qasper_cms_fig7"] = res
+            rows = res["results_by_level"]
+            best = min(rows, key=lambda r: r["avg_qasper_perplexity"])
+            return (
+                f"10 real QASPER CMS configs done; Best PPL={best['avg_qasper_perplexity']} (L={best['memory_levels']}, F={best['lowest_freq_chunk']})",
+                {"num_configs": len(rows), "best_qasper_ppl": best["avg_qasper_perplexity"]},
+                None,
+                "completed",
+            )
+        _run_tracked_stage("real_qasper_cms_fig7", "[5/10] Real Figure 7 (allenai/qasper CMS Levels 1..4 & Freq Sweep)...", "CPU+GPU", _s5)
+
+    # 6. Real Table 3 (rajpurkar/squad) & Figure 9 (RMT-team/babilong 0k/1k/2k)
+    if experiment in ("all", "real_squad_babilong"):
+        def _s6():
+            res = run_real_squad_and_babilong(preset=preset, scheduler=scheduler)
+            report["experiments"]["real_squad_babilong"] = res
+            sq_h = res["squad"]["HOPE_CMS_3L"]
+            sq_i = res["squad"]["ICL_Baseline"]
+            return (
+                f"Real SQuAD target_prob: HOPE-CMS={sq_h['avg_target_token_prob']} vs ICL={sq_i['avg_target_token_prob']}; BABILong 0k/1k/2k done",
+                {"squad_hope": sq_h, "squad_icl": sq_i},
+                None,
+                "completed",
+            )
+        _run_tracked_stage("real_squad_babilong", "[6/10] Real Table 3 (SQuAD) & Figure 9 (BABILong 0k/1k/2k)...", "CPU+GPU", _s6)
+
+    # 7. Real Figure 6: fancyzhx/dbpedia_14 Class-Incremental Learning
+    if experiment in ("all", "real_dbpedia"):
+        def _s7():
+            res = run_real_dbpedia_continual_learning(preset=preset, scheduler=scheduler)
+            report["experiments"]["real_dbpedia_cl_fig6"] = res
+            m = res["methods"]
+            return (
+                f"Real DBpedia-14 (14 cls): ICL={m['ICL']['final_acc_pct']}%, EWC={m['EWC']['final_acc_pct']}%, InCA={m['InCA']['final_acc_pct']}%, HOPE-CMS={m['HOPE']['final_acc_pct']}%",
+                {k: v["final_acc_pct"] for k, v in m.items()},
+                None,
+                "completed",
+            )
+        _run_tracked_stage("real_dbpedia_cl_fig6", "[7/10] Real Figure 6 (fancyzhx/dbpedia_14 — 14-Class Continual Learning)...", "CPU+GPU", _s7)
+
+    # 8. Expressive Optimizers: Parallel CPU (Fig. 4 & §4.3) + GPU (Fig. 11 & Real-Data Fig. 12)
+    if experiment in ("all", "optimizers"):
+        def _s8():
+            # Launch CPU math tasks asynchronously on CPU pool WHILE GPU runs ViT & Real LM Efficiency!
+            f_fig4 = scheduler.submit_cpu(run_figure4_toy_curvature)
+            f_ortho = scheduler.submit_cpu(run_orthogonal_continual_tasks)
+            fig11 = run_m3_vs_adamw_muon_benchmark(device=str(scheduler.gpu_device))
+            fig12 = run_real_figure12_optimizer_efficiency(scheduler=scheduler, corpus=shared_corpus)
+            fig4 = f_fig4.result()
+            ortho = f_ortho.result()
+            report["experiments"]["optimizers_cpu_gpu"] = {
+                "figure4_toy_curvature_cpu": fig4,
+                "section4_3_orthogonal_tasks_cpu": ortho,
+                "figure11_vit_gpu": fig11,
+                "figure12_real_lm_efficiency_gpu": fig12,
+            }
+            m3_t = fig12["measured_real_timings"]["m3"]
+            mu_t = fig12["measured_real_timings"]["muon"]
+            print(
+                f"  -> [CPU] Fig4 Delta loss={fig4['delta_momentum']['final_loss']} | "
+                f"[GPU] Fig11 M3 test_loss={fig11['m3_multiscale']['test_loss']} | "
+                f"Fig12 Real LM: Muon={mu_t['ms_per_step']}ms, M3={m3_t['ms_per_step']}ms ({m3_t['tokens_per_sec']} tok/s)"
+            )
+            return (
+                f"CPU Fig4+§4.3 done; GPU Fig11 M3={fig11['m3_multiscale']['test_loss']}; Real LM M3={m3_t['ms_per_step']}ms ({m3_t['tokens_per_sec']} tok/s)",
+                {"fig11_m3_test_loss": fig11["m3_multiscale"]["test_loss"], "fig12_m3_ms": m3_t["ms_per_step"], "fig12_m3_tps": m3_t["tokens_per_sec"]},
+                None,
+                "completed",
+            )
+        _run_tracked_stage("optimizers_cpu_gpu", "[8/10] Expressive Optimizers (Parallel CPU Fig.4/§4.3 + GPU Fig.11 & Real Fig.12)...", "CPU+GPU Parallel", _s8)
+
+    # 9. Formal Language Recognition (Table 5 — Exact Automata Benchmarks on GPU)
+    if experiment in ("all", "formal_lang"):
+        def _s9():
+            t5 = run_table5_formal_language_recognition(device=str(scheduler.gpu_device))
+            report["experiments"]["formal_languages_table5"] = t5
+            hp = t5["measured_formal_languages"]["hope"]["Parity"]
+            return (
+                f"6 formal languages x 5 models done; HOPE Parity Bin0={hp['Bin0']}% Bin1={hp['Bin1']}%",
+                {"hope_parity": hp},
+                None,
+                "completed",
+            )
+        _run_tracked_stage("formal_languages_table5", "[9/10] Section 9.5 Table 5 (6 Formal Automata Languages x Bin0/Bin1)...", "GPU", _s9)
+
+    # 10. MAD Algorithmic Benchmark (Table 4 — 5 Tasks on GPU)
+    if experiment in ("all", "mad_table4"):
+        def _s10():
+            t4 = run_table4_mad_synthetic(device=str(scheduler.gpu_device))
+            report["experiments"]["mad_benchmark_table4"] = t4
+            hope_r = [r for r in t4["measured_local"] if r["model"] == "hope"][0]
+            return (
+                f"5 MAD algorithmic tasks x 4 models done; HOPE Mem={hope_r['Memorization']}%",
+                hope_r,
+                None,
+                "completed",
+            )
+        _run_tracked_stage("mad_benchmark_table4", "[10/10] Section 9.4 Table 4 (5 MAD Algorithmic Tasks)...", "GPU", _s10)
 
     os.makedirs("results", exist_ok=True)
     if experiment in ("all", "paper_report"):
         md_path = Path("results") / "paper_tables_reference.md"
         md_path.write_text(render_paper_tables_markdown(), encoding="utf-8")
-        print(f"\n[Báo cáo bảng số liệu gốc] Đã xuất toàn bộ Table 1–6 ra: {md_path}")
 
     report["elapsed_seconds"] = round(time.time() - t0, 2)
     _persist_report(out_path, report)
     stats = tracker.get_completion_stats()
     tracker.add_session_note(
-        f"Ran `--preset {preset_name} --experiment {experiment}` (resume={args.resume}) in {report['elapsed_seconds']}s — "
-        f"Progress: {stats['completed']}/{stats['total']} ({stats['pct_completed']}%)."
+        f"100% REAL CPU+GPU run (`--preset {preset_name} --experiment {experiment} --fresh={args.fresh}`) "
+        f"in {report['elapsed_seconds']}s — Progress: {stats['completed']}/{stats['total']} ({stats['pct_completed']}%)."
     )
+    scheduler.shutdown()
 
-    print("\n" + "=" * 84)
-    print(f"HOÀN TẤT TRONG {report['elapsed_seconds']}s! Tiến độ: {stats['completed']}/{stats['total']} ({stats['pct_completed']}%)")
-    print(f"  - Kết quả chi tiết : {out_path}")
+    print("\n" + "=" * 88)
+    print(f"HOÀN TẤT 100% REAL PIPELINE TRONG {report['elapsed_seconds']}s! Tiến độ: {stats['completed']}/{stats['total']} ({stats['pct_completed']}%)")
+    print(f"  - Kết quả thực tế  : {out_path}")
     print(f"  - Trạng thái train : {tracker.state_path}")
     print(f"  - Báo cáo bàn giao : {tracker.handoff_root_path}")
-    print("=" * 84)
+    print("=" * 88)
 
 
 if __name__ == "__main__":

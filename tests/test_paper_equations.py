@@ -424,18 +424,135 @@ def test_training_tracker_persistence_and_ai_handoff_report(tmp_path):
     """Verifies atomic training_state.json persistence, resume detection, and AI_HANDOFF_REPORT.md generation."""
     from nested_learning.training_tracker import TrainingProgressTracker
 
-    tracker = TrainingProgressTracker(preset="small_gpu", workspace_root=str(tmp_path))
+    tracker = TrainingProgressTracker(preset="small_gpu", workspace_root=str(tmp_path), fresh=True)
     tracker.set_environment({"device_name": "TestGPU", "vram_gb": 4.0, "cuda_available": False}, "2.x", "none")
-    tracker.start_stage("train_hope")
-    tracker.complete_stage("train_hope", elapsed_seconds=1.25, summary="PPL 10.0 -> 3.2", metrics={"val_ppl": 3.2})
-    assert tracker.is_stage_completed("train_hope")
-    assert not tracker.is_stage_completed("optimizers")
+    tracker.start_stage("real_pretrain_table2")
+    tracker.complete_stage("real_pretrain_table2", elapsed_seconds=1.25, summary="PPL 10.0 -> 3.2", metrics={"val_ppl": 3.2})
+    assert tracker.is_stage_completed("real_pretrain_table2")
+    assert not tracker.is_stage_completed("optimizers_cpu_gpu")
 
     # Reload from disk in a fresh instance (simulating next-day / next-AI session)
     reloaded = TrainingProgressTracker(preset="small_gpu", workspace_root=str(tmp_path))
-    assert reloaded.is_stage_completed("train_hope")
-    assert "optimizers" in reloaded.get_pending_stage_ids()
+    assert reloaded.is_stage_completed("real_pretrain_table2")
+    assert "optimizers_cpu_gpu" in reloaded.get_pending_stage_ids()
     handoff_file = tmp_path / "AI_HANDOFF_REPORT.md"
     assert handoff_file.exists()
     content = handoff_file.read_text(encoding="utf-8")
     assert "PPL 10.0 -> 3.2" in content and "--resume" in content
+
+
+def test_real_7_datasets_registry_and_packing():
+    """Verifies all 7 official HuggingFace dataset definitions and token packing helper."""
+    from nested_learning.datasets_loader import REAL_DATASETS_REGISTRY
+    from nested_learning.experiments.exp_real_datasets import _texts_to_token_chunks
+
+    expected = {"fineweb_edu", "tinystories", "wikitext", "qasper", "babilong", "squad", "dbpedia_14"}
+    assert set(REAL_DATASETS_REGISTRY.keys()) == expected
+
+    class _DummyTok:
+        eos_token_id = 0
+        def encode(self, txt, add_special_tokens=False):
+            return [ord(c) % 60 + 1 for c in txt]
+
+    seqs = _texts_to_token_chunks(["hello world nested learning"] * 4, _DummyTok(), seq_len=16)
+    assert seqs.ndim == 2 and seqs.shape[1] == 16 and seqs.shape[0] >= 4
+
+
+def test_compute_scheduler_cpu_gpu_split_and_telemetry():
+    """Verifies ComputeScheduler CPU thread pool, tensor pinning, and real hardware profiling."""
+    from nested_learning.compute_scheduler import ComputeScheduler
+
+    sched = ComputeScheduler(max_cpu_workers=2)
+    fut = sched.submit_cpu(lambda a, b: a + b, 17, 25)
+    assert fut.result() == 42
+
+    with sched.profile_stage("CPU+GPU") as tel:
+        t = sched.pin_for_gpu(torch.ones(4, 8))
+        g = sched.to_gpu(t)
+        assert g.shape == (4, 8)
+    assert tel["wall_seconds"] >= 0.0 and tel["ram_rss_mb"] > 0.0
+    sched.shutdown()
+
+
+def test_hardware_scanner_and_cross_machine_training_plan():
+    """Verifies real CPU/GPU probing, 6 adaptive hardware tiers, OOM guard, and cross-machine resume."""
+    from nested_learning.hardware_planner import (
+        scan_machine_hardware,
+        build_adaptive_training_plan,
+        format_hardware_plan_report,
+    )
+
+    # 1. Real hardware probe on current machine
+    real_hw = scan_machine_hardware()
+    assert real_hw["cpu"]["physical_cores"] >= 1
+    assert real_hw["memory"]["ram_total_gb"] > 0.0
+    assert real_hw["accelerator"]["type"] in ("cuda", "mps", "cpu")
+    live_plan = build_adaptive_training_plan(hw=real_hw)
+    rendered = format_hardware_plan_report(live_plan)
+    assert "QUÉT PHẦN CỨNG MÁY HIỆN TẠI" in rendered and live_plan["selected_preset"] in ("small_gpu", "paper_exact")
+
+    def _profile(acc_type: str, vram: float, free_vram: float, gpu_name: str = "GPU", gpu_count: int = 1, bf16: bool = True, tf32: bool = True, phys: int = 8, ram: float = 16.0):
+        return {
+            "hostname": "test-node",
+            "os": "Linux 6.x",
+            "python_version": "3.12",
+            "torch_version": "2.x",
+            "cuda_version": "12.6" if acc_type == "cuda" else "none",
+            "cpu": {"brand": "Test CPU", "physical_cores": phys, "logical_threads": phys * 2, "freq": None},
+            "memory": {"ram_total_gb": ram, "ram_available_gb": ram * 0.7, "disk_free_gb": 100.0},
+            "accelerator": {
+                "type": acc_type,
+                "cuda_available": acc_type == "cuda",
+                "mps_available": acc_type == "mps",
+                "gpu_count": gpu_count if acc_type == "cuda" else 0,
+                "primary_gpu_name": gpu_name,
+                "primary_vram_gb": vram,
+                "primary_free_vram_gb": free_vram,
+                "total_cluster_vram_gb": vram * gpu_count,
+                "bf16_supported": bf16,
+                "tf32_supported": tf32,
+                "fp16_tensor_cores": acc_type == "cuda",
+                "gpus": (
+                    [{"index": 0, "name": gpu_name, "total_vram_gb": vram, "free_vram_gb": free_vram, "compute_capability": "8.6", "multi_processor_count": 32, "tf32_supported": tf32, "fp16_tensor_cores": True}]
+                    if acc_type == "cuda"
+                    else []
+                ),
+            },
+        }
+
+    # 2. Tier 0: CPU-only machine
+    p_cpu = build_adaptive_training_plan(hw=_profile("cpu", 0.0, 0.0, "None", 0, False, False, phys=6), existing_checkpoints={})
+    assert p_cpu["tier_id"] == "cpu_only"
+    assert p_cpu["selected_preset"] == "small_gpu"
+    assert p_cpu["training_params"]["pin_memory"] is False
+    assert p_cpu["training_params"]["batch_size"] == 4
+
+    # 3. Tier 3: Mid-range GPU (RTX 3060 12GB)
+    p_mid = build_adaptive_training_plan(hw=_profile("cuda", 12.0, 11.2, "RTX 3060"), existing_checkpoints={})
+    assert p_mid["tier_id"] == "gpu_mid_vram"
+    assert p_mid["training_params"]["batch_size"] == 16
+    assert p_mid["training_params"]["seq_len"] == 128
+
+    # 4. Tier 4: High-end GPU (RTX 4090 24GB) fresh vs cross-machine --resume from small_gpu checkpoint
+    hw_4090 = _profile("cuda", 24.0, 23.0, "RTX 4090")
+    p_4090_fresh = build_adaptive_training_plan(hw=hw_4090, existing_checkpoints={}, resume=False)
+    assert p_4090_fresh["selected_preset"] == "paper_exact"
+
+    fake_ckpt = {"small_gpu": {"path": "checkpoints/small_gpu/hope_lm_real_latest.pt", "size_mb": 165.6, "step": 160, "best_holdout_ppl": 385.74, "config": {}}}
+    p_4090_resume = build_adaptive_training_plan(hw=hw_4090, existing_checkpoints=fake_ckpt, resume=True)
+    assert p_4090_resume["selected_preset"] == "small_gpu"
+    assert p_4090_resume["training_params"]["batch_size"] == 24
+    assert p_4090_resume["training_params"]["train_steps"] >= 500
+    assert p_4090_resume["resume_note"] is not None
+
+    # 5. Tier 5: Datacenter Multi-GPU (2x H100 80GB)
+    p_dc = build_adaptive_training_plan(hw=_profile("cuda", 80.0, 79.0, "NVIDIA H100", gpu_count=2, phys=64, ram=256.0), existing_checkpoints={})
+    assert p_dc["tier_id"] == "gpu_datacenter"
+    assert p_dc["selected_preset"] == "paper_exact"
+    assert p_dc["training_params"]["train_steps"] == 1000
+
+    # 6. Dynamic OOM Guard when GPU has low currently free VRAM
+    p_low_free = build_adaptive_training_plan(hw=_profile("cuda", 8.0, 1.8, "RTX 4060"), existing_checkpoints={})
+    assert p_low_free["training_params"]["batch_size"] <= 8
+    assert p_low_free["training_params"]["seq_len"] <= 64
+    assert len(p_low_free["warnings"]) >= 1

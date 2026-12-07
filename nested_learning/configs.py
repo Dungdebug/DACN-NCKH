@@ -215,16 +215,26 @@ def get_preset(name: str, yaml_override_path: Optional[str] = None) -> Reproduct
 
 
 def detect_hardware_info() -> Dict[str, Any]:
-    has_cuda = torch.cuda.is_available()
-    gpu_name = torch.cuda.get_device_name(0) if has_cuda else "CPU Only"
-    vram_gb = (
-        round(torch.cuda.get_device_properties(0).total_memory / (1024 ** 3), 2)
-        if has_cuda
-        else 0.0
-    )
+    from nested_learning.hardware_planner import scan_machine_hardware, build_adaptive_training_plan
+
+    hw = scan_machine_hardware()
+    plan = build_adaptive_training_plan(hw=hw)
+    acc = hw["accelerator"]
     return {
-        "cuda_available": has_cuda,
-        "device_name": gpu_name,
-        "vram_gb": vram_gb,
-        "recommended_preset": "paper_exact" if vram_gb >= 16.0 else "small_gpu",
+        "cuda_available": acc["cuda_available"],
+        "mps_available": acc["mps_available"],
+        "accelerator_type": acc["type"],
+        "device_name": acc["primary_gpu_name"],
+        "vram_gb": acc["primary_vram_gb"],
+        "free_vram_gb": acc["primary_free_vram_gb"],
+        "gpu_count": acc["gpu_count"],
+        "cpu_brand": hw["cpu"]["brand"],
+        "cpu_physical_cores": hw["cpu"]["physical_cores"],
+        "cpu_logical_threads": hw["cpu"]["logical_threads"],
+        "ram_total_gb": hw["memory"]["ram_total_gb"],
+        "ram_available_gb": hw["memory"]["ram_available_gb"],
+        "hardware_tier": plan["tier_id"],
+        "hardware_tier_label": plan["tier_label"],
+        "recommended_preset": plan["recommended_preset_for_machine"],
+        "recommended_training_params": plan["training_params"],
     }

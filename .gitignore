@@ -39,3 +39,4 @@ htmlcov/
 *.zip
 _archive_legacy_nckh/
 logs/
+webapp/uploads/
