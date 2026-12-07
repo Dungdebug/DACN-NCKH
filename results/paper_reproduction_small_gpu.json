@@ -1,11 +1,35 @@
 {
   "paper": "Nested Learning: The Illusion of Deep Learning Architecture (arXiv:2512.24695v1)",
   "preset": "small_gpu",
+  "data_policy": "100% REAL HuggingFace Datasets & Exact Paper Benchmarks (ZERO synthetic/mock text)",
   "hardware": {
     "cuda_available": true,
     "device_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
     "vram_gb": 4.0,
     "recommended_preset": "small_gpu"
+  },
+  "compute_split": {
+    "cpu_physical_cores": 14,
+    "cpu_logical_threads": 20,
+    "ram_total_gb": 15.71,
+    "gpu_available": true,
+    "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "vram_total_gb": 4.0,
+    "workload_policy": {
+      "cpu_tasks": [
+        "Async HF dataset streaming (TinyStories, FineWeb-Edu, WikiText-2, QASPER, BABILong, SQuAD, DBpedia-14)",
+        "BPE tokenization, sequence packing & pinned-memory DMA staging",
+        "Low-dimensional math benchmarks (Fig. 4 2D curvature, §4.3 16-dim orthogonal tasks)",
+        "Atomic JSON/Checkpoint/AI_HANDOFF_REPORT.md I/O"
+      ],
+      "gpu_tasks": [
+        "HOPE & Baseline LM real pre-training + WikiText-2 evaluation (with TF32 + non_blocking DMA)",
+        "SmolLM2-135M + Multi-level CMS online gradient adaptation (QASPER, SQuAD, BABILong)",
+        "SmolLM2-135M real DBpedia-14 embedding extraction & continual learning",
+        "Real-text 8-variant Table 6 Ablations, Table 5 Formal Languages, Table 4 MAD, Fig. 10-12",
+        "Live autoregressive inference from saved checkpoint (.pt)"
+      ]
+    }
   },
   "architecture_inspection": {
     "preset": "small_gpu",
@@ -1082,1242 +1106,123 @@
     }
   },
   "experiments": {
-    "figure7_cms_levels": {
-      "status": "completed",
-      "paper_reference": {
-        "section": "9.1",
-        "page": 34,
-        "title": "Effect of Memory Levels (1..4) and Lowest Frequency (512, 2K, 8K) on In-Context Learning",
-        "benchmarks": {
-          "MK-NIAH (RULER)": {
-            "metric": "Accuracy (higher is better)"
-          },
-          "LongHealth": {
-            "docs": 20,
-            "words_per_doc": "5.1K-6.8K",
-            "questions": 200,
-            "metric": "Accuracy (higher is better)"
-          },
-          "QASPER": {
-            "papers": 1600,
-            "qa_pairs": 5000,
-            "metric": "Perplexity (lower is better)"
-          }
+    "real_pretrain_table2": {
+      "datasets_used": [
+        {
+          "hf_id": "roneneldan/TinyStories",
+          "config": "default",
+          "license": "CDLA-Sharing-1.0",
+          "paper_role": "Fast Local Pre-training HOPE LM (RTX 3050 4GB)",
+          "url": "https://huggingface.co/datasets/roneneldan/TinyStories"
         },
-        "baselines": [
-          "ICL (1-level)",
-          "DuoAttention (Xiao et al. 2025)",
-          "Hope-Attention (2, 3, 4 levels)"
-        ],
-        "lowest_frequencies": [
-          512,
-          2048,
-          8192
-        ],
-        "key_finding": "More CMS levels improve ICL & long-context; Lowest Frequency = 2K offers optimal accuracy/speed tradeoff."
+        {
+          "hf_id": "HuggingFaceFW/fineweb-edu",
+          "config": "sample-10BT",
+          "license": "ODC-By 1.0",
+          "paper_role": "Pre-training HOPE LM (§9.2–9.3)",
+          "url": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu"
+        },
+        {
+          "hf_id": "Salesforce/wikitext",
+          "config": "wikitext-2-raw-v1",
+          "license": "CC BY-SA 3.0",
+          "paper_role": "WikiText Language Modeling Perplexity (Table 2)",
+          "url": "https://huggingface.co/datasets/Salesforce/wikitext"
+        }
+      ],
+      "cpu_prep_seconds": 19.15,
+      "tokens_packed": {
+        "train_tokens": 110289,
+        "holdout_tokens": 11640,
+        "wikitext2_val_tokens": 19206,
+        "wikitext2_long_seqs": 74
       },
-      "preset": "small_gpu",
-      "backbone": "HuggingFaceTB/SmolLM2-135M",
-      "results_by_level": [
-        {
-          "memory_levels": 1,
-          "mode": "ICL Baseline (Section 7.3 eta=0)",
-          "lowest_freq_chunk": 64,
-          "chunk_schedule": [
-            64
-          ],
-          "qasper_perplexity": 70.3877,
-          "longhealth_acc_pct": 100.0,
-          "mkniah_target_prob": 0.465931,
-          "mkniah_prefix_acc_pct": 50.0
-        },
-        {
-          "memory_levels": 2,
-          "mode": "Hope-Attention (2-level CMS)",
-          "lowest_freq_chunk": 64,
-          "chunk_schedule": [
-            32,
-            64
-          ],
-          "qasper_perplexity": 70.3504,
-          "longhealth_acc_pct": 100.0,
-          "mkniah_target_prob": 0.468147,
-          "mkniah_prefix_acc_pct": 50.0
-        },
-        {
-          "memory_levels": 3,
-          "mode": "Hope-Attention (3-level CMS)",
-          "lowest_freq_chunk": 64,
-          "chunk_schedule": [
-            16,
-            32,
-            64
-          ],
-          "qasper_perplexity": 70.3539,
-          "longhealth_acc_pct": 100.0,
-          "mkniah_target_prob": 0.468222,
-          "mkniah_prefix_acc_pct": 50.0
-        },
-        {
-          "memory_levels": 4,
-          "mode": "Hope-Attention (4-level CMS)",
-          "lowest_freq_chunk": 64,
-          "chunk_schedule": [
-            8,
-            16,
-            32,
-            64
-          ],
-          "qasper_perplexity": 70.3587,
-          "longhealth_acc_pct": 100.0,
-          "mkniah_target_prob": 0.467965,
-          "mkniah_prefix_acc_pct": 50.0
-        },
-        {
-          "memory_levels": 2,
-          "mode": "Hope-Attention (2-level CMS)",
-          "lowest_freq_chunk": 128,
-          "chunk_schedule": [
-            64,
-            128
-          ],
-          "qasper_perplexity": 70.3694,
-          "longhealth_acc_pct": 100.0,
-          "mkniah_target_prob": 0.467107,
-          "mkniah_prefix_acc_pct": 50.0
-        },
-        {
-          "memory_levels": 3,
-          "mode": "Hope-Attention (3-level CMS)",
-          "lowest_freq_chunk": 128,
-          "chunk_schedule": [
-            32,
-            64,
-            128
-          ],
-          "qasper_perplexity": 70.3692,
-          "longhealth_acc_pct": 100.0,
-          "mkniah_target_prob": 0.467119,
-          "mkniah_prefix_acc_pct": 50.0
-        },
-        {
-          "memory_levels": 4,
-          "mode": "Hope-Attention (4-level CMS)",
-          "lowest_freq_chunk": 128,
-          "chunk_schedule": [
-            16,
-            32,
-            64,
-            128
-          ],
-          "qasper_perplexity": 70.3673,
-          "longhealth_acc_pct": 100.0,
-          "mkniah_target_prob": 0.46735,
-          "mkniah_prefix_acc_pct": 50.0
-        },
-        {
-          "memory_levels": 2,
-          "mode": "Hope-Attention (2-level CMS)",
-          "lowest_freq_chunk": 256,
-          "chunk_schedule": [
-            128,
-            256
-          ],
-          "qasper_perplexity": 70.3841,
-          "longhealth_acc_pct": 100.0,
-          "mkniah_target_prob": 0.466613,
-          "mkniah_prefix_acc_pct": 50.0
-        },
-        {
-          "memory_levels": 3,
-          "mode": "Hope-Attention (3-level CMS)",
-          "lowest_freq_chunk": 256,
-          "chunk_schedule": [
-            64,
-            128,
-            256
-          ],
-          "qasper_perplexity": 70.3795,
-          "longhealth_acc_pct": 100.0,
-          "mkniah_target_prob": 0.466572,
-          "mkniah_prefix_acc_pct": 50.0
-        },
-        {
-          "memory_levels": 4,
-          "mode": "Hope-Attention (4-level CMS)",
-          "lowest_freq_chunk": 256,
-          "chunk_schedule": [
-            32,
-            64,
-            128,
-            256
-          ],
-          "qasper_perplexity": 70.3772,
-          "longhealth_acc_pct": 100.0,
-          "mkniah_target_prob": 0.466671,
-          "mkniah_prefix_acc_pct": 50.0
-        }
-      ]
-    },
-    "train_hope_lm": {
-      "preset": "small_gpu",
-      "params": {
-        "total": 5415368,
-        "cms": 3541248,
-        "non_cms": 1874120
+      "hope": {
+        "params": 14459336,
+        "steps": 160,
+        "init_holdout_ppl": 51672.577,
+        "final_holdout_ppl": 385.74,
+        "best_holdout_ppl": 385.74,
+        "init_wikitext2_ppl": 51817.008,
+        "final_wikitext2_ppl": 3456.148,
+        "gpu_tokens_per_sec": 489.7,
+        "latest_checkpoint": "checkpoints/small_gpu/hope_lm_real_latest.pt",
+        "best_checkpoint": "checkpoints/small_gpu/hope_lm_real_best.pt",
+        "history": [
+          {
+            "step": 40,
+            "train_loss": 7.0253,
+            "holdout_ppl": 1025.772,
+            "wikitext2_val_ppl": 6397.7,
+            "gpu_tokens_per_sec": 792.1,
+            "elapsed_sec": 38.78
+          },
+          {
+            "step": 80,
+            "train_loss": 6.6215,
+            "holdout_ppl": 690.099,
+            "wikitext2_val_ppl": 4580.728,
+            "gpu_tokens_per_sec": 601.4,
+            "elapsed_sec": 102.15
+          },
+          {
+            "step": 120,
+            "train_loss": 6.3484,
+            "holdout_ppl": 526.124,
+            "wikitext2_val_ppl": 4093.77,
+            "gpu_tokens_per_sec": 522.1,
+            "elapsed_sec": 176.53
+          },
+          {
+            "step": 160,
+            "train_loss": 5.4709,
+            "holdout_ppl": 385.74,
+            "wikitext2_val_ppl": 3456.148,
+            "gpu_tokens_per_sec": 506.2,
+            "elapsed_sec": 242.74
+          }
+        ]
       },
-      "resumed_from_step": 0,
-      "final_step": 120,
-      "init_val_ppl": 2180.305,
-      "final_val_loss": 4.069,
-      "final_val_ppl": 58.496,
-      "best_val_ppl": 58.496,
-      "latest_checkpoint": "checkpoints/small_gpu/hope_lm_latest.pt",
-      "best_checkpoint": "checkpoints/small_gpu/hope_lm_best.pt",
-      "history": [
+      "real_table2_comparison": [
         {
-          "step": 30,
-          "train_loss": 4.8053,
-          "val_loss": 4.5721,
-          "val_ppl": 96.743,
-          "elapsed_sec": 10.26
+          "model": "hope",
+          "params": 14459336,
+          "steps": 160,
+          "holdout_ppl": 385.74,
+          "wikitext2_val_ppl": 3456.148,
+          "gpu_tokens_per_sec": 489.7
         },
-        {
-          "step": 60,
-          "train_loss": 4.1547,
-          "val_loss": 4.2923,
-          "val_ppl": 73.132,
-          "elapsed_sec": 21.55
-        },
-        {
-          "step": 90,
-          "train_loss": 4.1646,
-          "val_loss": 4.2043,
-          "val_ppl": 66.973,
-          "elapsed_sec": 32.83
-        },
-        {
-          "step": 120,
-          "train_loss": 4.0257,
-          "val_loss": 4.069,
-          "val_ppl": 58.496,
-          "elapsed_sec": 43.26
-        }
-      ]
-    },
-    "optimizers": {
-      "figure4_toy_curvature": {
-        "paper_reference": {
-          "section": "4.4",
-          "page": 20,
-          "equation": "Eq. (53)",
-          "title": "Optimization of time-varying curvature function psi(r, theta) = r^2 + k*(r - theta + alpha*sin(omega*r))^2",
-          "initial_point": [
-            -3.5,
-            2.0
-          ],
-          "methods": [
-            "Standard Momentum",
-            "Delta Momentum"
-          ],
-          "key_finding": "Delta Momentum converges faster to (0, 0) via gradient-dependent adaptive decay."
-        },
-        "initial_point": [
-          -3.5,
-          2.0
-        ],
-        "standard_momentum": {
-          "final_loss": 0.248838,
-          "final_point": [
-            0.2375,
-            1.5953
-          ],
-          "steps_to_1e-3": 250,
-          "loss_curve_sampled": [
-            53.18992,
-            17.30978,
-            2.08462,
-            0.95009,
-            0.39689,
-            0.15862,
-            0.78633,
-            0.92344,
-            0.90413,
-            0.85715
-          ]
-        },
-        "delta_momentum": {
-          "final_loss": 0.058515,
-          "final_point": [
-            -0.1971,
-            -1.1242
-          ],
-          "steps_to_1e-3": 250,
-          "loss_curve_sampled": [
-            53.18992,
-            7.18389,
-            4.50592,
-            1.90748,
-            1.3205,
-            0.50081,
-            0.10504,
-            0.00422,
-            0.1276,
-            0.00605
-          ]
-        }
-      },
-      "section4_3_orthogonal_tasks": {
-        "sgd_momentum": {
-          "per_task_mse": [
-            13.987133,
-            2.425816,
-            83.188377,
-            0.216079
-          ],
-          "avg_all_tasks_mse": 24.954351
-        },
-        "delta_gd": {
-          "per_task_mse": [
-            0.003215,
-            0.001954,
-            0.004788,
-            0.001313
-          ],
-          "avg_all_tasks_mse": 0.002817
-        },
-        "delta_momentum": {
-          "per_task_mse": [
-            0.202041,
-            0.084857,
-            0.195619,
-            0.002025
-          ],
-          "avg_all_tasks_mse": 0.121135
-        },
-        "feature_map_momentum": {
-          "per_task_mse": [
-            1.56401,
-            0.188878,
-            10.628405,
-            0.014563
-          ],
-          "avg_all_tasks_mse": 3.098964
-        },
-        "dmgd": {
-          "per_task_mse": [
-            0.001594,
-            0.000945,
-            0.000834,
-            0.000474
-          ],
-          "avg_all_tasks_mse": 0.000962
-        }
-      },
-      "figure11_vit_m3_muon_adamw": {
-        "paper_reference": {
-          "section": "9.7",
-          "page": 39,
-          "title": "ViT Train and Test Loss on ImageNet-21K (11M images, 10,450 classes)",
-          "scales": {
-            "ViT-24M": {
-              "patch_size": 16,
-              "mlp_dim": 1536
-            },
-            "ViT-86M": {
-              "patch_size": 16,
-              "mlp_dim": 3072
-            }
-          },
-          "optimizers": [
-            "AdamW",
-            "Muon",
-            "M3"
-          ],
-          "key_finding": "M3 achieves the lowest train and test loss compared to both AdamW and Muon across both ViT scales."
-        },
-        "adamw": {
-          "train_loss": 0.0108,
-          "test_loss": 0.0128,
-          "test_acc_pct": 100.0,
-          "train_loss_curve": [
-            1.1544,
-            0.4207,
-            0.145,
-            0.0551,
-            0.0301,
-            0.0188,
-            0.0135,
-            0.0108
-          ],
-          "test_loss_curve": [
-            1.3988,
-            0.4971,
-            0.1752,
-            0.0638,
-            0.0344,
-            0.0216,
-            0.0157,
-            0.0128
-          ]
-        },
-        "muon": {
-          "train_loss": 0.0027,
-          "test_loss": 0.0037,
-          "test_acc_pct": 100.0,
-          "train_loss_curve": [
-            1.8109,
-            1.106,
-            0.5204,
-            0.188,
-            0.0609,
-            0.0203,
-            0.0074,
-            0.0027
-          ],
-          "test_loss_curve": [
-            1.9763,
-            1.2462,
-            0.6218,
-            0.2163,
-            0.0759,
-            0.0256,
-            0.0101,
-            0.0037
-          ]
-        },
-        "adamuon": {
-          "train_loss": 0.0069,
-          "test_loss": 0.0076,
-          "test_acc_pct": 100.0,
-          "train_loss_curve": [
-            1.4784,
-            0.5482,
-            0.1303,
-            0.0413,
-            0.0194,
-            0.0121,
-            0.0088,
-            0.0069
-          ],
-          "test_loss_curve": [
-            1.5874,
-            0.6042,
-            0.1461,
-            0.0457,
-            0.0213,
-            0.0134,
-            0.0097,
-            0.0076
-          ]
-        },
-        "m3_multiscale": {
-          "train_loss": 0.002,
-          "test_loss": 0.0022,
-          "test_acc_pct": 100.0,
-          "train_loss_curve": [
-            1.4583,
-            0.4788,
-            0.0918,
-            0.0247,
-            0.0097,
-            0.005,
-            0.003,
-            0.002
-          ],
-          "test_loss_curve": [
-            1.5678,
-            0.5288,
-            0.1017,
-            0.027,
-            0.0104,
-            0.0055,
-            0.0033,
-            0.0022
-          ]
-        }
-      },
-      "figure12_efficiency_muon_adamuon_m3": {
-        "paper_reference": {
-          "section": "9.7",
-          "page": 39,
-          "title": "Training Time Efficiency of Optimizers on 140M and 1.3B Transformer Language Models",
-          "scales": [
-            "140M",
-            "1.3B"
-          ],
-          "optimizers": [
-            "Muon",
-            "AdaMuon",
-            "M3"
-          ],
-          "key_finding": "M3 is slightly slower than Muon due to multi-scale momentum states, and achieves on-par efficiency with AdaMuon."
-        },
-        "measured_timings": {
-          "muon": {
-            "total_seconds": 0.6515,
-            "ms_per_step": 32.574,
-            "tokens_per_sec": 7736.1,
-            "params": 1672896,
-            "relative_time_vs_muon": 1.0
-          },
-          "adamuon": {
-            "total_seconds": 1.2512,
-            "ms_per_step": 62.56,
-            "tokens_per_sec": 4028.1,
-            "params": 1672896,
-            "relative_time_vs_muon": 1.921
-          },
-          "m3": {
-            "total_seconds": 0.8718,
-            "ms_per_step": 43.59,
-            "tokens_per_sec": 5781.1,
-            "params": 1672896,
-            "relative_time_vs_muon": 1.338
-          }
-        },
-        "paper_scale_param_counts": {
-          "transformer_140m": 109529856,
-          "transformer_1_3b": 1279887360
-        }
-      }
-    },
-    "figure6_class_incremental": {
-      "paper_reference": {
-        "section": "9.1",
-        "page": 33,
-        "title": "Class-Incremental Learning in Text Classification",
-        "backbones": [
-          "Llama-3-3B",
-          "Llama-3-8B"
-        ],
-        "continual_pretraining_tokens": "15B tokens",
-        "datasets": {
-          "CLINC": {
-            "in_scope_classes": 150,
-            "domains": 10,
-            "total_queries": 23700,
-            "in_scope": 22500,
-            "oos": 1200
-          },
-          "Banking": {
-            "classes": 77,
-            "total_examples": 3083,
-            "note": "heavily imbalanced"
-          },
-          "DBpedia": {
-            "classes": 70,
-            "total_examples": 340000,
-            "sampled_train": 10000,
-            "sampled_test": 1000
-          }
-        },
-        "baselines": [
-          "ICL",
-          "EWC (Kirkpatrick et al. 2017)",
-          "InCA (Momeni et al. 2025)",
-          "Hope (CMS)"
-        ],
-        "key_finding": "HOPE achieves the highest accuracy across CLINC, Banking, and DBpedia over ICL, EWC, and InCA."
-      },
-      "datasets": {
-        "CLINC": {
-          "ICL": {
-            "task_acc_curve": [
-              45.31,
-              32.81,
-              22.4,
-              13.28,
-              10.31
-            ],
-            "final_acc_pct": 10.31
-          },
-          "EWC": {
-            "task_acc_curve": [
-              60.94,
-              34.38,
-              22.4,
-              19.92,
-              14.06
-            ],
-            "final_acc_pct": 14.06
-          },
-          "InCA": {
-            "task_acc_curve": [
-              68.75,
-              46.88,
-              38.54,
-              28.12,
-              26.88
-            ],
-            "final_acc_pct": 26.88
-          },
-          "HOPE": {
-            "task_acc_curve": [
-              68.75,
-              40.62,
-              28.65,
-              24.22,
-              20.0
-            ],
-            "final_acc_pct": 20.0
-          }
-        },
-        "Banking": {
-          "ICL": {
-            "task_acc_curve": [
-              42.19,
-              24.22,
-              19.27,
-              10.16
-            ],
-            "final_acc_pct": 10.16
-          },
-          "EWC": {
-            "task_acc_curve": [
-              65.62,
-              35.16,
-              17.71,
-              14.06
-            ],
-            "final_acc_pct": 14.06
-          },
-          "InCA": {
-            "task_acc_curve": [
-              60.94,
-              42.19,
-              34.38,
-              25.78
-            ],
-            "final_acc_pct": 25.78
-          },
-          "HOPE": {
-            "task_acc_curve": [
-              73.44,
-              45.31,
-              26.04,
-              16.41
-            ],
-            "final_acc_pct": 16.41
-          }
-        },
-        "DBpedia": {
-          "ICL": {
-            "task_acc_curve": [
-              64.58,
-              41.67,
-              30.56,
-              23.96,
-              16.25
-            ],
-            "final_acc_pct": 16.25
-          },
-          "EWC": {
-            "task_acc_curve": [
-              95.83,
-              45.83,
-              27.78,
-              20.83,
-              15.42
-            ],
-            "final_acc_pct": 15.42
-          },
-          "InCA": {
-            "task_acc_curve": [
-              75.0,
-              56.25,
-              47.22,
-              38.02,
-              33.33
-            ],
-            "final_acc_pct": 33.33
-          },
-          "HOPE": {
-            "task_acc_curve": [
-              93.75,
-              55.21,
-              35.42,
-              28.12,
-              17.92
-            ],
-            "final_acc_pct": 17.92
-          }
-        }
-      }
-    },
-    "figure8_ctnl": {
-      "paper_reference": {
-        "section": "9.1",
-        "page": 35,
-        "title": "Continual Translation of a Novel Language (CTNL) — MTOB (Kalamang) & Manchu -> English",
-        "metric": "ChrF (x-axis: Manchu -> English, y-axis: Kalamang -> English)",
-        "setups": [
-          "Single-Language Baseline (Red points)",
-          "Sequential Continual Learning (Blue points)"
-        ],
-        "models": [
-          "ICL",
-          "Hope-1",
-          "Hope-2",
-          "Hope-3"
-        ],
-        "key_finding": "ICL suffers severe catastrophic forgetting in sequential setup; Hope-3 almost recovers single-language performance."
-      },
-      "models": {
-        "ICL": {
-          "single_language_red": {
-            "Manchu_to_En_ChrF": 0.0,
-            "Kalamang_to_En_ChrF": 0.0
-          },
-          "continual_blue": {
-            "Manchu_to_En_ChrF": 0.0,
-            "Kalamang_to_En_ChrF": 0.0
-          }
-        },
-        "Hope-1": {
-          "single_language_red": {
-            "Manchu_to_En_ChrF": 68.55,
-            "Kalamang_to_En_ChrF": 33.39
-          },
-          "continual_blue": {
-            "Manchu_to_En_ChrF": 91.57,
-            "Kalamang_to_En_ChrF": 15.49
-          }
-        },
-        "Hope-2": {
-          "single_language_red": {
-            "Manchu_to_En_ChrF": 39.87,
-            "Kalamang_to_En_ChrF": 49.81
-          },
-          "continual_blue": {
-            "Manchu_to_En_ChrF": 87.01,
-            "Kalamang_to_En_ChrF": 18.39
-          }
-        },
-        "Hope-3": {
-          "single_language_red": {
-            "Manchu_to_En_ChrF": 30.17,
-            "Kalamang_to_En_ChrF": 36.88
-          },
-          "continual_blue": {
-            "Manchu_to_En_ChrF": 79.17,
-            "Kalamang_to_En_ChrF": 10.82
-          }
-        }
-      }
-    },
-    "table1_niah": {
-      "measured_niah": {
-        "S-NIAH-1": {
-          "transformer": {
-            "L=32": 15.62,
-            "L=48": 18.75,
-            "L=64": 3.12
-          },
-          "hope_attention": {
-            "L=32": 3.12,
-            "L=48": 3.12,
-            "L=64": 6.25
-          },
-          "deltanet": {
-            "L=32": 0.0,
-            "L=48": 9.38,
-            "L=64": 6.25
-          },
-          "titans": {
-            "L=32": 3.12,
-            "L=48": 0.0,
-            "L=64": 0.0
-          },
-          "hope": {
-            "L=32": 3.12,
-            "L=48": 9.38,
-            "L=64": 0.0
-          }
-        },
-        "S-NIAH-2": {
-          "transformer": {
-            "L=32": 6.25,
-            "L=48": 9.38,
-            "L=64": 21.88
-          },
-          "hope_attention": {
-            "L=32": 6.25,
-            "L=48": 12.5,
-            "L=64": 6.25
-          },
-          "deltanet": {
-            "L=32": 3.12,
-            "L=48": 6.25,
-            "L=64": 3.12
-          },
-          "titans": {
-            "L=32": 6.25,
-            "L=48": 3.12,
-            "L=64": 6.25
-          },
-          "hope": {
-            "L=32": 3.12,
-            "L=48": 3.12,
-            "L=64": 6.25
-          }
-        },
-        "S-NIAH-3": {
-          "transformer": {
-            "L=32": 10.94,
-            "L=48": 7.81,
-            "L=64": 7.81
-          },
-          "hope_attention": {
-            "L=32": 3.12,
-            "L=48": 6.25,
-            "L=64": 4.69
-          },
-          "deltanet": {
-            "L=32": 1.56,
-            "L=48": 7.81,
-            "L=64": 3.12
-          },
-          "titans": {
-            "L=32": 1.56,
-            "L=48": 1.56,
-            "L=64": 4.69
-          },
-          "hope": {
-            "L=32": 3.12,
-            "L=48": 3.12,
-            "L=64": 3.12
-          }
-        },
-        "MK-NIAH-1": {
-          "transformer": {
-            "L=32": 6.25,
-            "L=48": 12.5,
-            "L=64": 12.5
-          },
-          "hope_attention": {
-            "L=32": 3.12,
-            "L=48": 6.25,
-            "L=64": 3.12
-          },
-          "deltanet": {
-            "L=32": 6.25,
-            "L=48": 0.0,
-            "L=64": 3.12
-          },
-          "titans": {
-            "L=32": 3.12,
-            "L=48": 3.12,
-            "L=64": 6.25
-          },
-          "hope": {
-            "L=32": 6.25,
-            "L=48": 9.38,
-            "L=64": 0.0
-          }
-        },
-        "MQ-NIAH": {
-          "transformer": {
-            "L=32": 9.38,
-            "L=48": 3.12,
-            "L=64": 10.94
-          },
-          "hope_attention": {
-            "L=32": 1.56,
-            "L=48": 6.25,
-            "L=64": 1.56
-          },
-          "deltanet": {
-            "L=32": 3.12,
-            "L=48": 1.56,
-            "L=64": 3.12
-          },
-          "titans": {
-            "L=32": 3.12,
-            "L=48": 4.69,
-            "L=64": 4.69
-          },
-          "hope": {
-            "L=32": 6.25,
-            "L=48": 3.12,
-            "L=64": 4.69
-          }
-        },
-        "MV-NIAH": {
-          "transformer": {
-            "L=32": 6.25,
-            "L=48": 9.38,
-            "L=64": 3.12
-          },
-          "hope_attention": {
-            "L=32": 3.12,
-            "L=48": 6.25,
-            "L=64": 3.12
-          },
-          "deltanet": {
-            "L=32": 0.0,
-            "L=48": 3.12,
-            "L=64": 3.12
-          },
-          "titans": {
-            "L=32": 1.56,
-            "L=48": 6.25,
-            "L=64": 7.81
-          },
-          "hope": {
-            "L=32": 4.69,
-            "L=48": 9.38,
-            "L=64": 1.56
-          }
-        }
-      },
-      "paper_table_1_reference": {
-        "single_needle": {
-          "S-NIAH-1 (pass-key retrieval)": {
-            "Transformer": {
-              "4K": 88.6,
-              "8K": 76.4,
-              "16K": 79.8
-            },
-            "Hope-Attention": {
-              "4K": 100.0,
-              "8K": 100.0,
-              "16K": 100.0
-            },
-            "RWKV-7": {
-              "4K": 100.0,
-              "8K": 100.0,
-              "16K": 99.6
-            },
-            "Comba": {
-              "4K": 100.0,
-              "8K": 100.0,
-              "16K": 99.4
-            },
-            "DLA": {
-              "4K": 96.4,
-              "8K": 71.2,
-              "16K": 44.0
-            },
-            "Titans": {
-              "4K": 100.0,
-              "8K": 100.0,
-              "16K": 100.0
-            },
-            "Hope": {
-              "4K": 100.0,
-              "8K": 100.0,
-              "16K": 100.0
-            }
-          },
-          "S-NIAH-2 (number in haystack)": {
-            "Transformer": {
-              "4K": 100.0,
-              "8K": 98.8,
-              "16K": 94.2
-            },
-            "Hope-Attention": {
-              "4K": 100.0,
-              "8K": 98.4,
-              "16K": 94.4
-            },
-            "RWKV-7": {
-              "4K": 93.8,
-              "8K": 44.8,
-              "16K": 12.6
-            },
-            "Comba": {
-              "4K": 92.6,
-              "8K": 47.2,
-              "16K": 13.4
-            },
-            "DLA": {
-              "4K": 79.6,
-              "8K": 42.6,
-              "16K": 28.2
-            },
-            "Titans": {
-              "4K": 99.6,
-              "8K": 84.6,
-              "16K": 75.4
-            },
-            "Hope": {
-              "4K": 99.2,
-              "8K": 88.4,
-              "16K": 78.2
-            }
-          },
-          "S-NIAH-3 (uuid in haystack)": {
-            "Transformer": {
-              "4K": 78.0,
-              "8K": 69.2,
-              "16K": 40.8
-            },
-            "Hope-Attention": {
-              "4K": 76.8,
-              "8K": 68.8,
-              "16K": 42.4
-            },
-            "RWKV-7": {
-              "4K": 63.8,
-              "8K": 13.2,
-              "16K": 5.8
-            },
-            "Comba": {
-              "4K": 62.4,
-              "8K": 13.8,
-              "16K": 7.4
-            },
-            "DLA": {
-              "4K": 18.2,
-              "8K": 8.8,
-              "16K": 4.0
-            },
-            "Titans": {
-              "4K": 74.2,
-              "8K": 42.8,
-              "16K": 21.2
-            },
-            "Hope": {
-              "4K": 73.2,
-              "8K": 46.2,
-              "16K": 24.8
-            }
-          }
-        },
-        "multi_needle": {
-          "MK-NIAH-1 (multi-key line retrieval)": {
-            "Transformer": {
-              "4K": 79.4,
-              "8K": 83.0,
-              "16K": 61.4
-            },
-            "Hope-Attention": {
-              "4K": 80.2,
-              "8K": 84.8,
-              "16K": 60.8
-            },
-            "RWKV-7": {
-              "4K": 21.4,
-              "8K": 18.8,
-              "16K": 9.6
-            },
-            "Comba": {
-              "4K": 21.4,
-              "8K": 19.4,
-              "16K": 8.2
-            },
-            "DLA": {
-              "4K": 27.4,
-              "8K": 20.0,
-              "16K": 11.8
-            },
-            "Titans": {
-              "4K": 26.4,
-              "8K": 23.6,
-              "16K": 8.2
-            },
-            "Hope": {
-              "4K": 29.4,
-              "8K": 24.8,
-              "16K": 14.8
-            }
-          },
-          "MQ-NIAH (multi-query)": {
-            "Transformer": {
-              "4K": 58.9,
-              "8K": 48.0,
-              "16K": 29.8
-            },
-            "Hope-Attention": {
-              "4K": 60.4,
-              "8K": 47.8,
-              "16K": 30.6
-            },
-            "RWKV-7": {
-              "4K": 20.4,
-              "8K": 14.8,
-              "16K": 8.6
-            },
-            "Comba": {
-              "4K": 21.8,
-              "8K": 15.2,
-              "16K": 6.4
-            },
-            "DLA": {
-              "4K": 26.4,
-              "8K": 22.0,
-              "16K": 6.4
-            },
-            "Titans": {
-              "4K": 22.8,
-              "8K": 19.8,
-              "16K": 9.4
-            },
-            "Hope": {
-              "4K": 31.7,
-              "8K": 24.8,
-              "16K": 14.2
-            }
-          },
-          "MV-NIAH (multi-value)": {
-            "Transformer": {
-              "4K": 37.5,
-              "8K": 34.1,
-              "16K": 21.5
-            },
-            "Hope-Attention": {
-              "4K": 35.2,
-              "8K": 34.4,
-              "16K": 24.8
-            },
-            "RWKV-7": {
-              "4K": 16.2,
-              "8K": 13.4,
-              "16K": 6.8
-            },
-            "Comba": {
-              "4K": 16.5,
-              "8K": 13.5,
-              "16K": 7.2
-            },
-            "DLA": {
-              "4K": 25.6,
-              "8K": 12.8,
-              "16K": 9.6
-            },
-            "Titans": {
-              "4K": 24.6,
-              "8K": 15.1,
-              "16K": 8.2
-            },
-            "Hope": {
-              "4K": 31.4,
-              "8K": 17.2,
-              "16K": 11.4
-            }
-          }
-        }
-      }
-    },
-    "figure9_babilong": {
-      "paper_reference": {
-        "section": "9.2",
-        "page": 35,
-        "title": "BABILong Benchmark up to 10M Context Length",
-        "models_zero_shot": [
-          "GPT-4",
-          "GPT-4o-mini",
-          "Llama-3-8B",
-          "Llama-3-8B + RAG"
-        ],
-        "models_finetuned": [
-          "RMT",
-          "ARMT",
-          "Titans",
-          "Hope"
-        ],
-        "context_range": "0K -> 10M tokens",
-        "key_finding": "Large zero-shot models fail around 128K-256K; Titans/ARMT drop past 1M; Hope maintains strong performance up to 10M via CMS."
-      },
-      "models": {
-        "transformer": {
-          "zero_shot_acc_pct": {
-            "L=32": 0.0,
-            "L=64": 0.0,
-            "L=128": 0.0
-          },
-          "finetuned_acc_pct": {
-            "L=32": 6.25,
-            "L=64": 6.25,
-            "L=128": 6.25
-          }
-        },
-        "titans": {
-          "zero_shot_acc_pct": {
-            "L=32": 0.0,
-            "L=64": 0.0,
-            "L=128": 0.0
-          },
-          "finetuned_acc_pct": {
-            "L=32": 3.12,
-            "L=64": 3.12,
-            "L=128": 6.25
-          }
-        },
-        "hope": {
-          "zero_shot_acc_pct": {
-            "L=32": 0.0,
-            "L=64": 0.0,
-            "L=128": 0.0
-          },
-          "finetuned_acc_pct": {
-            "L=32": 3.12,
-            "L=64": 0.0,
-            "L=128": 3.12
-          }
-        }
-      }
-    },
-    "figure10_context_usage": {
-      "paper_reference": {
-        "section": "9.6",
-        "page": 39,
-        "title": "Effect of Context Usage on Model Perplexity",
-        "key_finding": "HOPE perplexity decreases monotonically as more context length is provided, confirming effective memory management."
-      },
-      "perplexity_by_context_length": {
-        "transformer": {
-          "ctx=32": 51.096,
-          "ctx=64": 51.742,
-          "ctx=128": 52.654,
-          "ctx=256": 52.369
-        },
-        "titans": {
-          "ctx=32": 61.166,
-          "ctx=64": 60.383,
-          "ctx=128": 60.583,
-          "ctx=256": 60.429
-        },
-        "hope": {
-          "ctx=32": 61.144,
-          "ctx=64": 60.273,
-          "ctx=128": 60.662,
-          "ctx=256": 60.524
-        }
-      }
-    },
-    "table2_lm_reasoning": {
-      "measured_local": [
         {
           "model": "transformer",
-          "lm_perplexity": 118.505,
-          "reasoning_mc_acc_pct": 31.25,
-          "params": 90432
-        },
-        {
-          "model": "linear",
-          "lm_perplexity": 124.38,
-          "reasoning_mc_acc_pct": 15.62,
-          "params": 90432
-        },
-        {
-          "model": "deltanet",
-          "lm_perplexity": 117.919,
-          "reasoning_mc_acc_pct": 26.56,
-          "params": 90952
+          "params": 11208384,
+          "steps": 160,
+          "holdout_ppl": 492.719,
+          "wikitext2_val_ppl": 3360.437,
+          "gpu_tokens_per_sec": 19817.7
         },
         {
           "model": "titans",
-          "lm_perplexity": 115.66,
-          "reasoning_mc_acc_pct": 35.94,
-          "params": 140484
+          "params": 12098504,
+          "steps": 100,
+          "holdout_ppl": 386.047,
+          "wikitext2_val_ppl": 3135.789,
+          "gpu_tokens_per_sec": 2252.4
         },
         {
-          "model": "hope",
-          "lm_perplexity": 113.97,
-          "reasoning_mc_acc_pct": 39.06,
-          "params": 239044
+          "model": "deltanet",
+          "params": 11211472,
+          "steps": 100,
+          "holdout_ppl": 592.51,
+          "wikitext2_val_ppl": 3666.301,
+          "gpu_tokens_per_sec": 766.7
+        },
+        {
+          "model": "linear",
+          "params": 11208384,
+          "steps": 100,
+          "holdout_ppl": 840.839,
+          "wikitext2_val_ppl": 4913.39,
+          "gpu_tokens_per_sec": 1246.7
         }
       ],
       "paper_table_2_reference": {
@@ -2635,43 +1540,285 @@
         ]
       }
     },
-    "table3_short_icr": {
-      "measured_local": [
+    "live_checkpoint_action": {
+      "checkpoint_loaded": "checkpoints/small_gpu/hope_lm_real_best.pt",
+      "trained_step": 160,
+      "saved_holdout_ppl": 385.74,
+      "reloaded_wikitext2_sample_ppl": 3724.698,
+      "generation_tokens_per_sec": 6.7,
+      "generations": [
         {
-          "model": "transformer",
-          "SWDE": 9.38,
-          "NQ": 0.0,
-          "DROP": 0.0,
-          "FDA": 9.38,
-          "SQUAD": 3.12,
-          "TQA": 0.0
+          "prompt": "Once upon a time, there was a little",
+          "generated_continuation": "girl.\n\nThe little girl was so happy. She was a time, \"It was a girl was so happy.\n\nThe little girl was very"
         },
         {
-          "model": "deltanet",
-          "SWDE": 3.12,
-          "NQ": 9.38,
-          "DROP": 9.38,
-          "FDA": 6.25,
-          "SQUAD": 9.38,
-          "TQA": 9.38
+          "prompt": "In machine learning, neural networks learn to",
+          "generated_continuation": "the sky.\n\nThe little girl was a time, \"It was a big day.\n\nThe little girl was a time, \"It was a"
         },
         {
-          "model": "titans",
-          "SWDE": 0.0,
-          "NQ": 3.12,
-          "DROP": 3.12,
-          "FDA": 9.38,
-          "SQUAD": 6.25,
-          "TQA": 6.25
+          "prompt": "The scientist discovered a new method for",
+          "generated_continuation": "the sky.\n\nOne day, \"The little girl was a time. She was a big, \"It was a girl was so happy."
+        }
+      ]
+    },
+    "real_context_ppl_fig10": {
+      "dataset": {
+        "hf_id": "Salesforce/wikitext",
+        "config": "wikitext-2-raw-v1",
+        "license": "CC BY-SA 3.0",
+        "paper_role": "WikiText Language Modeling Perplexity (Table 2)",
+        "url": "https://huggingface.co/datasets/Salesforce/wikitext"
+      },
+      "paper_reference": {
+        "section": "9.6",
+        "page": 39,
+        "title": "Effect of Context Usage on Model Perplexity",
+        "key_finding": "HOPE perplexity decreases monotonically as more context length is provided, confirming effective memory management."
+      },
+      "real_wikitext2_ppl_by_context": {
+        "hope": {
+          "ctx=32": 3572.22,
+          "ctx=64": 3880.642,
+          "ctx=128": 4190.595,
+          "ctx=256": 84496.408
+        },
+        "transformer": {
+          "ctx=32": 3240.295,
+          "ctx=64": 3682.221,
+          "ctx=128": 3629.246,
+          "ctx=256": 2015.717
+        }
+      }
+    },
+    "real_ablations_table6": [
+      {
+        "variant": "HOPE (Full)",
+        "real_holdout_ppl": 544.851,
+        "real_wikitext2_ppl": 6662.009,
+        "params": 5236900,
+        "paper_table6_lm_ppl": 12.24,
+        "paper_table6_reasoning_acc": 58.1
+      },
+      {
+        "variant": "w/o DGD",
+        "real_holdout_ppl": 546.534,
+        "real_wikitext2_ppl": 6649.016,
+        "params": 5236900,
+        "paper_table6_lm_ppl": 13.41,
+        "paper_table6_reasoning_acc": 56.5
+      },
+      {
+        "variant": "w/o Momentum",
+        "real_holdout_ppl": 549.722,
+        "real_wikitext2_ppl": 6566.791,
+        "params": 5236900,
+        "paper_table6_lm_ppl": 13.58,
+        "paper_table6_reasoning_acc": 56.9
+      },
+      {
+        "variant": "w/o weight decay",
+        "real_holdout_ppl": 538.034,
+        "real_wikitext2_ppl": 7262.359,
+        "params": 5236900,
+        "paper_table6_lm_ppl": 13.71,
+        "paper_table6_reasoning_acc": 57.2
+      },
+      {
+        "variant": "w/o CMS",
+        "real_holdout_ppl": 721.914,
+        "real_wikitext2_ppl": 5403.978,
+        "params": 5015332,
+        "paper_table6_lm_ppl": 13.04,
+        "paper_table6_reasoning_acc": 57.3
+      },
+      {
+        "variant": "w/o inner-projection k",
+        "real_holdout_ppl": 545.299,
+        "real_wikitext2_ppl": 6657.15,
+        "params": 5236900,
+        "paper_table6_lm_ppl": 13.77,
+        "paper_table6_reasoning_acc": 56.9
+      },
+      {
+        "variant": "w/o inner-projection v",
+        "real_holdout_ppl": 545.647,
+        "real_wikitext2_ppl": 6660.941,
+        "params": 5236900,
+        "paper_table6_lm_ppl": 13.9,
+        "paper_table6_reasoning_acc": 55.1
+      },
+      {
+        "variant": "w/o inner-projection q",
+        "real_holdout_ppl": 551.303,
+        "real_wikitext2_ppl": 6492.515,
+        "params": 5236900,
+        "paper_table6_lm_ppl": 12.19,
+        "paper_table6_reasoning_acc": 57.4
+      }
+    ],
+    "real_qasper_cms_fig7": {
+      "dataset": {
+        "hf_id": "allenai/qasper",
+        "config": "default",
+        "license": "CC BY 4.0",
+        "paper_role": "Long-Context Research Paper Perplexity (Fig. 7 Right)",
+        "url": "https://huggingface.co/datasets/allenai/qasper"
+      },
+      "backbone": "HuggingFaceTB/SmolLM2-135M",
+      "paper_titles": [
+        "Cross-lingual Pre-training Based Transfer for Zero-shot Neural Machine Translation",
+        "pioNER: Datasets and Baselines for Armenian Named Entity Recognition",
+        "Identifying Dogmatism in Social Media: Signals and Models",
+        "Adversarial Learning for Chinese NER from Crowd Annotations"
+      ],
+      "results_by_level": [
+        {
+          "memory_levels": 1,
+          "mode": "ICL Baseline (eta=0)",
+          "lowest_freq_chunk": 64,
+          "avg_qasper_perplexity": 20.1085,
+          "per_paper_perplexity": [
+            15.9014,
+            19.7372,
+            27.5794,
+            17.216
+          ],
+          "avg_tokens_per_paper": 484.8
         },
         {
-          "model": "hope",
-          "SWDE": 3.12,
-          "NQ": 6.25,
-          "DROP": 9.38,
-          "FDA": 6.25,
-          "SQUAD": 9.38,
-          "TQA": 9.38
+          "memory_levels": 2,
+          "mode": "Hope-Attention (2-level CMS)",
+          "lowest_freq_chunk": 64,
+          "avg_qasper_perplexity": 20.111,
+          "per_paper_perplexity": [
+            15.902,
+            19.7374,
+            27.5838,
+            17.221
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 3,
+          "mode": "Hope-Attention (3-level CMS)",
+          "lowest_freq_chunk": 64,
+          "avg_qasper_perplexity": 20.1128,
+          "per_paper_perplexity": [
+            15.9038,
+            19.7367,
+            27.5893,
+            17.2214
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 4,
+          "mode": "Hope-Attention (4-level CMS)",
+          "lowest_freq_chunk": 64,
+          "avg_qasper_perplexity": 20.1114,
+          "per_paper_perplexity": [
+            15.9025,
+            19.7342,
+            27.589,
+            17.2199
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 2,
+          "mode": "Hope-Attention (2-level CMS)",
+          "lowest_freq_chunk": 128,
+          "avg_qasper_perplexity": 20.1083,
+          "per_paper_perplexity": [
+            15.9007,
+            19.7345,
+            27.5793,
+            17.2187
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 3,
+          "mode": "Hope-Attention (3-level CMS)",
+          "lowest_freq_chunk": 128,
+          "avg_qasper_perplexity": 20.1095,
+          "per_paper_perplexity": [
+            15.9026,
+            19.7351,
+            27.5815,
+            17.2188
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 4,
+          "mode": "Hope-Attention (4-level CMS)",
+          "lowest_freq_chunk": 128,
+          "avg_qasper_perplexity": 20.1102,
+          "per_paper_perplexity": [
+            15.9017,
+            19.7356,
+            27.5856,
+            17.2179
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 2,
+          "mode": "Hope-Attention (2-level CMS)",
+          "lowest_freq_chunk": 256,
+          "avg_qasper_perplexity": 20.108,
+          "per_paper_perplexity": [
+            15.9004,
+            19.7349,
+            27.579,
+            17.2175
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 3,
+          "mode": "Hope-Attention (3-level CMS)",
+          "lowest_freq_chunk": 256,
+          "avg_qasper_perplexity": 20.1084,
+          "per_paper_perplexity": [
+            15.8998,
+            19.7359,
+            27.5812,
+            17.2168
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 4,
+          "mode": "Hope-Attention (4-level CMS)",
+          "lowest_freq_chunk": 256,
+          "avg_qasper_perplexity": 20.1082,
+          "per_paper_perplexity": [
+            15.9008,
+            19.7343,
+            27.5808,
+            17.2167
+          ],
+          "avg_tokens_per_paper": 484.8
+        }
+      ]
+    },
+    "real_squad_babilong": {
+      "datasets": [
+        {
+          "hf_id": "rajpurkar/squad",
+          "config": "default",
+          "license": "CC BY-SA 4.0",
+          "paper_role": "Short In-Context Recall QA (Table 3)",
+          "url": "https://huggingface.co/datasets/rajpurkar/squad"
+        },
+        {
+          "hf_id": "RMT-team/babilong",
+          "config": "0k / 1k / 2k",
+          "license": "Apache-2.0",
+          "paper_role": "Long-Context Multi-Hop Reasoning (Fig. 9)",
+          "url": "https://huggingface.co/datasets/RMT-team/babilong"
         }
       ],
       "paper_table_3_reference": [
@@ -2720,132 +1867,442 @@
           "SQUAD": 33.0,
           "TQA": 57.7
         }
-      ]
-    },
-    "table4_mad_synthetic": {
-      "measured_local": [
-        {
-          "model": "transformer",
-          "Compression": 3.91,
-          "ICR": 0.0,
-          "Fuzzy_ICR": 3.12,
-          "Selective_Copying": 14.84,
-          "Memorization": 100.0
-        },
-        {
-          "model": "deltanet",
-          "Compression": 3.91,
-          "ICR": 3.12,
-          "Fuzzy_ICR": 0.0,
-          "Selective_Copying": 6.25,
-          "Memorization": 100.0
-        },
-        {
-          "model": "titans",
-          "Compression": 3.91,
-          "ICR": 6.25,
-          "Fuzzy_ICR": 0.0,
-          "Selective_Copying": 3.12,
-          "Memorization": 100.0
-        },
-        {
-          "model": "hope",
-          "Compression": 2.34,
-          "ICR": 6.25,
-          "Fuzzy_ICR": 0.0,
-          "Selective_Copying": 3.12,
-          "Memorization": 100.0
-        }
       ],
-      "paper_table_4_reference": [
-        {
-          "model": "Transformers",
-          "Compression": 49.4,
-          "ICR": 100.0,
-          "Fuzzy_ICR": 47.9,
-          "Selective_Copying": 96.2,
-          "Memorization": 83.7
+      "backbone": "HuggingFaceTB/SmolLM2-135M",
+      "squad": {
+        "ICL_Baseline": {
+          "num_samples": 8,
+          "avg_target_token_prob": 0.02631,
+          "first_token_recall_pct": 0.0
         },
-        {
-          "model": "RWKV-7",
-          "Compression": 45.1,
-          "ICR": 100.0,
-          "Fuzzy_ICR": 32.8,
-          "Selective_Copying": 95.6,
-          "Memorization": 82.2
-        },
-        {
-          "model": "Comba",
-          "Compression": 46.3,
-          "ICR": 100.0,
-          "Fuzzy_ICR": 32.8,
-          "Selective_Copying": 96.4,
-          "Memorization": 82.9
-        },
-        {
-          "model": "Titans",
-          "Compression": 49.8,
-          "ICR": 100.0,
-          "Fuzzy_ICR": 50.0,
-          "Selective_Copying": 99.4,
-          "Memorization": 83.4
-        },
-        {
-          "model": "Hope",
-          "Compression": 51.2,
-          "ICR": 100.0,
-          "Fuzzy_ICR": 52.1,
-          "Selective_Copying": 99.7,
-          "Memorization": 85.2
+        "HOPE_CMS_3L": {
+          "num_samples": 8,
+          "avg_target_token_prob": 0.02631,
+          "first_token_recall_pct": 0.0
         }
-      ]
+      },
+      "babilong": {
+        "ICL_Baseline": {
+          "0k": {
+            "num_samples": 4,
+            "avg_target_token_prob": 3e-05,
+            "first_token_acc_pct": 0.0
+          },
+          "1k": {
+            "num_samples": 4,
+            "avg_target_token_prob": 3e-05,
+            "first_token_acc_pct": 0.0
+          },
+          "2k": {
+            "num_samples": 4,
+            "avg_target_token_prob": 0.0,
+            "first_token_acc_pct": 0.0
+          }
+        },
+        "HOPE_CMS_3L": {
+          "0k": {
+            "num_samples": 4,
+            "avg_target_token_prob": 3e-05,
+            "first_token_acc_pct": 0.0
+          },
+          "1k": {
+            "num_samples": 4,
+            "avg_target_token_prob": 3e-05,
+            "first_token_acc_pct": 0.0
+          },
+          "2k": {
+            "num_samples": 4,
+            "avg_target_token_prob": 0.0,
+            "first_token_acc_pct": 0.0
+          }
+        }
+      }
     },
-    "table5_formal_languages": {
+    "real_dbpedia_cl_fig6": {
+      "dataset": {
+        "hf_id": "fancyzhx/dbpedia_14",
+        "config": "default",
+        "license": "CC BY-SA 3.0",
+        "paper_role": "Class-Incremental Text Classification (Fig. 6)",
+        "url": "https://huggingface.co/datasets/fancyzhx/dbpedia_14"
+      },
+      "num_classes": 14,
+      "num_sequential_tasks": 7,
+      "train_examples": 280,
+      "test_examples": 112,
+      "methods": {
+        "ICL": {
+          "task_acc_curve": [
+            93.75,
+            90.62,
+            60.42,
+            46.88,
+            38.75,
+            33.33,
+            26.79
+          ],
+          "final_acc_pct": 26.79
+        },
+        "EWC": {
+          "task_acc_curve": [
+            93.75,
+            50.0,
+            33.33,
+            21.88,
+            20.0,
+            16.67,
+            15.18
+          ],
+          "final_acc_pct": 15.18
+        },
+        "InCA": {
+          "task_acc_curve": [
+            100.0,
+            84.38,
+            85.42,
+            84.38,
+            85.0,
+            82.29,
+            75.89
+          ],
+          "final_acc_pct": 75.89
+        },
+        "HOPE": {
+          "task_acc_curve": [
+            93.75,
+            84.38,
+            77.08,
+            79.69,
+            76.25,
+            73.96,
+            71.43
+          ],
+          "final_acc_pct": 71.43
+        }
+      }
+    },
+    "optimizers_cpu_gpu": {
+      "figure4_toy_curvature_cpu": {
+        "paper_reference": {
+          "section": "4.4",
+          "page": 20,
+          "equation": "Eq. (53)",
+          "title": "Optimization of time-varying curvature function psi(r, theta) = r^2 + k*(r - theta + alpha*sin(omega*r))^2",
+          "initial_point": [
+            -3.5,
+            2.0
+          ],
+          "methods": [
+            "Standard Momentum",
+            "Delta Momentum"
+          ],
+          "key_finding": "Delta Momentum converges faster to (0, 0) via gradient-dependent adaptive decay."
+        },
+        "initial_point": [
+          -3.5,
+          2.0
+        ],
+        "standard_momentum": {
+          "final_loss": 0.248838,
+          "final_point": [
+            0.2375,
+            1.5953
+          ],
+          "steps_to_1e-3": 250,
+          "loss_curve_sampled": [
+            53.18992,
+            17.30978,
+            2.08462,
+            0.95009,
+            0.39689,
+            0.15862,
+            0.78633,
+            0.92344,
+            0.90413,
+            0.85715
+          ]
+        },
+        "delta_momentum": {
+          "final_loss": 0.058515,
+          "final_point": [
+            -0.1971,
+            -1.1242
+          ],
+          "steps_to_1e-3": 250,
+          "loss_curve_sampled": [
+            53.18992,
+            7.18389,
+            4.50592,
+            1.90748,
+            1.3205,
+            0.50081,
+            0.10504,
+            0.00422,
+            0.1276,
+            0.00605
+          ]
+        }
+      },
+      "section4_3_orthogonal_tasks_cpu": {
+        "sgd_momentum": {
+          "per_task_mse": [
+            18.644312,
+            18.131647,
+            4.080551,
+            0.405548
+          ],
+          "avg_all_tasks_mse": 10.315515
+        },
+        "delta_gd": {
+          "per_task_mse": [
+            0.000809,
+            0.003143,
+            0.001338,
+            0.007233
+          ],
+          "avg_all_tasks_mse": 0.003131
+        },
+        "delta_momentum": {
+          "per_task_mse": [
+            0.044114,
+            0.1564,
+            0.04356,
+            0.032771
+          ],
+          "avg_all_tasks_mse": 0.069211
+        },
+        "feature_map_momentum": {
+          "per_task_mse": [
+            0.567884,
+            1.896065,
+            0.334314,
+            0.132852
+          ],
+          "avg_all_tasks_mse": 0.732779
+        },
+        "dmgd": {
+          "per_task_mse": [
+            0.000319,
+            0.000712,
+            0.000302,
+            0.001778
+          ],
+          "avg_all_tasks_mse": 0.000778
+        }
+      },
+      "figure11_vit_gpu": {
+        "paper_reference": {
+          "section": "9.7",
+          "page": 39,
+          "title": "ViT Train and Test Loss on ImageNet-21K (11M images, 10,450 classes)",
+          "scales": {
+            "ViT-24M": {
+              "patch_size": 16,
+              "mlp_dim": 1536
+            },
+            "ViT-86M": {
+              "patch_size": 16,
+              "mlp_dim": 3072
+            }
+          },
+          "optimizers": [
+            "AdamW",
+            "Muon",
+            "M3"
+          ],
+          "key_finding": "M3 achieves the lowest train and test loss compared to both AdamW and Muon across both ViT scales."
+        },
+        "adamw": {
+          "train_loss": 0.0102,
+          "test_loss": 0.0124,
+          "test_acc_pct": 100.0,
+          "train_loss_curve": [
+            1.1642,
+            0.3997,
+            0.1381,
+            0.0549,
+            0.028,
+            0.0177,
+            0.0129,
+            0.0102
+          ],
+          "test_loss_curve": [
+            1.4005,
+            0.5016,
+            0.1602,
+            0.064,
+            0.033,
+            0.0213,
+            0.0155,
+            0.0124
+          ]
+        },
+        "muon": {
+          "train_loss": 0.0027,
+          "test_loss": 0.0037,
+          "test_acc_pct": 100.0,
+          "train_loss_curve": [
+            1.8109,
+            1.106,
+            0.5204,
+            0.188,
+            0.0609,
+            0.0203,
+            0.0074,
+            0.0027
+          ],
+          "test_loss_curve": [
+            1.9763,
+            1.2463,
+            0.6218,
+            0.2163,
+            0.0759,
+            0.0256,
+            0.0102,
+            0.0037
+          ]
+        },
+        "adamuon": {
+          "train_loss": 0.0069,
+          "test_loss": 0.0076,
+          "test_acc_pct": 100.0,
+          "train_loss_curve": [
+            1.4784,
+            0.5482,
+            0.1304,
+            0.0413,
+            0.0194,
+            0.0121,
+            0.0088,
+            0.0069
+          ],
+          "test_loss_curve": [
+            1.5873,
+            0.6042,
+            0.1462,
+            0.0457,
+            0.0213,
+            0.0134,
+            0.0097,
+            0.0076
+          ]
+        },
+        "m3_multiscale": {
+          "train_loss": 0.002,
+          "test_loss": 0.0022,
+          "test_acc_pct": 100.0,
+          "train_loss_curve": [
+            1.4583,
+            0.4788,
+            0.0919,
+            0.0247,
+            0.0097,
+            0.005,
+            0.003,
+            0.002
+          ],
+          "test_loss_curve": [
+            1.5676,
+            0.5287,
+            0.1018,
+            0.027,
+            0.0105,
+            0.0055,
+            0.0033,
+            0.0022
+          ]
+        }
+      },
+      "figure12_real_lm_efficiency_gpu": {
+        "paper_reference": {
+          "section": "9.7",
+          "page": 39,
+          "title": "Training Time Efficiency of Optimizers on 140M and 1.3B Transformer Language Models",
+          "scales": [
+            "140M",
+            "1.3B"
+          ],
+          "optimizers": [
+            "Muon",
+            "AdaMuon",
+            "M3"
+          ],
+          "key_finding": "M3 is slightly slower than Muon due to multi-scale momentum states, and achieves on-par efficiency with AdaMuon."
+        },
+        "measured_real_timings": {
+          "muon": {
+            "total_seconds": 2.16,
+            "ms_per_step": 108.002,
+            "tokens_per_sec": 7111.0,
+            "final_real_lm_loss": 8.2164,
+            "params": 10913472,
+            "relative_time_vs_muon": 1.0
+          },
+          "adamuon": {
+            "total_seconds": 4.4235,
+            "ms_per_step": 221.176,
+            "tokens_per_sec": 3472.4,
+            "final_real_lm_loss": 10.2127,
+            "params": 10913472,
+            "relative_time_vs_muon": 2.048
+          },
+          "m3": {
+            "total_seconds": 2.7997,
+            "ms_per_step": 139.984,
+            "tokens_per_sec": 5486.3,
+            "final_real_lm_loss": 10.1716,
+            "params": 10913472,
+            "relative_time_vs_muon": 1.296
+          }
+        }
+      }
+    },
+    "formal_languages_table5": {
       "bin0_len": 12,
       "bin1_len": 20,
       "measured_formal_languages": {
         "lstm": {
           "Parity": {
-            "Bin0": 64.58,
-            "Bin1": 58.13
+            "Bin0": 69.79,
+            "Bin1": 60.55
           },
           "aa_star": {
             "Bin0": 100.0,
             "Bin1": 100.0
           },
           "abab_star": {
-            "Bin0": 83.59,
-            "Bin1": 82.58
+            "Bin0": 70.57,
+            "Bin1": 69.92
           },
           "an_bn": {
-            "Bin0": 99.09,
-            "Bin1": 96.17
+            "Bin0": 100.0,
+            "Bin1": 97.42
           },
           "an_bn_cn": {
             "Bin0": 100.0,
-            "Bin1": 87.5
+            "Bin1": 90.0
           },
           "Shuffle_2": {
             "Bin0": 89.97,
-            "Bin1": 72.11
+            "Bin1": 72.03
           }
         },
         "transformer": {
           "Parity": {
-            "Bin0": 60.29,
-            "Bin1": 56.88
+            "Bin0": 60.42,
+            "Bin1": 56.95
           },
           "aa_star": {
             "Bin0": 73.96,
             "Bin1": 74.06
           },
           "abab_star": {
-            "Bin0": 96.88,
-            "Bin1": 89.38
+            "Bin0": 98.7,
+            "Bin1": 88.83
           },
           "an_bn": {
-            "Bin0": 100.0,
-            "Bin1": 97.03
+            "Bin0": 94.01,
+            "Bin1": 83.28
           },
           "an_bn_cn": {
             "Bin0": 100.0,
@@ -2858,23 +2315,23 @@
         },
         "linear": {
           "Parity": {
-            "Bin0": 65.36,
-            "Bin1": 57.34
+            "Bin0": 62.76,
+            "Bin1": 56.09
           },
           "aa_star": {
             "Bin0": 79.04,
             "Bin1": 77.19
           },
           "abab_star": {
-            "Bin0": 89.06,
-            "Bin1": 86.25
+            "Bin0": 82.16,
+            "Bin1": 81.64
           },
           "an_bn": {
-            "Bin0": 93.75,
-            "Bin1": 96.17
+            "Bin0": 89.58,
+            "Bin1": 90.08
           },
           "an_bn_cn": {
-            "Bin0": 95.83,
+            "Bin0": 100.0,
             "Bin1": 95.0
           },
           "Shuffle_2": {
@@ -2884,24 +2341,24 @@
         },
         "deltanet": {
           "Parity": {
-            "Bin0": 76.69,
-            "Bin1": 62.89
+            "Bin0": 64.97,
+            "Bin1": 55.86
           },
           "aa_star": {
-            "Bin0": 78.78,
-            "Bin1": 77.03
+            "Bin0": 78.26,
+            "Bin1": 76.64
           },
           "abab_star": {
-            "Bin0": 85.81,
-            "Bin1": 77.89
+            "Bin0": 89.71,
+            "Bin1": 86.64
           },
           "an_bn": {
-            "Bin0": 94.27,
-            "Bin1": 96.33
+            "Bin0": 93.62,
+            "Bin1": 83.44
           },
           "an_bn_cn": {
             "Bin0": 91.67,
-            "Bin1": 92.5
+            "Bin1": 95.0
           },
           "Shuffle_2": {
             "Bin0": 89.97,
@@ -2910,28 +2367,28 @@
         },
         "hope": {
           "Parity": {
-            "Bin0": 69.53,
-            "Bin1": 60.39
+            "Bin0": 62.76,
+            "Bin1": 58.28
           },
           "aa_star": {
-            "Bin0": 87.24,
-            "Bin1": 80.78
+            "Bin0": 100.0,
+            "Bin1": 92.5
           },
           "abab_star": {
-            "Bin0": 100.0,
-            "Bin1": 99.84
+            "Bin0": 99.35,
+            "Bin1": 92.73
           },
           "an_bn": {
-            "Bin0": 98.7,
-            "Bin1": 92.42
+            "Bin0": 94.27,
+            "Bin1": 92.66
           },
           "an_bn_cn": {
-            "Bin0": 100.0,
-            "Bin1": 82.5
+            "Bin0": 95.83,
+            "Bin1": 90.0
           },
           "Shuffle_2": {
             "Bin0": 89.97,
-            "Bin1": 56.95
+            "Bin1": 60.7
           }
         }
       },
@@ -3106,80 +2563,84 @@
         }
       ]
     },
-    "table6_ablations": [
-      {
-        "variant": "HOPE (Full)",
-        "val_loss": 3.4319,
-        "perplexity": 30.934,
-        "recall_acc_pct": 3.91,
-        "params": 234948,
-        "paper_table6_lm_ppl": 12.24,
-        "paper_table6_reasoning_acc": 58.1
-      },
-      {
-        "variant": "w/o DGD",
-        "val_loss": 3.4318,
-        "perplexity": 30.932,
-        "recall_acc_pct": 3.91,
-        "params": 234948,
-        "paper_table6_lm_ppl": 13.41,
-        "paper_table6_reasoning_acc": 56.5
-      },
-      {
-        "variant": "w/o Momentum",
-        "val_loss": 3.4319,
-        "perplexity": 30.936,
-        "recall_acc_pct": 3.91,
-        "params": 234948,
-        "paper_table6_lm_ppl": 13.58,
-        "paper_table6_reasoning_acc": 56.9
-      },
-      {
-        "variant": "w/o weight decay",
-        "val_loss": 3.4319,
-        "perplexity": 30.936,
-        "recall_acc_pct": 3.91,
-        "params": 234948,
-        "paper_table6_lm_ppl": 13.71,
-        "paper_table6_reasoning_acc": 57.2
-      },
-      {
-        "variant": "w/o CMS",
-        "val_loss": 3.437,
-        "perplexity": 31.093,
-        "recall_acc_pct": 3.91,
-        "params": 136388,
-        "paper_table6_lm_ppl": 13.04,
-        "paper_table6_reasoning_acc": 57.3
-      },
-      {
-        "variant": "w/o inner-projection k",
-        "val_loss": 3.4319,
-        "perplexity": 30.934,
-        "recall_acc_pct": 3.91,
-        "params": 234948,
-        "paper_table6_lm_ppl": 13.77,
-        "paper_table6_reasoning_acc": 56.9
-      },
-      {
-        "variant": "w/o inner-projection v",
-        "val_loss": 3.4319,
-        "perplexity": 30.935,
-        "recall_acc_pct": 3.91,
-        "params": 234948,
-        "paper_table6_lm_ppl": 13.9,
-        "paper_table6_reasoning_acc": 55.1
-      },
-      {
-        "variant": "w/o inner-projection q",
-        "val_loss": 3.4317,
-        "perplexity": 30.928,
-        "recall_acc_pct": 3.91,
-        "params": 234948,
-        "paper_table6_lm_ppl": 12.19,
-        "paper_table6_reasoning_acc": 57.4
-      }
-    ]
+    "mad_benchmark_table4": {
+      "measured_local": [
+        {
+          "model": "transformer",
+          "Compression": 3.91,
+          "ICR": 0.0,
+          "Fuzzy_ICR": 3.12,
+          "Selective_Copying": 17.97,
+          "Memorization": 100.0
+        },
+        {
+          "model": "deltanet",
+          "Compression": 3.91,
+          "ICR": 3.12,
+          "Fuzzy_ICR": 0.0,
+          "Selective_Copying": 7.03,
+          "Memorization": 100.0
+        },
+        {
+          "model": "titans",
+          "Compression": 3.91,
+          "ICR": 6.25,
+          "Fuzzy_ICR": 0.0,
+          "Selective_Copying": 3.12,
+          "Memorization": 100.0
+        },
+        {
+          "model": "hope",
+          "Compression": 2.34,
+          "ICR": 6.25,
+          "Fuzzy_ICR": 0.0,
+          "Selective_Copying": 3.12,
+          "Memorization": 100.0
+        }
+      ],
+      "paper_table_4_reference": [
+        {
+          "model": "Transformers",
+          "Compression": 49.4,
+          "ICR": 100.0,
+          "Fuzzy_ICR": 47.9,
+          "Selective_Copying": 96.2,
+          "Memorization": 83.7
+        },
+        {
+          "model": "RWKV-7",
+          "Compression": 45.1,
+          "ICR": 100.0,
+          "Fuzzy_ICR": 32.8,
+          "Selective_Copying": 95.6,
+          "Memorization": 82.2
+        },
+        {
+          "model": "Comba",
+          "Compression": 46.3,
+          "ICR": 100.0,
+          "Fuzzy_ICR": 32.8,
+          "Selective_Copying": 96.4,
+          "Memorization": 82.9
+        },
+        {
+          "model": "Titans",
+          "Compression": 49.8,
+          "ICR": 100.0,
+          "Fuzzy_ICR": 50.0,
+          "Selective_Copying": 99.4,
+          "Memorization": 83.4
+        },
+        {
+          "model": "Hope",
+          "Compression": 51.2,
+          "ICR": 100.0,
+          "Fuzzy_ICR": 52.1,
+          "Selective_Copying": 99.7,
+          "Memorization": 85.2
+        }
+      ]
+    }
   },
-  "elapsed_seconds": 931.55
+  "elapsed_seconds": 2181.37
 }

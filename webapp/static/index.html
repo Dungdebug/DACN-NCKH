@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HOPE DocChat — Hỏi Đáp Tài Liệu Nested Learning</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Drag & Drop Upload Overlay -->
+  <div id="dropOverlay" class="drop-overlay hidden">
+    <div class="drop-card">
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/>
+        <line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+      <p class="drop-title">Thả tài liệu vào đây để nạp vào bộ nhớ</p>
+      <p class="drop-sub">Hỗ trợ PDF, Markdown (.md), TXT, JSON, CSV (tối đa 25 MB)</p>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Citation Preview Modal -->
+  <div id="citationModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <div id="modalDocName" class="modal-title">Tài liệu</div>
+          <div id="modalSection" class="modal-subtitle">Mục</div>
+        </div>
+        <button id="closeModalBtn" class="icon-btn" title="Đóng">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <div id="modalContent" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Left Collapsible Sidebar (Gemini / ChatGPT Style) -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <button id="newChatBtn" class="new-chat-btn">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+          </svg>
+          <span>Cuộc trò chuyện mới</span>
+        </button>
+      </div>
+
+      <!-- Chat History Section -->
+      <div class="sidebar-section history-section">
+        <div class="section-label">Gần đây</div>
+        <div id="chatHistoryList" class="chat-history-list"></div>
+      </div>
+
+      <!-- Knowledge Base Section -->
+      <div class="sidebar-section docs-section">
+        <div class="section-header">
+          <span class="section-label">Kho tài liệu (<span id="docCountBadge">0</span>)</span>
+          <div class="doc-toolbar">
+            <button id="sidebarUploadBtn" class="mini-action-btn" title="Tải thêm tài liệu">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+              </svg>
+              Tải lên
+            </button>
+            <button id="restoreDocsBtn" class="mini-action-btn hidden" title="Khôi phục tài liệu mặc định">
+              Khôi phục
+            </button>
+            <button id="clearAllDocsBtn" class="mini-action-btn danger-btn" title="Xóa toàn bộ tài liệu trong kho">
+              Xóa hết
+            </button>
+          </div>
+        </div>
+        <div id="docList" class="doc-list"></div>
+      </div>
+
+      <!-- Sidebar Footer -->
+      <div class="sidebar-footer">
+        <div class="hw-pill">
+          <span class="status-dot"></span>
+          <span id="hwStatusText">Đang kết nối...</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Mobile Sidebar Backdrop -->
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- Main Content Area -->
+    <main class="main-area">
+      <!-- Top Minimal Header -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="toggleSidebarBtn" class="icon-btn" title="Đóng / mở thanh bên">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="18" height="18" rx="3"/>
+              <line x1="9" y1="3" x2="9" y2="21"/>
+            </svg>
+          </button>
+
+          <!-- Model / Engine Selector (Gemini / ChatGPT style dropdown) -->
+          <div class="model-picker">
+            <button id="modelPickerBtn" class="model-picker-btn" type="button">
+              <span class="brand-sparkle">✦</span>
+              <span id="activeModelLabel">HOPE CMS-RAG</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+            </button>
+            <div id="modelDropdown" class="model-dropdown hidden"></div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button id="themeToggleBtn" class="theme-toggle-btn" title="Chuyển chế độ Sáng / Tối" type="button">
+            <!-- Sun Icon (shown in dark mode) -->
+            <svg id="iconSun" class="theme-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+            <!-- Moon Icon (shown in light mode) -->
+            <svg id="iconMoon" class="theme-icon hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+            <span id="themeLabel">Sáng</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable Chat Viewport -->
+      <div id="chatViewport" class="chat-viewport">
+        <!-- Empty Welcome Screen (Gemini Style) -->
+        <section id="welcomeHero" class="welcome-hero">
+          <div class="hero-badge">Nested Learning • arXiv:2512.24695v1</div>
+          <h1 class="hero-title">Xin chào, bạn muốn tra cứu gì?</h1>
+          <p class="hero-subtitle">
+            Hỏi đáp trực tiếp trên toàn văn bài báo, bảng số liệu Table 1–6, báo cáo huấn luyện GPU hoặc tài liệu PDF/Markdown bạn tải lên.
+          </p>
+
+          <div class="suggestion-grid">
+            <button class="suggestion-card" data-prompt="So sánh kết quả của HOPE, Titans và Transformer++ ở Table 2 (760M và 1.3B)?">
+              <div class="sug-title">Bảng số liệu Table 2</div>
+              <div class="sug-desc">So sánh HOPE, Titans và Transformer++ ở quy mô 760M &amp; 1.3B</div>
+            </button>
+            <button class="suggestion-card" data-prompt="Giải thích Continuum Memory System (CMS) và các phương trình Eq. 70, 71, 72, 74?">
+              <div class="sug-title">Continuum Memory System</div>
+              <div class="sug-desc">Cơ chế cập nhật đa tần số (Eq. 70–74) &amp; Ad-hoc Level Stacking</div>
+            </button>
+            <button class="suggestion-card" data-prompt="Kết quả huấn luyện trên RTX 3050 hiện tại là gì? Đã lưu những checkpoint nào?">
+              <div class="sug-title">Tiến độ &amp; Checkpoint GPU</div>
+              <div class="sug-desc">Xem kết quả train 10/10 giai đoạn và checkpoint đã lưu</div>
+            </button>
+            <button class="suggestion-card" data-prompt="Bảng Ablation Study (Table 6) trên HOPE cho thấy thành phần nào quan trọng nhất?">
+              <div class="sug-title">Ablation Study (Table 6)</div>
+              <div class="sug-desc">Đóng góp của DGD, Momentum, CMS và inner-projections k, v, q</div>
+            </button>
+          </div>
+        </section>
+
+        <!-- Messages Container -->
+        <div id="messagesList" class="messages-list hidden"></div>
+      </div>
+
+      <!-- Floating Bottom Pill Composer -->
+      <div class="composer-wrap">
+        <form id="chatForm" class="composer-pill">
+          <input id="fileInput" type="file" accept=".pdf,.md,.txt,.json,.csv" multiple hidden />
+          <button id="attachBtn" type="button" class="composer-icon-btn" title="Đính kèm tài liệu (.pdf, .md, .txt, .json, .csv)">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+            </svg>
+          </button>
+
+          <textarea
+            id="promptInput"
+            rows="1"
+            placeholder="Hỏi bất cứ điều gì về tài liệu của bạn..."
+            autocomplete="off"
+          ></textarea>
+
+          <button id="sendBtn" type="submit" class="send-btn" title="Gửi câu hỏi" disabled>
+            <svg id="sendIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <line x1="12" y1="19" x2="12" y2="5"/>
+              <polyline points="5 12 12 5 19 12"/>
+            </svg>
+            <svg id="stopIcon" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="6" y="6" width="12" height="12" rx="2"/>
+            </svg>
+          </button>
+        </form>
+        <div class="composer-footer">
+          <span id="composerScopeInfo">Đang tra cứu trên 0 tài liệu • Nhấn Enter để gửi, Shift+Enter xuống dòng</span>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
