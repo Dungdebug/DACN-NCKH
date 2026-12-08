@@ -3,11 +3,11 @@
 > **Chính sách dữ liệu:** 100% số liệu thực chạy trực tiếp trên 7 bộ dataset HuggingFace chính thức (`TinyStories`, `FineWeb-Edu`, `WikiText-2`, `QASPER`, `BABILong`, `SQuAD`, `DBpedia-14`) & các chuẩn toán học của bài báo — **KHÔNG ảo hóa / KHÔNG dùng văn bản giả lập**.
 > Báo cáo tự động cập nhật sau mỗi giai đoạn cho người sau hoặc phiên AI tiếp theo.
 
-- **Cập nhật lần cuối:** `2026-12-08 00:58:21`
+- **Cập nhật lần cuối:** `2026-12-08 13:20:04`
 - **Preset hiện tại:** `small_gpu`
 - **Tiến độ tổng thể (small_gpu):** **10/10 giai đoạn hoàn tất (100.0%)** (Đang chạy: 0 | Chờ: 0 | Lỗi: 0)
 - **Phân chia phần cứng thực tế:** CPU `14 nhân / 20 luồng` (`15.71 GB RAM`) + GPU `NVIDIA GeForce RTX 3050 Laptop GPU` (`4.0 GB VRAM`, PyTorch `2.14.1+cu126`)
-- **Trạng thái kiểm thử (`pytest`):** `passed` — 16/16 tests passed (SA-CMS, EA-Titans, Hardware Scanner, ComputeScheduler, 7 real HF datasets & all paper equations)
+- **Trạng thái kiểm thử (`pytest`):** `passed` — 17/17 tests passed (Full Metrics AUROC/F1/MAE/RMSE, SA-CMS, EA-Titans, Hardware Scanner, ComputeScheduler, 7 real HF datasets & all paper equations)
 
 ## 1. Phân Chia Công Việc Thực Tế Giữa CPU và GPU
 

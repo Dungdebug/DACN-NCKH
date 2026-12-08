@@ -21,13 +21,14 @@ import json
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+import importlib
 
 from nested_learning.configs import detect_hardware_info
 from webapp.rag_engine import DocumentRAGEngine
-from webapp.comparison_data import build_comparison_dashboard_payload
+import webapp.comparison_data as comparison_data_mod
 
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
@@ -58,7 +59,10 @@ class ToggleDocRequest(BaseModel):
 
 @app.get("/")
 def serve_index():
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(
+        STATIC_DIR / "index.html",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 @app.get("/api/health")
@@ -88,8 +92,13 @@ def health() -> Dict[str, Any]:
 
 
 @app.get("/api/dashboard/comparison")
-def get_comparison_dashboard() -> Dict[str, Any]:
-    return build_comparison_dashboard_payload(WORKSPACE_ROOT)
+def get_comparison_dashboard():
+    importlib.reload(comparison_data_mod)
+    payload = comparison_data_mod.build_comparison_dashboard_payload(WORKSPACE_ROOT)
+    return JSONResponse(
+        content=payload,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 @app.get("/api/documents")
