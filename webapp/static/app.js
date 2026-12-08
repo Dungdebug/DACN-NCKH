@@ -47,6 +47,7 @@ const barModeBabi = $("barModeBabi");
 const barModeDbpedia = $("barModeDbpedia");
 const hparamFilterTabs = $("hparamFilterTabs");
 const dashHparamBody = $("dashHparamBody");
+const dashStdMetricsBody = $("dashStdMetricsBody");
 const dashLeaderboardBody = $("dashLeaderboardBody");
 const contextPplWrap = $("contextPplWrap");
 const dashFullMetricsBody = $("dashFullMetricsBody");
@@ -966,8 +967,37 @@ function renderComparisonDashboard() {
   renderConvergenceChart();
   renderComparisonBars();
 
-  // 3. 3-Group Hyperparameter Table
+  // 3. Hyperparameter, Data-Scale & Architecture Table
   renderHyperparameterTable();
+
+  // 3B. Standard Evaluation Metrics Table (Loss, Accuracy, Precision, Recall, F1, AUROC, MAE, RMSE)
+  if (dashStdMetricsBody) {
+    const stdRows = d.standard_metrics_rows || [];
+    if (!stdRows.length) {
+      dashStdMetricsBody.innerHTML = `
+        <tr>
+          <td colspan="5" style="text-align:center;color:var(--text-muted);padding:18px;">
+            Chưa nhận được dữ liệu chỉ số từ server cũ. Hãy khởi động lại <code>python run_chatbot.py</code> và nhấn <strong>Làm mới</strong>.
+          </td>
+        </tr>`;
+    } else {
+      dashStdMetricsBody.innerHTML = stdRows
+        .map(
+          (r) => `
+      <tr>
+        <td class="dash-param-name">${escapeHtml(r.category)}</td>
+        <td>
+          <div><strong>${escapeHtml(r.metric)}</strong></div>
+          <div style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(r.dataset)}</div>
+        </td>
+        <td class="num-col dash-muted-cell">${escapeHtml(r.baseline)}</td>
+        <td class="num-col"><strong>${escapeHtml(r.improved)}</strong></td>
+        <td class="num-col"><span class="dash-delta-badge ${r.direction === "down" ? "delta-down" : "delta-up"}">${escapeHtml(r.delta)}</span></td>
+      </tr>`
+        )
+        .join("");
+    }
+  }
 
   // 4. LM Leaderboard
   if (dashLeaderboardBody) {

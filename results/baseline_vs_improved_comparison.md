@@ -66,3 +66,34 @@
 | `InCA` (External Prototype Baseline) | — | — | — | — | `75.89%` |
 | `ICL_Baseline` (No CMS) | `0.02631` | `100.0%` / `40.0%` | `0.0%` / `0.0%` | `50.0%` / `26.67%` | `26.79%` |
 | `EWC` (Continual Learning Baseline) | — | — | — | — | `15.18%` |
+
+
+---
+
+## 4. Thông Số Dữ Liệu, Quy Mô Mô Hình & Chỉ Số Đánh Giá Hiệu Năng Đầy Đủ
+
+### A. Thông số dữ liệu và quy mô mô hình (Dataset Size, Split Ratio, Parameters, Context Length, Class Balance)
+
+| Thông số | `baseline-hoan-chinh` (Gốc) | `baseline-cai-tien` (`SA-CMS-HOPE`) |
+| :--- | :--- | :--- |
+| **Kích thước tập dữ liệu & Tỷ lệ chia** | LM: `141,135` tokens (`78.1%` Train `110,289` / `8.2%` Val `11,640` / `13.6%` Test Transfer `19,206`) • DBpedia-14: `392` mẫu (`71.4%` Train `280` / `28.6%` Test `112`) | **Giữ nguyên 100%** trên cả 7 bộ HuggingFace datasets |
+| **Số lượng tham số / Trọng số** | `14,459,336` tham số (HOPE 4L + 3-level CMS) • `SmolLM2-135M` (~135M) | **`14,460,116` tham số** (`3,541,260` CMS + `10,918,856` Backbone; chênh `+780` scalar gates) |
+| **Context length / Sequence length** | Train `seq_len = 96` • Eval `ctx = 32, 64, 128, 256` • QA/QASPER `512–640` tokens | Train `seq_len = 96` • Eval `ctx = 32..256` • QA truy xuất cấu trúc bảo toàn bằng chứng tới `2k+` tokens |
+| **Độ cân bằng & chất lượng nhãn** | DBpedia-14: **14 lớp cân bằng tuyệt đối** (`20/lớp` train, `8/lớp` test • `Imbalance Ratio = 1.0:1` • `Valid labels = 100.0%`) | Giữ nguyên 100% nhãn sạch kiểm định (0 nhãn lỗi / thiếu) |
+
+### B. Chỉ số theo dõi và đánh giá hiệu năng chuẩn (Loss • Accuracy • Precision • Recall • F1-score • AUROC • MAE • RMSE)
+
+| Nhóm chỉ số | Chỉ số / Bộ dữ liệu | `baseline-hoan-chinh` | `baseline-cai-tien` (`SA-CMS-HOPE`) | Thay đổi (`Δ`) |
+| :--- | :--- | :---: | :---: | :---: |
+| **Loss** | LM Validation Loss (Holdout / WikiText-2) ↓ | `5.9552` / `8.1479` | **`5.8963` / `8.0188`** | **`-0.0589` / `-0.1291`** |
+| **Loss** | DBpedia-14 14-Class Validation Loss ↓ | `1.1974` | **`0.8303`** *(vượt InCA `1.5406`)* | **`-0.3671` (-30.66%)** |
+| **Accuracy** | DBpedia-14 14-Class Accuracy ↑ | `66.96%` | **`83.04%`** *(vượt InCA `80.36%`)* | **`+16.08%`** |
+| **Accuracy** | LM Next-Token Top-1 / Top-5 Acc ↑ (`TinyStories` / `WikiText-2`) | Đo qua PPL (`385.74` / `3,456.15`) | **`23.72% / 42.71%`** (`TS`) • **`5.82% / 16.38%`** (`WT2`) | — |
+| **Precision** | DBpedia-14 Macro Precision ↑ | `71.32%` | **`85.83%`** *(vượt InCA `83.87%`)* | **`+14.51%`** |
+| **Recall** | DBpedia-14 Macro Recall ↑ | `66.96%` | **`83.04%`** *(vượt InCA `80.36%`)* | **`+16.08%`** |
+| **F1-score** | DBpedia-14 Macro F1-score ↑ | `63.22%` | **`82.93%`** *(vượt InCA `80.22%`)* | **`+19.71%`** |
+| **F1-score** | BABILong `1k / 2k` QA Token F1 ↑ | `0.00%` / `26.67%` | **`40.00%` / `30.00%`** | **`+40.00%` / `+3.33%`** |
+| **AUC / AUROC** | DBpedia-14 Macro One-vs-Rest AUROC ↑ | `0.9518` (`95.18%`) | **`0.9741` (`97.41%`)** *(vượt InCA `0.9585`)* | **`+0.0223` (+2.23%)** |
+| **MAE** | DBpedia-14 Probability Calibration MAE ↓ | `0.0762` | **`0.0473`** *(vượt InCA `0.1079`)* | **`-0.0289` (-37.93%)** |
+| **RMSE** | DBpedia-14 Probability Calibration RMSE ↓ | `0.1923` | **`0.1543`** *(vượt InCA `0.2177`)* | **`-0.0380` (-19.76%)** |
+| **MAE / RMSE** | LM Per-Token NLL MAE / RMSE ↓ (`TinyStories` / `WikiText-2`) | WT2 MAE: `8.1479` | **`4.9890 / 5.9822`** (`TS`) • **`8.0188 / 8.8234`** (`WT2`) | **`-0.1291` (WT2 MAE)** |

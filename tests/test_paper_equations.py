@@ -614,3 +614,29 @@ def test_structure_aligned_cms_and_elastic_anchor_titans():
     assert em1 == 100.0 and f1_1 == 100.0
     em2, f1_2 = compute_qa_em_f1("blue sky", "blue ocean")
     assert em2 == 0.0 and f1_2 == pytest.approx(50.0, abs=0.1)
+
+
+def test_real_evaluation_metrics_auroc_f1_mae_rmse():
+    """Verifies exact Loss, Accuracy, Macro Precision/Recall/F1, Macro OvR AUROC, MAE, RMSE, and Class Balance."""
+    from nested_learning.metrics import (
+        compute_multiclass_metrics,
+        compute_class_balance_report,
+        compute_qa_em_precision_recall_f1,
+    )
+
+    # Perfect separation across 4 classes
+    scores = torch.eye(4).repeat(3, 1) * 2.0
+    targets = torch.tensor([0, 1, 2, 3] * 3)
+    m = compute_multiclass_metrics(scores, targets, num_classes=4, temperature=0.1)
+    assert m["accuracy_pct"] == 100.0
+    assert m["macro_precision_pct"] == 100.0
+    assert m["macro_recall_pct"] == 100.0
+    assert m["macro_f1_pct"] == 100.0
+    assert m["macro_auroc"] == 1.0
+    assert m["prob_mae"] < 0.01 and m["prob_rmse"] < 0.01
+
+    bal = compute_class_balance_report(targets.tolist(), num_classes=4)
+    assert bal["is_balanced"] and bal["imbalance_ratio"] == 1.0 and bal["valid_label_pct"] == 100.0
+
+    em, prec, rec, f1 = compute_qa_em_precision_recall_f1("blue sky today", "blue ocean")
+    assert em == 0.0 and prec == pytest.approx(33.33, abs=0.1) and rec == pytest.approx(50.0, abs=0.1) and f1 == pytest.approx(40.0, abs=0.1)

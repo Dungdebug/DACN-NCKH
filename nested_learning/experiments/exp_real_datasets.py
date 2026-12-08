@@ -31,6 +31,12 @@ from nested_learning.cms import (
     DocumentStructureParser,
     compute_qa_em_f1,
 )
+from nested_learning.metrics import (
+    compute_multiclass_metrics,
+    compute_class_balance_report,
+    compute_qa_em_precision_recall_f1,
+    compute_lm_detailed_metrics,
+)
 from nested_learning.hope.model import HOPELanguageModel
 from nested_learning.hope.pretrained import PretrainedCMSLanguageModel
 from nested_learning.hope.baselines import EWCRegularizer, InCAExternalLearner
@@ -377,12 +383,39 @@ def run_real_pretrain_and_wikitext(
         best_payload = torch.load(best_ckpt, map_location=scheduler.gpu_device, weights_only=False)
         hope.load_state_dict(best_payload["model_state_dict"])
 
-    _, final_h_ppl = eval_ppl(hope, holdout_seqs)
-    _, final_wt_ppl = eval_ppl(hope, wikitext_seqs)
+    hope_holdout_metrics = compute_lm_detailed_metrics(hope, holdout_seqs, scheduler.gpu_device, batch_size=batch_size)
+    hope_wt2_metrics = compute_lm_detailed_metrics(hope, wikitext_seqs, scheduler.gpu_device, batch_size=batch_size)
+    final_h_ppl = hope_holdout_metrics["perplexity"]
+    final_wt_ppl = hope_wt2_metrics["perplexity"]
     hope_tps = round(tokens_trained / max(time.perf_counter() - t_train0, 1e-6), 1)
-    hope_params = hope.count_parameters()["total"]
+    hope_param_breakdown = hope.count_parameters()
+    hope_params = hope_param_breakdown["total"]
     del hope, hope_opt
     scheduler.cleanup_gpu()
+
+    total_lm_toks = (
+        int(corpus["token_counts"]["train_tokens"])
+        + int(corpus["token_counts"]["holdout_tokens"])
+        + int(corpus["token_counts"]["wikitext2_val_tokens"])
+    )
+    dataset_and_model_scale = {
+        "dataset_size_and_split_ratio": {
+            "total_tokens": total_lm_toks,
+            "train_tokens": int(corpus["token_counts"]["train_tokens"]),
+            "validation_holdout_tokens": int(corpus["token_counts"]["holdout_tokens"]),
+            "test_wikitext2_tokens": int(corpus["token_counts"]["wikitext2_val_tokens"]),
+            "split_ratio_pct": {
+                "train": round(100.0 * corpus["token_counts"]["train_tokens"] / max(1, total_lm_toks), 1),
+                "validation": round(100.0 * corpus["token_counts"]["holdout_tokens"] / max(1, total_lm_toks), 1),
+                "test_transfer": round(100.0 * corpus["token_counts"]["wikitext2_val_tokens"] / max(1, total_lm_toks), 1),
+            },
+        },
+        "parameters_weights": hope_param_breakdown,
+        "context_length_seq_len": {
+            "train_seq_len": seq_len,
+            "eval_context_lengths": [32, 64, 128, 256],
+        },
+    }
 
     epochs_equiv = round((last_completed_step * batch_size) / max(1, len(train_seqs)), 2)
     hyperparams_3_groups = {
@@ -477,6 +510,7 @@ def run_real_pretrain_and_wikitext(
     return {
         "mode": mode,
         "hyperparameters_3_groups": hyperparams_3_groups,
+        "dataset_and_model_scale": dataset_and_model_scale,
         "datasets_used": [
             REAL_DATASETS_REGISTRY["tinystories"],
             REAL_DATASETS_REGISTRY["fineweb_edu"],
@@ -492,6 +526,8 @@ def run_real_pretrain_and_wikitext(
             "best_holdout_ppl": round(min(best_holdout_ppl, final_h_ppl), 3),
             "init_wikitext2_ppl": init_wt_ppl,
             "final_wikitext2_ppl": final_wt_ppl,
+            "detailed_holdout_metrics": hope_holdout_metrics,
+            "detailed_wikitext2_metrics": hope_wt2_metrics,
             "gpu_tokens_per_sec": hope_tps,
             "latest_checkpoint": str(latest_ckpt).replace("\\", "/"),
             "best_checkpoint": str(best_ckpt).replace("\\", "/"),
@@ -918,8 +954,8 @@ def run_real_squad_and_babilong(
                     break
             pred_span = model.tokenizer.decode(gen_ids[0, p_ids.shape[1] :].tolist(), skip_special_tokens=True)
             pred_span = pred_span.split("\n")[0].strip()
-            em, f1 = compute_qa_em_f1(pred_span, ans)
-        return prob_first, hit, em, f1
+            em, prec, rec, f1 = compute_qa_em_precision_recall_f1(pred_span, ans)
+        return prob_first, hit, em, prec, rec, f1
 
     summary: Dict[str, Any] = {
         "mode": mode,
@@ -949,39 +985,47 @@ def run_real_squad_and_babilong(
             structure_aligned=do_sa,
             anchor_lambda=0.02,
         )
-        sq_probs, sq_hits, sq_ems, sq_f1s = [], 0, [], []
+        sq_probs, sq_hits, sq_ems, sq_precs, sq_recs, sq_f1s = [], 0, [], [], [], []
         for s in squad_samples:
-            prob, hit, em, f1 = score_qa_sample(
+            prob, hit, em, prec, rec, f1 = score_qa_sample(
                 model, s["context"], s["question"], s["answer"], update_cms=do_cms, use_structure_aligned=do_sa
             )
             sq_probs.append(prob)
             sq_hits += int(hit)
             sq_ems.append(em)
+            sq_precs.append(prec)
+            sq_recs.append(rec)
             sq_f1s.append(f1)
         summary["squad"][mode_name] = {
             "num_samples": len(squad_samples),
             "avg_target_token_prob": round(sum(sq_probs) / max(1, len(sq_probs)), 5),
             "first_token_recall_pct": round(100.0 * sq_hits / max(1, len(squad_samples)), 2),
             "exact_match_pct": round(sum(sq_ems) / max(1, len(sq_ems)), 2),
+            "token_precision_pct": round(sum(sq_precs) / max(1, len(sq_precs)), 2),
+            "token_recall_pct": round(sum(sq_recs) / max(1, len(sq_recs)), 2),
             "token_f1_pct": round(sum(sq_f1s) / max(1, len(sq_f1s)), 2),
         }
 
         babi_res: Dict[str, Any] = {}
         for split_lbl, rows in babi_splits.items():
-            b_probs, b_hits, b_ems, b_f1s = [], 0, [], []
+            b_probs, b_hits, b_ems, b_precs, b_recs, b_f1s = [], 0, [], [], [], []
             for r in rows:
-                prob, hit, em, f1 = score_qa_sample(
+                prob, hit, em, prec, rec, f1 = score_qa_sample(
                     model, r["context"], r["question"], r["answer"], update_cms=do_cms, use_structure_aligned=do_sa
                 )
                 b_probs.append(prob)
                 b_hits += int(hit)
                 b_ems.append(em)
+                b_precs.append(prec)
+                b_recs.append(rec)
                 b_f1s.append(f1)
             babi_res[split_lbl] = {
                 "num_samples": len(rows),
                 "avg_target_token_prob": round(sum(b_probs) / max(1, len(b_probs)), 5),
                 "first_token_acc_pct": round(100.0 * b_hits / max(1, len(rows)), 2),
                 "exact_match_pct": round(sum(b_ems) / max(1, len(b_ems)), 2),
+                "token_precision_pct": round(sum(b_precs) / max(1, len(b_precs)), 2),
+                "token_recall_pct": round(sum(b_recs) / max(1, len(b_recs)), 2),
                 "token_f1_pct": round(sum(b_f1s) / max(1, len(b_f1s)), 2),
             }
         summary["babilong"][mode_name] = babi_res
@@ -1209,15 +1253,54 @@ def run_real_dbpedia_continual_learning(
                 q_emb = _encode_hope(sx).float() - global_mean.unsqueeze(0)
                 scores = F.normalize(q_emb, p=2, dim=-1) @ w_norm.T
                 preds = torch.tensor(cids, device=dev)[scores.argmax(dim=-1)]
+                if t == n_tasks - 1:
+                    hope_final_scores = scores
+                    hope_final_targets = sy
             else:
                 sx = torch.cat([task_test[i][0] for i in range(t + 1)], dim=0)
                 sy = torch.cat([task_test[i][1] for i in range(t + 1)], dim=0)
-                preds = hope_proto.predict(_encode_hope(sx))
+                q_h = _encode_hope(sx).float()
+                preds = hope_proto.predict(q_h)
+                if t == n_tasks - 1:
+                    cids_b = sorted(hope_proto.class_prototypes.keys())
+                    p_mat = F.normalize(torch.stack([hope_proto.class_prototypes[c] for c in cids_b], dim=0).to(dev), p=2, dim=-1)
+                    hope_final_scores = F.normalize(q_h, p=2, dim=-1) @ p_mat.T
+                    hope_final_targets = sy
             hope_curve.append(round(float((preds == sy).float().mean().item() * 100.0), 2))
+
+    # Compute full real multi-class classification metrics (Accuracy, Precision, Recall, F1, Macro AUROC, MAE, RMSE, Loss)
+    all_sx = torch.cat([task_test[i][0] for i in range(n_tasks)], dim=0)
+    all_sy = torch.cat([task_test[i][1] for i in range(n_tasks)], dim=0)
+    with torch.no_grad():
+        # ICL final 14-class score matrix (only recent 2 tasks' classes receive non-zero support)
+        bx_f = F.normalize(torch.cat(win_x[-2:], dim=0), p=2, dim=-1)
+        by_f = torch.cat(win_y[-2:], dim=0)
+        icl_scores = torch.full((all_sx.shape[0], n_classes), -1.0, device=dev)
+        sim_icl = F.normalize(all_sx, p=2, dim=-1) @ bx_f.T
+        for cid in range(n_classes):
+            m_c = (by_f == cid)
+            if m_c.any():
+                icl_scores[:, cid] = sim_icl[:, m_c].max(dim=-1).values
+        icl_full = compute_multiclass_metrics(icl_scores, all_sy, n_classes, temperature=0.1)
+
+        ewc_m.eval()
+        ewc_full = compute_multiclass_metrics(ewc_m(all_sx), all_sy, n_classes, temperature=1.0)
+
+        inca_cids = sorted(inca.class_prototypes.keys())
+        inca_p = F.normalize(torch.stack([inca.class_prototypes[c] for c in inca_cids], dim=0).to(dev), p=2, dim=-1)
+        inca_scores = F.normalize(all_sx.float(), p=2, dim=-1) @ inca_p.T
+        inca_full = compute_multiclass_metrics(inca_scores, all_sy, n_classes, temperature=0.1)
+
+        hope_full = compute_multiclass_metrics(hope_final_scores, hope_final_targets, n_classes, temperature=0.1)
+
+    train_balance = compute_class_balance_report([r["label"] for r in data["train"]], n_classes)
+    test_balance = compute_class_balance_report([r["label"] for r in data["test"]], n_classes)
+    total_db = len(data["train"]) + len(data["test"])
 
     print(
         f"  [GPU Real DBpedia-14 CL] Final 14-class Acc -> ICL={icl_curve[-1]}% | "
-        f"EWC={ewc_curve[-1]}% | InCA={inca_curve[-1]}% | HOPE={hope_curve[-1]}%",
+        f"EWC={ewc_curve[-1]}% | InCA={inca_curve[-1]}% | HOPE={hope_curve[-1]}% "
+        f"(Macro-F1={hope_full['macro_f1_pct']}%, AUROC={hope_full['macro_auroc']}, MAE={hope_full['prob_mae']}, RMSE={hope_full['prob_rmse']})",
         flush=True,
     )
     return {
@@ -1226,11 +1309,19 @@ def run_real_dbpedia_continual_learning(
         "num_sequential_tasks": n_tasks,
         "train_examples": len(data["train"]),
         "test_examples": len(data["test"]),
+        "split_ratio_pct": {
+            "train": round(100.0 * len(data["train"]) / max(1, total_db), 1),
+            "test": round(100.0 * len(data["test"]) / max(1, total_db), 1),
+        },
+        "class_balance": {
+            "train": train_balance,
+            "test": test_balance,
+        },
         "methods": {
-            "ICL":  {"task_acc_curve": icl_curve,  "final_acc_pct": icl_curve[-1]},
-            "EWC":  {"task_acc_curve": ewc_curve,  "final_acc_pct": ewc_curve[-1]},
-            "InCA": {"task_acc_curve": inca_curve, "final_acc_pct": inca_curve[-1]},
-            "HOPE": {"task_acc_curve": hope_curve, "final_acc_pct": hope_curve[-1]},
+            "ICL":  {"task_acc_curve": icl_curve,  "final_acc_pct": icl_curve[-1],  "detailed_metrics": icl_full},
+            "EWC":  {"task_acc_curve": ewc_curve,  "final_acc_pct": ewc_curve[-1],  "detailed_metrics": ewc_full},
+            "InCA": {"task_acc_curve": inca_curve, "final_acc_pct": inca_curve[-1], "detailed_metrics": inca_full},
+            "HOPE": {"task_acc_curve": hope_curve, "final_acc_pct": hope_curve[-1], "detailed_metrics": hope_full},
         },
     }
 

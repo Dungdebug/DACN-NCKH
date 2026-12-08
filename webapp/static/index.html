@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
 </head>
 <body>
   <!-- Drag & Drop Upload Overlay -->
@@ -272,31 +272,55 @@
             </div>
           </div>
 
-          <!-- 3 Hyperparameter Groups Comparison Table -->
+          <!-- 3 Hyperparameter, Data-Scale & Architecture Groups Table -->
           <div class="dash-card">
             <div class="dash-card-header wrap-header">
               <div>
-                <h2 class="dash-card-title">So sánh 3 nhóm thông số huấn luyện cốt lõi</h2>
-                <p class="dash-card-sub">Optimization • Regularization • Model Architecture</p>
+                <h2 class="dash-card-title">1 &amp; 2. Siêu tham số huấn luyện, Thông số dữ liệu &amp; Quy mô mô hình</h2>
+                <p class="dash-card-sub">Hyperparameters • Dataset Size &amp; Split Ratio • Parameters • Context Length • Class Balance • Architecture</p>
               </div>
               <div id="hparamFilterTabs" class="hparam-filter-tabs">
-                <button class="filter-chip active" data-group="all" type="button">Tất cả (11)</button>
-                <button class="filter-chip" data-group="optimization" type="button">1. Optimization</button>
-                <button class="filter-chip" data-group="regularization" type="button">2. Regularization</button>
-                <button class="filter-chip" data-group="architecture" type="button">3. Architecture</button>
+                <button class="filter-chip active" data-group="all" type="button">Tất cả (13)</button>
+                <button class="filter-chip" data-group="hyperparameters" type="button">1. Siêu tham số</button>
+                <button class="filter-chip" data-group="data_scale" type="button">2. Dữ liệu &amp; Quy mô</button>
+                <button class="filter-chip" data-group="architecture" type="button">3. Kiến trúc</button>
               </div>
             </div>
             <div class="dash-table-scroll">
               <table class="dash-table">
                 <thead>
                   <tr>
-                    <th style="width: 20%;">Thông số</th>
+                    <th style="width: 21%;">Thông số</th>
                     <th style="width: 26%;">Baseline Gốc (<code>baseline-hoan-chinh</code>)</th>
                     <th style="width: 28%;">Baseline Cải Tiến (<code>SA-CMS-HOPE</code>)</th>
-                    <th style="width: 26%;">Tác động kỹ thuật</th>
+                    <th style="width: 25%;">Tác động kỹ thuật</th>
                   </tr>
                 </thead>
                 <tbody id="dashHparamBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Section 3: Standard Evaluation Metrics (Loss, Accuracy, Precision, Recall, F1, AUROC, MAE, RMSE) -->
+          <div class="dash-card">
+            <div class="dash-card-header">
+              <div>
+                <h2 class="dash-card-title">3. Chỉ số theo dõi và đánh giá hiệu năng (Metrics)</h2>
+                <p class="dash-card-sub">Loss • Accuracy • Precision &amp; Recall • F1-score • Macro OvR AUROC • MAE &amp; RMSE (Tăng = Xanh lá • Giảm = Đỏ)</p>
+              </div>
+            </div>
+            <div class="dash-table-scroll">
+              <table class="dash-table">
+                <thead>
+                  <tr>
+                    <th style="width: 17%;">Nhóm chỉ số</th>
+                    <th style="width: 24%;">Tên chỉ số / Dataset</th>
+                    <th class="num-col" style="width: 19%;">Baseline Gốc</th>
+                    <th class="num-col" style="width: 21%;">Baseline Cải Tiến</th>
+                    <th class="num-col" style="width: 19%;">Thay đổi (Δ)</th>
+                  </tr>
+                </thead>
+                <tbody id="dashStdMetricsBody"></tbody>
               </table>
             </div>
           </div>
@@ -396,6 +420,6 @@
     </main>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>

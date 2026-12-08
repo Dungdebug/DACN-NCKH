@@ -4,7 +4,7 @@
   "preset": "small_gpu",
   "data_policy": "100% REAL HuggingFace Datasets & Exact Paper Algorithmic Benchmarks (ZERO mock/synthetic text)",
   "created_at": "2026-12-07 13:08:42",
-  "updated_at": "2026-12-08 00:58:21",
+  "updated_at": "2026-12-08 13:20:04",
   "environment": {
     "os": "Windows 11",
     "python": "3.15.2",
@@ -46,8 +46,8 @@
   },
   "pytest_status": {
     "status": "passed",
-    "summary": "16/16 tests passed (SA-CMS, EA-Titans, Hardware Scanner, ComputeScheduler, 7 real HF datasets & all paper equations)",
-    "updated_at": "2026-12-08 00:58:21"
+    "summary": "17/17 tests passed (Full Metrics AUROC/F1/MAE/RMSE, SA-CMS, EA-Titans, Hardware Scanner, ComputeScheduler, 7 real HF datasets & all paper equations)",
+    "updated_at": "2026-12-08 13:20:04"
   },
   "stages": {
     "real_pretrain_table2": {

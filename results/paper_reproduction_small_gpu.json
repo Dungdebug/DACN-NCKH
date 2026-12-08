@@ -1348,7 +1348,29 @@
             "gpu_tokens_per_sec": 935.2,
             "elapsed_sec": 131.39
           }
-        ]
+        ],
+        "detailed_holdout_metrics": {
+          "val_loss": 4.989,
+          "perplexity": 146.791,
+          "top1_accuracy_pct": 23.72,
+          "top5_accuracy_pct": 42.71,
+          "nll_mae": 4.989,
+          "nll_rmse": 5.9822,
+          "prob_mae": 0.9059,
+          "prob_rmse": 0.9223,
+          "tokens_evaluated": 6720
+        },
+        "detailed_wikitext2_metrics": {
+          "val_loss": 8.0188,
+          "perplexity": 3037.524,
+          "top1_accuracy_pct": 5.82,
+          "top5_accuracy_pct": 16.38,
+          "nll_mae": 8.0188,
+          "nll_rmse": 8.8234,
+          "prob_mae": 0.9815,
+          "prob_rmse": 0.9828,
+          "tokens_evaluated": 7680
+        }
       },
       "real_table2_comparison": [
         {
@@ -1705,6 +1727,33 @@
             "avg": 58.04
           }
         ]
+      },
+      "dataset_and_model_scale": {
+        "dataset_size_and_split_ratio": {
+          "total_tokens": 141135,
+          "train_tokens": 110289,
+          "validation_holdout_tokens": 11640,
+          "test_wikitext2_tokens": 19206,
+          "split_ratio_pct": {
+            "train": 78.1,
+            "validation": 8.2,
+            "test_transfer": 13.6
+          }
+        },
+        "parameters_weights": {
+          "total": 14460116,
+          "cms": 3541260,
+          "non_cms": 10918856
+        },
+        "context_length_seq_len": {
+          "train_seq_len": 96,
+          "eval_context_lengths": [
+            32,
+            64,
+            128,
+            256
+          ]
+        }
       }
     },
     "live_checkpoint_action": {
@@ -2067,55 +2116,166 @@
       "num_sequential_tasks": 7,
       "train_examples": 280,
       "test_examples": 112,
+      "split_ratio_pct": {
+        "train": 71.4,
+        "test": 28.6
+      },
+      "class_balance": {
+        "train": {
+          "num_classes": 14,
+          "total_samples": 280,
+          "min_per_class": 20,
+          "max_per_class": 20,
+          "imbalance_ratio": 1.0,
+          "is_balanced": true,
+          "valid_label_pct": 100.0,
+          "counts_per_class": {
+            "0": 20,
+            "1": 20,
+            "2": 20,
+            "3": 20,
+            "4": 20,
+            "5": 20,
+            "6": 20,
+            "7": 20,
+            "8": 20,
+            "9": 20,
+            "10": 20,
+            "11": 20,
+            "12": 20,
+            "13": 20
+          }
+        },
+        "test": {
+          "num_classes": 14,
+          "total_samples": 112,
+          "min_per_class": 8,
+          "max_per_class": 8,
+          "imbalance_ratio": 1.0,
+          "is_balanced": true,
+          "valid_label_pct": 100.0,
+          "counts_per_class": {
+            "0": 8,
+            "1": 8,
+            "2": 8,
+            "3": 8,
+            "4": 8,
+            "5": 8,
+            "6": 8,
+            "7": 8,
+            "8": 8,
+            "9": 8,
+            "10": 8,
+            "11": 8,
+            "12": 8,
+            "13": 8
+          }
+        }
+      },
       "methods": {
         "ICL": {
           "task_acc_curve": [
-            93.75,
-            90.62,
-            60.42,
-            46.88,
-            38.75,
-            33.33,
-            26.79
+            81.25,
+            71.88,
+            56.25,
+            45.31,
+            37.5,
+            32.29,
+            27.68
           ],
-          "final_acc_pct": 26.79
+          "final_acc_pct": 27.68,
+          "detailed_metrics": {
+            "accuracy_pct": 27.68,
+            "macro_precision_pct": 8.77,
+            "macro_recall_pct": 27.68,
+            "macro_f1_pct": 13.15,
+            "macro_auroc": 0.7027,
+            "macro_auroc_pct": 70.27,
+            "prob_mae": 0.1205,
+            "prob_rmse": 0.2733,
+            "val_loss": 14.0995
+          }
         },
         "EWC": {
           "task_acc_curve": [
-            93.75,
-            50.0,
-            33.33,
-            21.88,
+            100.0,
+            46.88,
+            31.25,
+            20.31,
             20.0,
             16.67,
-            15.18
+            16.96
           ],
-          "final_acc_pct": 15.18
+          "final_acc_pct": 16.96,
+          "detailed_metrics": {
+            "accuracy_pct": 16.96,
+            "macro_precision_pct": 7.42,
+            "macro_recall_pct": 16.96,
+            "macro_f1_pct": 8.54,
+            "macro_auroc": 0.6199,
+            "macro_auroc_pct": 61.99,
+            "prob_mae": 0.1221,
+            "prob_rmse": 0.3162,
+            "val_loss": 10.4384
+          }
         },
         "InCA": {
           "task_acc_curve": [
-            100.0,
+            93.75,
             84.38,
-            85.42,
+            87.5,
             84.38,
-            85.0,
-            82.29,
-            75.89
+            86.25,
+            84.38,
+            80.36
           ],
-          "final_acc_pct": 75.89
+          "final_acc_pct": 80.36,
+          "detailed_metrics": {
+            "accuracy_pct": 80.36,
+            "macro_precision_pct": 83.87,
+            "macro_recall_pct": 80.36,
+            "macro_f1_pct": 80.22,
+            "macro_auroc": 0.9585,
+            "macro_auroc_pct": 95.85,
+            "prob_mae": 0.1079,
+            "prob_rmse": 0.2177,
+            "val_loss": 1.5406
+          }
         },
         "HOPE": {
           "task_acc_curve": [
-            100.0,
-            84.38,
-            85.42,
-            84.38,
+            93.75,
+            87.5,
+            91.67,
+            85.94,
             87.5,
             85.42,
-            79.46
+            83.04
           ],
-          "final_acc_pct": 79.46
+          "final_acc_pct": 83.04,
+          "detailed_metrics": {
+            "accuracy_pct": 83.04,
+            "macro_precision_pct": 85.83,
+            "macro_recall_pct": 83.04,
+            "macro_f1_pct": 82.93,
+            "macro_auroc": 0.9741,
+            "macro_auroc_pct": 97.41,
+            "prob_mae": 0.0473,
+            "prob_rmse": 0.1543,
+            "val_loss": 0.8303
+          }
         }
+      },
+      "baseline_hope_reference_metrics": {
+        "accuracy_pct": 66.96,
+        "macro_precision_pct": 71.32,
+        "macro_recall_pct": 66.96,
+        "macro_f1_pct": 63.22,
+        "macro_auroc": 0.9518,
+        "macro_auroc_pct": 95.18,
+        "prob_mae": 0.0762,
+        "prob_rmse": 0.1923,
+        "val_loss": 1.1974
       }
     },
     "optimizers_cpu_gpu": {
