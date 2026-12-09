@@ -1096,11 +1096,14 @@ const benchAblationGrid = $("benchAblationGrid");
 
 function setActiveView(view) {
   state.activeView = view;
+  const isChat = view === "chat";
   const isBench = view === "benchmark";
-  document.querySelector(".app-shell")?.classList.toggle("bench-active", isBench);
-  chatViewport.classList.toggle("hidden", isBench);
-  document.querySelector(".composer-wrap")?.classList.toggle("hidden", isBench);
+  const isOffline = view === "offline";
+  document.querySelector(".app-shell")?.classList.toggle("bench-active", !isChat);
+  chatViewport.classList.toggle("hidden", !isChat);
+  document.querySelector(".composer-wrap")?.classList.toggle("hidden", !isChat);
   if (benchmarkView) benchmarkView.classList.toggle("hidden", !isBench);
+  if (offlineView) offlineView.classList.toggle("hidden", !isOffline);
   if (viewSwitcher) {
     viewSwitcher.querySelectorAll(".view-tab-btn").forEach((btn) => {
       const active = btn.getAttribute("data-view") === view;
@@ -1108,9 +1111,8 @@ function setActiveView(view) {
       btn.setAttribute("aria-selected", String(active));
     });
   }
-  if (isBench) {
-    fetchBenchmarkCompare();
-  }
+  if (isBench) fetchBenchmarkCompare();
+  if (isOffline) fetchOfflineDocuments();
 }
 
 if (viewSwitcher) {
@@ -1471,6 +1473,147 @@ function setupBenchmarkAutoRefresh() {
       fetchBenchmarkCompare();
     }
   }, 30000);
+}
+
+// ==========================================================================
+// Phase 4: 100% Offline StructHOPE (.mem.pt) Reader & Macro Router UI
+// ==========================================================================
+const offlineView = $("offlineView");
+const offlineCkptBadge = $("offlineCkptBadge");
+const offlineFileInput = $("offlineFileInput");
+const offlineUploadBtn = $("offlineUploadBtn");
+const offlineDocCount = $("offlineDocCount");
+const offlineDocList = $("offlineDocList");
+const offlineTaskToggle = $("offlineTaskToggle");
+const offlineTopKToggle = $("offlineTopKToggle");
+const offlineMessages = $("offlineMessages");
+const offlineChatForm = $("offlineChatForm");
+const offlinePromptInput = $("offlinePromptInput");
+const offlineSendBtn = $("offlineSendBtn");
+const offlineState = { task: "QA", topK: 1, docs: [], busy: false };
+
+function renderOfflineDocs(docs, ckpt) {
+  offlineState.docs = docs || [];
+  if (offlineCkptBadge && ckpt) offlineCkptBadge.textContent = `100% Offline • ${ckpt}`;
+  if (offlineDocCount) offlineDocCount.textContent = `${offlineState.docs.length} tệp`;
+  if (!offlineDocList) return;
+  if (offlineState.docs.length === 0) {
+    offlineDocList.innerHTML = `<div class="self-study-empty">Chưa nạp tài liệu nào vào Memory Bank. Bấm "+ Nạp tài liệu" để bắt đầu.</div>`;
+    return;
+  }
+  offlineDocList.innerHTML = offlineState.docs
+    .map((d) => {
+      const st = d.stats || {};
+      const kb = ((d.memory_bytes || 0) / 1024).toFixed(1);
+      return `
+        <div class="ablation-item">
+          <div class="ablation-top">
+            <span class="ablation-name">${escapeHtml(d.file_name || d.title)}</span>
+            <span class="kpi-status-badge ok">${kb} KB .mem.pt</span>
+          </div>
+          <div class="ablation-desc">H1:${st.h1_count ?? 0} • H2:${st.h2_count ?? 0} • PARA:${st.para_count ?? 0} • TABLE:${st.table_count ?? 0} • ${d.tokens_ingested ?? 0} tok (${d.consolidation_passes ?? 2}-pass)</div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function fetchOfflineDocuments() {
+  try {
+    const res = await fetch("/api/offline/documents");
+    const data = await res.json();
+    if (!data.ready) {
+      if (offlineCkptBadge) offlineCkptBadge.textContent = data.detail || "Chưa sẵn sàng";
+      return;
+    }
+    renderOfflineDocs(data.documents, data.checkpoint);
+  } catch (err) {
+    if (offlineCkptBadge) offlineCkptBadge.textContent = `Lỗi kết nối: ${err.message}`;
+  }
+}
+
+if (offlineUploadBtn && offlineFileInput) {
+  offlineUploadBtn.addEventListener("click", () => offlineFileInput.click());
+  offlineFileInput.addEventListener("change", async () => {
+    for (const file of offlineFileInput.files || []) {
+      const fd = new FormData();
+      fd.append("file", file);
+      showToast(`Đang nạp 2-Pass "${file.name}" vào .mem.pt...`);
+      try {
+        const res = await fetch("/api/offline/upload", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) showToast(`Lỗi: ${data.detail || res.status}`);
+        else {
+          renderOfflineDocs(data.documents, data.checkpoint);
+          showToast(`Đã lưu .mem.pt cho "${file.name}"`);
+        }
+      } catch (err) {
+        showToast(`Lỗi mạng: ${err.message}`);
+      }
+    }
+    offlineFileInput.value = "";
+  });
+}
+
+if (offlineTaskToggle) {
+  offlineTaskToggle.querySelectorAll(".scale-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      offlineState.task = btn.getAttribute("data-task") || "QA";
+      offlineTaskToggle.querySelectorAll(".scale-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
+}
+
+if (offlineTopKToggle) {
+  offlineTopKToggle.querySelectorAll(".scale-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      offlineState.topK = Number(btn.getAttribute("data-topk") || 1);
+      offlineTopKToggle.querySelectorAll(".scale-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
+}
+
+if (offlineChatForm) {
+  offlineChatForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (offlineState.busy) return;
+    const q = (offlinePromptInput?.value || "").trim();
+    if (offlineState.task === "QA" && !q) return;
+    if (offlineState.docs.length === 0) {
+      showToast("Vui lòng nạp ít nhất 1 tài liệu trước.");
+      return;
+    }
+    offlineState.busy = true;
+    if (offlineSendBtn) offlineSendBtn.disabled = true;
+    const label = offlineState.task === "SUM" ? (q || "[Tóm tắt cấu trúc tài liệu]") : q;
+    if (offlineMessages.querySelector(".self-study-empty")) offlineMessages.innerHTML = "";
+    offlineMessages.innerHTML += `<div class="msg-row user"><div class="user-bubble">${escapeHtml(label)}</div></div>`;
+    if (offlinePromptInput) offlinePromptInput.value = "";
+    try {
+      const res = await fetch("/api/offline/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: q, task: offlineState.task, top_k: offlineState.topK }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      const routedStr = (data.routed_documents || [])
+        .map((d) => `${d.file_name || d.title} (cos=${d.cosine_similarity})`)
+        .join(" → ");
+      offlineMessages.innerHTML += `
+        <div class="ablation-item">
+          <div class="offline-route-bar">Macro Router (Top-${offlineState.topK}): ${escapeHtml(routedStr)} • conf=${data.avg_confidence} • ${data.latency_ms}ms</div>
+          <div class="md-content">${renderMarkdown(data.answer || "(Trống)")}</div>
+        </div>
+      `;
+      offlineMessages.scrollTop = offlineMessages.scrollHeight;
+    } catch (err) {
+      showToast(`Lỗi Offline Engine: ${err.message}`);
+    } finally {
+      offlineState.busy = false;
+      if (offlineSendBtn) offlineSendBtn.disabled = false;
+    }
+  });
 }
 
 // ==========================================================================

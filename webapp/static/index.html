@@ -173,6 +173,12 @@
               <span>So sánh Baseline vs Cải tiến</span>
               <span id="benchTabPulse" class="tab-live-dot hidden" title="StructHOPE đang huấn luyện live"></span>
             </button>
+            <button type="button" class="view-tab-btn" role="tab" data-view="offline" aria-selected="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/>
+              </svg>
+              <span>StructHOPE Offline (.mem.pt)</span>
+            </button>
           </div>
         </div>
 
@@ -464,6 +470,64 @@
                 </div>
               </div>
               <div id="benchAblationGrid" class="ablation-list"></div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- Phase 4: 100% Offline StructHOPE (.mem.pt) Document Reader & Macro Router -->
+      <section id="offlineView" class="benchmark-view hidden" aria-label="StructHOPE Offline Document Reader">
+        <div class="bench-container">
+          <div class="bench-header">
+            <div>
+              <div class="bench-eyebrow">
+                <span id="offlineCkptBadge" class="bench-live-pill">100% Offline • Đang kiểm tra checkpoint...</span>
+              </div>
+              <h2 class="bench-title">StructHOPE Offline — Đọc hiểu Tài liệu qua Bộ nhớ .mem.pt</h2>
+              <p class="bench-sub">Nạp .docx / .pdf / .txt / .md qua 2-Pass Consolidation (eta 1.0× → 0.5×), định tuyến Macro Router bằng Cosine Similarity (trạng thái f_low) và sinh chữ Grounded Decoding 100% không gọi API ngoài.</p>
+            </div>
+            <div class="bench-controls">
+              <input id="offlineFileInput" type="file" accept=".docx,.pdf,.txt,.md" multiple hidden />
+              <button id="offlineUploadBtn" class="topbar-pill-btn primary-pill" type="button">
+                <span>+ Nạp tài liệu (.docx/.pdf/.txt/.md)</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="offline-grid">
+            <section class="bench-card">
+              <div class="bench-card-head">
+                <div>
+                  <h3 class="bench-card-title">Kho Bộ nhớ Tài liệu (.mem.pt)</h3>
+                  <p class="bench-card-sub">Số thẻ cấu trúc [H1]/[H2]/[PARA]/[TABLE] &amp; dung lượng trạng thái FP32</p>
+                </div>
+                <span id="offlineDocCount" class="gate-m0-badge">0 tệp</span>
+              </div>
+              <div id="offlineDocList" class="ablation-list">
+                <div class="self-study-empty">Chưa nạp tài liệu nào vào Memory Bank. Bấm "+ Nạp tài liệu" để bắt đầu.</div>
+              </div>
+            </section>
+
+            <section class="bench-card offline-chat-card">
+              <div class="bench-card-head">
+                <div class="scale-toggle" id="offlineTaskToggle" role="group" aria-label="Chọn tác vụ">
+                  <button type="button" class="scale-btn active" data-task="QA">Hỏi đáp (QA)</button>
+                  <button type="button" class="scale-btn" data-task="SUM">Tóm tắt (SUM)</button>
+                </div>
+                <div class="scale-toggle" id="offlineTopKToggle" role="group" aria-label="Chiến lược Macro Router">
+                  <button type="button" class="scale-btn active" data-topk="1">Top-1 (.mem.pt)</button>
+                  <button type="button" class="scale-btn" data-topk="2">Top-2 (Tuần tự 0.5×)</button>
+                </div>
+              </div>
+              <div id="offlineMessages" class="offline-messages">
+                <div class="self-study-empty">Nạp ít nhất 1 tài liệu bên trái rồi đặt câu hỏi hoặc bấm Gửi để tóm tắt bằng StructHOPE Offline.</div>
+              </div>
+              <form id="offlineChatForm" class="composer-pill">
+                <input id="offlinePromptInput" type="text" placeholder="Nhập câu hỏi (hoặc để trống ở chế độ Tóm tắt)..." autocomplete="off" />
+                <button id="offlineSendBtn" type="submit" class="send-btn" title="Chạy StructHOPE Offline">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                </button>
+              </form>
             </section>
           </div>
         </div>

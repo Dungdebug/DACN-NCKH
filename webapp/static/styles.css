@@ -1142,6 +1142,14 @@ button, select, textarea, input { font-family: inherit; }
 .eval-mini-lbl { font-size: 10px; color: var(--text-muted); }
 .eval-mini-val { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--text-primary); margin-top: 1px; }
 
+/* Phase 4 Offline StructHOPE View */
+.offline-grid { display: grid; grid-template-columns: 1fr 1.5fr; gap: 16px; align-items: start; }
+.offline-chat-card { min-height: 460px; display: flex; flex-direction: column; }
+.offline-messages { flex: 1; overflow-y: auto; max-height: 360px; display: flex; flex-direction: column; gap: 12px; padding: 6px 2px; }
+#offlinePromptInput { flex: 1; border: none; background: transparent; color: var(--text-primary); font-size: 13.5px; padding: 6px 4px; outline: none; }
+.offline-route-bar { font-family: var(--font-mono); font-size: 10.5px; color: var(--accent); margin-bottom: 5px; }
+@media (max-width: 1020px) { .offline-grid { grid-template-columns: 1fr; } }
+
 /* Modal, Drag & Drop, Toast */
 .modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(5px); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 80; }
 .modal-card { width: 100%; max-width: 680px; max-height: 80vh; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-md); display: flex; flex-direction: column; overflow: hidden; }

@@ -44,9 +44,12 @@ def main() -> int:
 
     candidates = [
         ("baseline_hope", ROOT / "checkpoints" / "baseline_hope" / "best.pt", ROOT / "checkpoints" / "baseline_hope" / "latest.pt"),
+        ("baseline_hope_sft", ROOT / "checkpoints" / "baseline_hope_sft" / "best.pt", ROOT / "checkpoints" / "baseline_hope_sft" / "latest.pt"),
         ("baseline_hope_20m", ROOT / "checkpoints" / "baseline_hope" / "checkpoint_20m.pt", ROOT / "checkpoints" / "baseline_hope" / "checkpoint_20m.pt"),
         ("struct_hope", ROOT / "checkpoints" / "struct_hope" / "best.pt", ROOT / "checkpoints" / "struct_hope" / "latest.pt"),
+        ("struct_hope_sft", ROOT / "checkpoints" / "struct_hope_sft" / "best.pt", ROOT / "checkpoints" / "struct_hope_sft" / "latest.pt"),
         ("struct_hope_20m", ROOT / "checkpoints" / "struct_hope" / "checkpoint_20m.pt", ROOT / "checkpoints" / "struct_hope" / "checkpoint_20m.pt"),
+        ("struct_hope_20m_fair", ROOT / "checkpoints" / "struct_hope_20m_fair" / "best.pt", ROOT / "checkpoints" / "struct_hope_20m_fair" / "latest.pt"),
         ("ablation_no_st_cms", ROOT / "checkpoints" / "ablation_no_st_cms" / "best.pt", ROOT / "checkpoints" / "ablation_no_st_cms" / "latest.pt"),
         ("ablation_no_struct_dgd", ROOT / "checkpoints" / "ablation_no_struct_dgd" / "best.pt", ROOT / "checkpoints" / "ablation_no_struct_dgd" / "latest.pt"),
     ]
@@ -87,9 +90,48 @@ def main() -> int:
     leakage_p = DATA_DIR / "leakage_audit.json"
     leakage_audit = json.loads(leakage_p.read_text(encoding="utf-8")) if leakage_p.exists() else None
 
+    def _fmt_md_table(title: str, keys: list) -> str:
+        lines = [
+            f"## {title}",
+            "",
+            "| Model | Tokens | Val PPL | Doc Loss | Sec Loss | QA EM (%) | QA F1 (%) | ROUGE-L (%) | VRAM (MB) | tok/s |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for k in keys:
+            if k not in report:
+                continue
+            m = report[k]
+            lines.append(
+                f"| `{k}` | {m.get('tokens_trained', 0):,} | {m.get('val_ppl', '-')} | "
+                f"{m.get('doc_boundary_loss', '-')} | {m.get('section_boundary_loss', '-')} | "
+                f"{m.get('qa_em_pct', 0.0)} | {m.get('qa_f1_pct', 0.0)} | {m.get('summary_rouge_l_pct', 0.0)} | "
+                f"{m.get('peak_vram_mb', 0.0)} | {m.get('infer_tok_per_sec', 0.0)} |"
+            )
+        return "\n".join(lines)
+
+    table1_keys = ["baseline_hope", "struct_hope", "baseline_hope_sft", "struct_hope_sft"]
+    table2_keys = ["struct_hope_20m_fair", "ablation_no_st_cms", "ablation_no_struct_dgd"]
+    tables_md = (
+        "# Struct-HOPE Quantitative Evaluation Report\n\n"
+        + _fmt_md_table("Table 1: Main Comparison — 100M Pretrain & Stage 2 SFT", table1_keys)
+        + "\n\n"
+        + _fmt_md_table("Table 2: Fair 20M Ablation Study (Identical 20M Cosine LR Schedule)", table2_keys)
+        + "\n"
+    )
+    tables_md_path = ROOT / "results" / "struct_hope_eval_tables.md"
+    tables_md_path.write_text(tables_md, encoding="utf-8")
+
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"device": str(dev), "leakage_audit": leakage_audit, "convergence_chart": str(saved_png) if saved_png else None, "models": report}
+    payload = {
+        "device": str(dev),
+        "leakage_audit": leakage_audit,
+        "convergence_chart": str(saved_png) if saved_png else None,
+        "tables_markdown": str(tables_md_path),
+        "table_1_main": {k: report[k] for k in table1_keys if k in report},
+        "table_2_ablation_20m": {k: report[k] for k in table2_keys if k in report},
+        "models": report,
+    }
     out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(json.dumps(payload, indent=2))
     return 0
