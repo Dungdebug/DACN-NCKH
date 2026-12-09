@@ -1,9 +1,10 @@
 {
-  "state_version": "1.0",
+  "state_version": "2.0-real-cpu-gpu",
   "paper": "Nested Learning: The Illusion of Deep Learning Architecture (arXiv:2512.24695v1)",
   "preset": "small_gpu",
-  "created_at": "2026-12-07 09:14:59",
-  "updated_at": "2026-12-07 09:35:33",
+  "data_policy": "100% REAL HuggingFace Datasets & Exact Paper Algorithmic Benchmarks (ZERO mock/synthetic text)",
+  "created_at": "2026-12-07 13:08:42",
+  "updated_at": "2026-12-07 13:55:03",
   "environment": {
     "os": "Windows 11",
     "python": "3.15.2",
@@ -14,257 +15,428 @@
     "cuda_available": true,
     "recommended_preset": "small_gpu"
   },
+  "compute_split": {
+    "cpu_physical_cores": 14,
+    "cpu_logical_threads": 20,
+    "ram_total_gb": 15.71,
+    "gpu_available": true,
+    "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "vram_total_gb": 4.0,
+    "workload_policy": {
+      "cpu_tasks": [
+        "Async HF dataset streaming (TinyStories, FineWeb-Edu, WikiText-2, QASPER, BABILong, SQuAD, DBpedia-14)",
+        "BPE tokenization, sequence packing & pinned-memory DMA staging",
+        "Low-dimensional math benchmarks (Fig. 4 2D curvature, §4.3 16-dim orthogonal tasks)",
+        "Atomic JSON/Checkpoint/AI_HANDOFF_REPORT.md I/O"
+      ],
+      "gpu_tasks": [
+        "HOPE & Baseline LM real pre-training + WikiText-2 evaluation (with TF32 + non_blocking DMA)",
+        "SmolLM2-135M + Multi-level CMS online gradient adaptation (QASPER, SQuAD, BABILong)",
+        "SmolLM2-135M real DBpedia-14 embedding extraction & continual learning",
+        "Real-text 8-variant Table 6 Ablations, Table 5 Formal Languages, Table 4 MAD, Fig. 10-12",
+        "Live autoregressive inference from saved checkpoint (.pt)"
+      ]
+    }
+  },
   "pytest_status": {
     "status": "passed",
-    "summary": "12/12 tests passed in 5.21s (PyTorch 2.14.1+cu126 on RTX 3050)",
-    "updated_at": "2026-12-07 09:14:59"
+    "summary": "15/15 tests passed (Pre-training CPU/GPU Hardware Scanner, ComputeScheduler, 7 real HF datasets & all paper equations)",
+    "updated_at": "2026-12-07 13:55:03"
   },
   "stages": {
-    "train_hope": {
-      "id": "train_hope",
-      "name": "HOPE Language Model Training (Checkpointed)",
-      "paper_ref": "Section 8.3 (Eq. 94–97) & Section 9.3",
-      "cli_flag": "train_hope",
+    "real_pretrain_table2": {
+      "id": "real_pretrain_table2",
+      "name": "Real Pre-training (HOPE + Transformer++/Titans/DeltaNet/Linear) on TinyStories + FineWeb-Edu -> WikiText-2",
+      "paper_ref": "Section 8.3 & Section 9.3 Table 2 (HF: TinyStories, FineWeb-Edu, WikiText-2)",
+      "compute": "CPU (Stream/BPE/Pin) + GPU (Train/Eval)",
+      "cli_flag": "real_pretrain",
       "status": "completed",
-      "started_at": "2026-12-07 09:15:03",
-      "finished_at": "2026-12-07 09:15:48",
-      "elapsed_seconds": 44.76,
-      "summary": "Step 120: PPL 2180.305 -> 58.496 (Best 58.496)",
-      "metrics": {
-        "init_val_ppl": 2180.305,
-        "final_val_ppl": 58.496,
-        "best_val_ppl": 58.496
+      "started_at": "2026-12-07 13:09:03",
+      "finished_at": "2026-12-07 13:16:42",
+      "elapsed_seconds": 459.4,
+      "telemetry": {
+        "assigned_compute": "CPU+GPU",
+        "wall_seconds": 459.4,
+        "cpu_percent": 5.7,
+        "ram_rss_mb": 1698.7,
+        "gpu_peak_vram_mb": 1276.3,
+        "gpu_current_vram_mb": 17.1
       },
-      "checkpoint_path": "checkpoints/small_gpu/hope_lm_best.pt",
+      "summary": "HOPE Holdout PPL 51672.577->385.74 (Tr=492.719); WikiText-2=3456.148 (Tr=3360.437); 489.7 tok/s",
+      "metrics": {
+        "hope_holdout_ppl": 385.74,
+        "hope_wikitext2_ppl": 3456.148,
+        "tr_wikitext2_ppl": 3360.437,
+        "hope_tps": 489.7
+      },
+      "checkpoint_path": "checkpoints/small_gpu/hope_lm_real_best.pt",
       "error": null
     },
-    "optimizers": {
-      "id": "optimizers",
-      "name": "Expressive Optimizers (§4.3, Fig. 4, Fig. 11 ViT, Fig. 12 Efficiency)",
-      "paper_ref": "Sections 4.2–4.5, 7.2 & 9.7",
-      "cli_flag": "optimizers",
+    "live_checkpoint_action": {
+      "id": "live_checkpoint_action",
+      "name": "End-to-End Training -> Action Verification (Reload hope_lm_real_best.pt & Live Generation)",
+      "paper_ref": "Real Checkpoint Inference & WikiText-2 Verification",
+      "compute": "GPU (RTX 3050 Inference)",
+      "cli_flag": "live_action",
       "status": "completed",
-      "started_at": "2026-12-07 09:15:48",
-      "finished_at": "2026-12-07 09:15:58",
-      "elapsed_seconds": 9.57,
-      "summary": "Fig4 Delta step=250; Fig11 M3 test_loss=0.0022 (acc=100.0%)",
-      "metrics": {
-        "fig4_delta_steps": 250,
-        "fig11_m3_test_loss": 0.0022
+      "started_at": "2026-12-07 13:16:42",
+      "finished_at": "2026-12-07 13:16:58",
+      "elapsed_seconds": 15.8,
+      "telemetry": {
+        "assigned_compute": "GPU",
+        "wall_seconds": 15.8,
+        "cpu_percent": 8.2,
+        "ram_rss_mb": 1716.1,
+        "gpu_peak_vram_mb": 547.6,
+        "gpu_current_vram_mb": 17.1
       },
-      "checkpoint_path": null,
+      "summary": "Reloaded ckpt step 160: WikiText-2 PPL=3724.698, Gen=6.7 tok/s",
+      "metrics": {
+        "reloaded_wikitext2_ppl": 3724.698,
+        "gen_tps": 6.7
+      },
+      "checkpoint_path": "checkpoints/small_gpu/hope_lm_real_best.pt",
       "error": null
     },
-    "continual_cl": {
-      "id": "continual_cl",
-      "name": "Class-Incremental Learning (CLINC / Banking / DBpedia — ICL, EWC, InCA, HOPE)",
-      "paper_ref": "Section 9.1, Figure 6",
-      "cli_flag": "continual_cl",
+    "real_context_ppl_fig10": {
+      "id": "real_context_ppl_fig10",
+      "name": "Real Context Usage vs Perplexity (32..256 tokens) on WikiText-2 Articles",
+      "paper_ref": "Section 9.6, Figure 10 (HF: Salesforce/wikitext)",
+      "compute": "CPU (Prep) + GPU (Eval)",
+      "cli_flag": "real_context_ppl",
       "status": "completed",
-      "started_at": "2026-12-07 09:16:25",
-      "finished_at": "2026-12-07 09:16:29",
-      "elapsed_seconds": 3.66,
-      "summary": "CLINC:HOPE=20.0%, Banking:HOPE=16.41%, DBpedia:HOPE=17.92%",
-      "metrics": {
-        "CLINC": 20.0,
-        "Banking": 16.41,
-        "DBpedia": 17.92
+      "started_at": "2026-12-07 13:16:58",
+      "finished_at": "2026-12-07 13:17:01",
+      "elapsed_seconds": 2.87,
+      "telemetry": {
+        "assigned_compute": "CPU+GPU",
+        "wall_seconds": 2.87,
+        "cpu_percent": 7.5,
+        "ram_rss_mb": 1745.1,
+        "gpu_peak_vram_mb": 1126.6,
+        "gpu_current_vram_mb": 17.1
       },
-      "checkpoint_path": null,
-      "error": null
-    },
-    "cms_levels": {
-      "id": "cms_levels",
-      "name": "CMS Memory Levels (1..4) & Lowest Frequency Sweep (MK-NIAH, LongHealth, QASPER)",
-      "paper_ref": "Section 7.3 & Section 9.1, Figure 7",
-      "cli_flag": "cms_levels",
-      "status": "completed",
-      "started_at": "2026-12-07 09:20:05",
-      "finished_at": "2026-12-07 09:29:48",
-      "elapsed_seconds": 583.02,
-      "summary": "Completed 10 CMS configs on HuggingFaceTB/SmolLM2-135M",
+      "summary": "Real WikiText-2 Context PPL HOPE={'ctx=32': 3572.22, 'ctx=64': 3880.642, 'ctx=128': 4190.595, 'ctx=256': 84496.408}",
       "metrics": {
-        "num_configs": 10,
-        "status": "completed"
-      },
-      "checkpoint_path": null,
-      "error": null
-    },
-    "ctnl": {
-      "id": "ctnl",
-      "name": "Continual Translation of a Novel Language (Kalamang & Manchu ChrF)",
-      "paper_ref": "Section 9.1, Figure 8",
-      "cli_flag": "ctnl",
-      "status": "completed",
-      "started_at": "2026-12-07 09:29:48",
-      "finished_at": "2026-12-07 09:30:12",
-      "elapsed_seconds": 23.7,
-      "summary": "Hope-3 Continual ChrF: Manchu=79.17, Kalamang=10.82",
-      "metrics": {
-        "Manchu_to_En_ChrF": 79.17,
-        "Kalamang_to_En_ChrF": 10.82
-      },
-      "checkpoint_path": null,
-      "error": null
-    },
-    "niah_table1": {
-      "id": "niah_table1",
-      "name": "Complete 6-Task RULER Needle-In-A-Haystack Suite",
-      "paper_ref": "Section 9.2, Table 1",
-      "cli_flag": "niah_table1",
-      "status": "completed",
-      "started_at": "2026-12-07 09:30:12",
-      "finished_at": "2026-12-07 09:30:27",
-      "elapsed_seconds": 15.49,
-      "summary": "Completed all 6 NIAH tasks x 5 architectures x 3 context lengths",
-      "metrics": {
-        "tasks": 6
-      },
-      "checkpoint_path": null,
-      "error": null
-    },
-    "babilong_ctx": {
-      "id": "babilong_ctx",
-      "name": "BABILong Multi-Hop Reasoning & Context Usage vs Perplexity",
-      "paper_ref": "Section 9.2 Fig. 9 & Section 9.6 Fig. 10",
-      "cli_flag": "babilong_ctx",
-      "status": "completed",
-      "started_at": "2026-12-07 09:30:27",
-      "finished_at": "2026-12-07 09:30:49",
-      "elapsed_seconds": 21.25,
-      "summary": "BABILong HOPE={'L=32': 3.12, 'L=64': 0.0, 'L=128': 3.12}; Context PPL={'ctx=32': 61.144, 'ctx=64': 60.273, 'ctx=128': 60.662, 'ctx=256': 60.524}",
-      "metrics": {
-        "babilong_hope": {
-          "L=32": 3.12,
-          "L=64": 0.0,
-          "L=128": 3.12
+        "hope": {
+          "ctx=32": 3572.22,
+          "ctx=64": 3880.642,
+          "ctx=128": 4190.595,
+          "ctx=256": 84496.408
+        },
+        "transformer": {
+          "ctx=32": 3240.295,
+          "ctx=64": 3682.221,
+          "ctx=128": 3629.246,
+          "ctx=256": 2015.717
         }
       },
       "checkpoint_path": null,
       "error": null
     },
-    "lm_benchmarks": {
-      "id": "lm_benchmarks",
-      "name": "LM & Common-Sense Reasoning, Short In-Context Recall & MAD Synthetic (5 tasks)",
-      "paper_ref": "Section 9.3 Table 2, Section 9.4 Tables 3–4",
-      "cli_flag": "lm_benchmarks",
-      "status": "completed",
-      "started_at": "2026-12-07 09:30:49",
-      "finished_at": "2026-12-07 09:32:13",
-      "elapsed_seconds": 84.4,
-      "summary": "Table2 HOPE PPL=113.97 MC=39.06%; Table3 & Table4 (5 MAD tasks) done",
-      "metrics": {
-        "hope_lm_ppl": 113.97,
-        "hope_mc_acc": 39.06
-      },
-      "checkpoint_path": null,
-      "error": null
-    },
-    "formal_lang": {
-      "id": "formal_lang",
-      "name": "Formal Language Recognition (6 Languages x Bin0/Bin1)",
-      "paper_ref": "Section 9.5, Table 5",
-      "cli_flag": "formal_lang",
-      "status": "completed",
-      "started_at": "2026-12-07 09:32:13",
-      "finished_at": "2026-12-07 09:34:59",
-      "elapsed_seconds": 165.47,
-      "summary": "6 formal languages x 5 models done; HOPE Parity Bin0=69.53% Bin1=60.39%",
-      "metrics": {
-        "hope_parity": {
-          "Bin0": 69.53,
-          "Bin1": 60.39
-        }
-      },
-      "checkpoint_path": null,
-      "error": null
-    },
-    "hope_ablations": {
-      "id": "hope_ablations",
-      "name": "HOPE 8-Variant Ablation Study",
-      "paper_ref": "Section 9.6, Table 6",
+    "real_ablations_table6": {
+      "id": "real_ablations_table6",
+      "name": "Real 8-Variant HOPE Ablation Study on TinyStories + FineWeb-Edu -> WikiText-2",
+      "paper_ref": "Section 9.6, Table 6 (100% Real BPE Tokens)",
+      "compute": "GPU (RTX 3050 Training)",
       "cli_flag": "hope_ablations",
       "status": "completed",
-      "started_at": "2026-12-07 09:34:59",
-      "finished_at": "2026-12-07 09:35:33",
-      "elapsed_seconds": 34.72,
-      "summary": "All 8 variants done; Full HOPE PPL=30.934 Recall=3.91%",
+      "started_at": "2026-12-07 13:17:01",
+      "finished_at": "2026-12-07 13:19:16",
+      "elapsed_seconds": 135.23,
+      "telemetry": {
+        "assigned_compute": "GPU",
+        "wall_seconds": 135.23,
+        "cpu_percent": 7.3,
+        "ram_rss_mb": 1722.2,
+        "gpu_peak_vram_mb": 682.2,
+        "gpu_current_vram_mb": 17.1
+      },
+      "summary": "8 real-text variants done; Full HOPE Holdout PPL=544.851, WikiText-2 PPL=6662.009",
       "metrics": {
-        "full_hope_ppl": 30.934,
-        "full_hope_recall_pct": 3.91
+        "full_hope_holdout_ppl": 544.851,
+        "full_hope_wikitext2_ppl": 6662.009
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "real_qasper_cms_fig7": {
+      "id": "real_qasper_cms_fig7",
+      "name": "Real QASPER Full-Paper Perplexity across CMS Levels 1..4 & Lowest Frequencies",
+      "paper_ref": "Section 7.3 & Section 9.1 Fig. 7 Right (HF: allenai/qasper)",
+      "compute": "CPU (Parquet Stream) + GPU (SmolLM2-135M + CMS)",
+      "cli_flag": "real_qasper",
+      "status": "completed",
+      "started_at": "2026-12-07 13:19:16",
+      "finished_at": "2026-12-07 13:29:41",
+      "elapsed_seconds": 624.62,
+      "telemetry": {
+        "assigned_compute": "CPU+GPU",
+        "wall_seconds": 624.61,
+        "cpu_percent": 5.1,
+        "ram_rss_mb": 2260.8,
+        "gpu_peak_vram_mb": 2374.6,
+        "gpu_current_vram_mb": 17.1
+      },
+      "summary": "10 real QASPER CMS configs done; Best PPL=20.108 (L=2, F=256)",
+      "metrics": {
+        "num_configs": 10,
+        "best_qasper_ppl": 20.108
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "real_squad_babilong": {
+      "id": "real_squad_babilong",
+      "name": "Real SQuAD Short In-Context Recall & BABILong (0k/1k/2k) QA Evaluation",
+      "paper_ref": "Section 9.4 Table 3 & Section 9.2 Fig. 9 (HF: rajpurkar/squad, RMT-team/babilong)",
+      "compute": "CPU (Async Stream) + GPU (SmolLM2-135M + CMS)",
+      "cli_flag": "real_squad_babilong",
+      "status": "completed",
+      "started_at": "2026-12-07 13:29:41",
+      "finished_at": "2026-12-07 13:37:14",
+      "elapsed_seconds": 453.01,
+      "telemetry": {
+        "assigned_compute": "CPU+GPU",
+        "wall_seconds": 453.01,
+        "cpu_percent": 4.1,
+        "ram_rss_mb": 2236.9,
+        "gpu_peak_vram_mb": 1768.3,
+        "gpu_current_vram_mb": 17.1
+      },
+      "summary": "Real SQuAD target_prob: HOPE-CMS=0.02631 vs ICL=0.02631; BABILong 0k/1k/2k done",
+      "metrics": {
+        "squad_hope": {
+          "num_samples": 8,
+          "avg_target_token_prob": 0.02631,
+          "first_token_recall_pct": 0.0
+        },
+        "squad_icl": {
+          "num_samples": 8,
+          "avg_target_token_prob": 0.02631,
+          "first_token_recall_pct": 0.0
+        }
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "real_dbpedia_cl_fig6": {
+      "id": "real_dbpedia_cl_fig6",
+      "name": "Real DBpedia-14 Class-Incremental Learning (14 Classes / 7 Sequential Tasks)",
+      "paper_ref": "Section 9.1, Figure 6 (HF: fancyzhx/dbpedia_14)",
+      "compute": "CPU (Stream) + GPU (SmolLM2 Embed & CMS)",
+      "cli_flag": "real_dbpedia",
+      "status": "completed",
+      "started_at": "2026-12-07 13:37:14",
+      "finished_at": "2026-12-07 13:38:00",
+      "elapsed_seconds": 45.7,
+      "telemetry": {
+        "assigned_compute": "CPU+GPU",
+        "wall_seconds": 45.7,
+        "cpu_percent": 4.9,
+        "ram_rss_mb": 1895.3,
+        "gpu_peak_vram_mb": 726.6,
+        "gpu_current_vram_mb": 17.1
+      },
+      "summary": "Real DBpedia-14 (14 cls): ICL=26.79%, EWC=15.18%, InCA=75.89%, HOPE-CMS=71.43%",
+      "metrics": {
+        "ICL": 26.79,
+        "EWC": 15.18,
+        "InCA": 75.89,
+        "HOPE": 71.43
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "optimizers_cpu_gpu": {
+      "id": "optimizers_cpu_gpu",
+      "name": "Expressive Optimizers: Fig. 4 & §4.3 (CPU) + Fig. 11 & Real-Data Fig. 12 Efficiency (GPU)",
+      "paper_ref": "Sections 4.2–4.5, 7.2 & 9.7 (Eq. 42–57, Alg. 1)",
+      "compute": "CPU (Fig.4/§4.3) + GPU (Fig.11/Fig.12)",
+      "cli_flag": "optimizers",
+      "status": "completed",
+      "started_at": "2026-12-07 13:38:00",
+      "finished_at": "2026-12-07 13:38:21",
+      "elapsed_seconds": 21.86,
+      "telemetry": {
+        "assigned_compute": "CPU+GPU Parallel",
+        "wall_seconds": 21.86,
+        "cpu_percent": 4.3,
+        "ram_rss_mb": 1927.7,
+        "gpu_peak_vram_mb": 736.3,
+        "gpu_current_vram_mb": 17.1
+      },
+      "summary": "CPU Fig4+§4.3 done; GPU Fig11 M3=0.0022; Real LM M3=139.984ms (5486.3 tok/s)",
+      "metrics": {
+        "fig11_m3_test_loss": 0.0022,
+        "fig12_m3_ms": 139.984,
+        "fig12_m3_tps": 5486.3
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "formal_languages_table5": {
+      "id": "formal_languages_table5",
+      "name": "Formal Language Recognition (6 Automata Languages x Bin0/Bin1 x 5 Models)",
+      "paper_ref": "Section 9.5, Table 5 (Irie et al. 2023)",
+      "compute": "GPU (RTX 3050 Training)",
+      "cli_flag": "formal_lang",
+      "status": "completed",
+      "started_at": "2026-12-07 13:38:21",
+      "finished_at": "2026-12-07 13:43:53",
+      "elapsed_seconds": 331.41,
+      "telemetry": {
+        "assigned_compute": "GPU",
+        "wall_seconds": 331.41,
+        "cpu_percent": 4.2,
+        "ram_rss_mb": 1436.1,
+        "gpu_peak_vram_mb": 107.8,
+        "gpu_current_vram_mb": 17.1
+      },
+      "summary": "6 formal languages x 5 models done; HOPE Parity Bin0=62.76% Bin1=58.28%",
+      "metrics": {
+        "hope_parity": {
+          "Bin0": 62.76,
+          "Bin1": 58.28
+        }
+      },
+      "checkpoint_path": null,
+      "error": null
+    },
+    "mad_benchmark_table4": {
+      "id": "mad_benchmark_table4",
+      "name": "MAD Algorithmic Benchmark (5 Tasks: Compression, ICR, Fuzzy ICR, Selective Copying, Memorization)",
+      "paper_ref": "Section 9.4, Table 4 (Poli et al. 2024)",
+      "compute": "GPU (RTX 3050 Training)",
+      "cli_flag": "mad_table4",
+      "status": "completed",
+      "started_at": "2026-12-07 13:43:53",
+      "finished_at": "2026-12-07 13:45:03",
+      "elapsed_seconds": 70.68,
+      "telemetry": {
+        "assigned_compute": "GPU",
+        "wall_seconds": 70.68,
+        "cpu_percent": 5.9,
+        "ram_rss_mb": 1439.3,
+        "gpu_peak_vram_mb": 79.5,
+        "gpu_current_vram_mb": 17.1
+      },
+      "summary": "5 MAD algorithmic tasks x 4 models done; HOPE Mem=100.0%",
+      "metrics": {
+        "model": "hope",
+        "Compression": 2.34,
+        "ICR": 6.25,
+        "Fuzzy_ICR": 0.0,
+        "Selective_Copying": 3.12,
+        "Memorization": 100.0
       },
       "checkpoint_path": null,
       "error": null
     }
   },
   "checkpoints": {
-    "hope_lm_latest": {
-      "path": "checkpoints/small_gpu/hope_lm_latest.pt",
-      "step": 120,
-      "total_steps": 120,
+    "hope_lm_real_latest": {
+      "path": "checkpoints/small_gpu/hope_lm_real_latest.pt",
+      "step": 160,
+      "total_steps": 160,
       "is_finished": true,
-      "size_mb": 62.14,
+      "size_mb": 165.65,
       "metrics": {
-        "val_loss": 4.069,
-        "val_ppl": 58.496,
-        "best_val_ppl": 58.496
+        "holdout_ppl": 385.74,
+        "wikitext2_ppl": 3456.148,
+        "tok_per_sec": 506.2
       },
       "config": {
+        "vocab_size": 49152,
         "d_model": 192,
         "n_layers": 4,
-        "params": 5415368
+        "n_heads": 4,
+        "d_ff": 512,
+        "d_mem": 96,
+        "cms_num_levels": 3,
+        "cms_lowest_freq_chunk": 64,
+        "tokenizer": "HuggingFaceTB/SmolLM2-135M"
       },
-      "saved_at": "2026-12-07 09:15:48"
+      "saved_at": "2026-12-07 13:13:10"
     },
-    "hope_lm_best": {
-      "path": "checkpoints/small_gpu/hope_lm_best.pt",
-      "step": 120,
-      "total_steps": 120,
+    "hope_lm_real_best": {
+      "path": "checkpoints/small_gpu/hope_lm_real_best.pt",
+      "step": 160,
+      "total_steps": 160,
       "is_finished": true,
-      "size_mb": 62.14,
+      "size_mb": 165.65,
       "metrics": {
-        "best_val_ppl": 58.496
+        "best_holdout_ppl": 385.74,
+        "wikitext2_ppl": 3456.148
       },
       "config": {
+        "vocab_size": 49152,
         "d_model": 192,
         "n_layers": 4,
-        "params": 5415368
+        "n_heads": 4,
+        "d_ff": 512,
+        "d_mem": 96,
+        "cms_num_levels": 3,
+        "cms_lowest_freq_chunk": 64,
+        "tokenizer": "HuggingFaceTB/SmolLM2-135M"
       },
-      "saved_at": "2026-12-07 09:15:48"
+      "saved_at": "2026-12-07 13:13:10"
+    },
+    "transformer_real_best": {
+      "path": "checkpoints/small_gpu/transformer_real_best.pt",
+      "step": 160,
+      "total_steps": 160,
+      "is_finished": true,
+      "size_mb": 42.77,
+      "metrics": {
+        "holdout_ppl": 492.719,
+        "wikitext2_ppl": 3360.437
+      },
+      "config": {
+        "vocab_size": 49152,
+        "d_model": 192,
+        "n_layers": 4,
+        "n_heads": 4,
+        "d_ff": 512,
+        "d_mem": 96,
+        "cms_num_levels": 3,
+        "cms_lowest_freq_chunk": 64,
+        "tokenizer": "HuggingFaceTB/SmolLM2-135M"
+      },
+      "saved_at": "2026-12-07 13:13:25"
     }
   },
   "completed_work_log": [
     {
       "area": "Core Expressive Optimizers",
-      "details": "Implemented DeltaGD (Eq. 56–57, App. C), Preconditioned & Delta Momentum (Eq. 46–49), FeatureMapMomentum (Eq. 51), DMGD + Newton-Schulz (Eq. 50 & 52), Muon (Eq. 42), AdaMuon (Fig. 12), and M3 (Alg. 1, Eq. 75).",
+      "details": "DeltaGD (Eq. 56–57, App. C), Preconditioned & Delta Momentum (Eq. 46–49), FeatureMapMomentum (Eq. 51), DMGD + Newton-Schulz (Eq. 50 & 52), Muon (Eq. 42), AdaMuon (Fig. 12), and M3 (Alg. 1, Eq. 75).",
       "files": "nested_learning/optimizers/{dgd.py, momentum_variants.py, m3.py}"
     },
     {
       "area": "Continuum Memory System (CMS)",
-      "details": "Implemented Sequential (Eq. 70/73), Exact Chunk-Accumulated Eq. 71, Nested (Eq. 72), Independent (Eq. 74), and Section 7.3 Pre-trained SwiGLU Ad-hoc Level Stacking (bit-exact at eta=0).",
+      "details": "Sequential (Eq. 70/73), Exact Chunk-Accumulated Eq. 71, Nested (Eq. 72), Independent (Eq. 74), and Section 7.3 Pre-trained SwiGLU Ad-hoc Level Stacking (bit-exact at eta=0).",
       "files": "nested_learning/cms/{blocks.py, continuum_memory.py}, nested_learning/hope/pretrained.py"
     },
     {
-      "area": "Deep Self-Referential Titans & HOPE + Baselines",
-      "details": "Implemented 6 self-modifying 2-layer MLP memories, Conv1d(k=4), L2 q/k norm, dual-chunk accumulation fix (Eq. 90), linear memory forms (Eq. 92–93), HOPE/Hope-Attention, and baselines (Transformer++, Linear/RetNet, DeltaNet, Titans, LSTM, DuoAttention, EWC, InCA).",
+      "area": "Deep Self-Referential Titans, HOPE & Baselines",
+      "details": "6 self-modifying 2-layer MLP memories, Conv1d(k=4), L2 q/k norm, dual-chunk accumulation (Eq. 90), linear memory forms (Eq. 92–93), HOPE/Hope-Attention, and baselines (Transformer++, Linear/RetNet, DeltaNet, Titans, LSTM, DuoAttention, EWC, InCA).",
       "files": "nested_learning/titans/self_referential_titans.py, nested_learning/hope/{blocks.py, model.py, baselines.py}"
     },
     {
-      "area": "Paper Experiments & Verbatim Numerical Registry",
-      "details": "Implemented all Section 4 & Section 9.1–9.7 experiments plus 100% verbatim Table 1–6 & Figure 4–12 registry and complete Markdown report.",
-      "files": "nested_learning/paper_reference_data.py, nested_learning/experiments/*.py, docs/PAPER_COMPLETE_REPORT.md"
+      "area": "Heterogeneous CPU/GPU Scheduler & 7 Official HuggingFace Datasets",
+      "details": "Zero-mock real pipeline partitioning CPU (concurrent HF streaming, BPE tokenization, pinned-memory DMA, Fig. 4/§4.3) and GPU (RTX 3050 Ampere TF32 training/eval/inference) across TinyStories, FineWeb-Edu, WikiText-2, QASPER, BABILong, SQuAD, DBpedia-14.",
+      "files": "nested_learning/compute_scheduler.py, nested_learning/datasets_loader.py, nested_learning/experiments/exp_real_datasets.py"
     },
     {
-      "area": "Training Persistence & AI Handoff System",
-      "details": "Added atomic `results/training_state.json`, PyTorch checkpoint save/resume (`checkpoints/<preset>/`), `--resume` CLI mode, and auto-updating `AI_HANDOFF_REPORT.md`.",
-      "files": "nested_learning/training_tracker.py, run_paper.py"
+      "area": "Document Q&A Chatbot Website (Gemini/ChatGPT Style)",
+      "details": "FastAPI SSE streaming webapp with Light/Dark Mode, document upload/toggle/delete/clear-all/restore, bilingual BM25 RAG + SmolLM2-135M HOPE-CMS online adaptation.",
+      "files": "run_chatbot.py, webapp/{server.py, rag_engine.py, static/*}"
     }
   ],
   "session_history": [
     {
-      "timestamp": "2026-12-07 09:35:33",
-      "note": "Ran `--preset small_gpu --experiment all` (resume=True) in 931.55s — Progress: 10/10 (100.0%)."
+      "timestamp": "2026-12-07 13:45:03",
+      "note": "100% REAL CPU+GPU run (`--preset small_gpu --experiment all --fresh=True`) in 2181.37s — Progress: 10/10 (100.0%)."
     }
-  ],
-  "custom_next_steps": []
+  ]
 }

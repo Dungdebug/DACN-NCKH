@@ -2,6 +2,14 @@
 torch>=2.2.0
 pyyaml>=6.0
 transformers>=4.44.0
+datasets>=3.0.0
 accelerate>=0.33.0
 pytest>=8.0.0
 numpy>=1.26.0
+
+# Document Q&A Chatbot Web App
+fastapi>=0.115.0
+uvicorn>=0.30.0
+python-multipart>=0.0.9
+pypdf>=5.0.0
+qdrant-client>=1.12.0
