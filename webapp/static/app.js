@@ -1,0 +1,1484 @@
+/* ==========================================================================
+   HOPE DocChat — Gemini / ChatGPT Style Interactive Client
+   ========================================================================== */
+
+const STORAGE_SESSIONS_KEY = "hope_docchat_sessions_v1";
+const STORAGE_THEME_KEY = "hope_docchat_theme_v1";
+const STORAGE_MODE_KEY = "hope_docchat_mode_v1";
+
+const state = {
+  sessions: [],
+  activeSessionId: null,
+  documents: [],
+  hasHiddenBuiltins: false,
+  modes: [],
+  activeMode: localStorage.getItem(STORAGE_MODE_KEY) || "hybrid_sa_cms",
+  isStreaming: false,
+  abortController: null,
+  lastGates: null,
+  selfStudyDocId: null,
+  activeView: "chat",
+  benchData: null,
+  pplLogScale: true,
+  benchTimer: null,
+};
+
+// DOM References
+const $ = (id) => document.getElementById(id);
+const sidebar = $("sidebar");
+const sidebarBackdrop = $("sidebarBackdrop");
+const toggleSidebarBtn = $("toggleSidebarBtn");
+const newChatBtn = $("newChatBtn");
+const chatHistoryList = $("chatHistoryList");
+const docList = $("docList");
+const docCountBadge = $("docCountBadge");
+const sidebarUploadBtn = $("sidebarUploadBtn");
+const clearAllDocsBtn = $("clearAllDocsBtn");
+const restoreDocsBtn = $("restoreDocsBtn");
+const hwStatusText = $("hwStatusText");
+
+const modelPickerBtn = $("modelPickerBtn");
+const activeModelLabel = $("activeModelLabel");
+const modelDropdown = $("modelDropdown");
+
+const themeToggleBtn = $("themeToggleBtn");
+const iconSun = $("iconSun");
+const iconMoon = $("iconMoon");
+const themeLabel = $("themeLabel");
+
+const chatViewport = $("chatViewport");
+const welcomeHero = $("welcomeHero");
+const messagesList = $("messagesList");
+
+const chatForm = $("chatForm");
+const promptInput = $("promptInput");
+const sendBtn = $("sendBtn");
+const sendIcon = $("sendIcon");
+const stopIcon = $("stopIcon");
+const attachBtn = $("attachBtn");
+const fileInput = $("fileInput");
+const composerScopeInfo = $("composerScopeInfo");
+
+const dropOverlay = $("dropOverlay");
+const toastEl = $("toast");
+const citationModal = $("citationModal");
+const modalDocName = $("modalDocName");
+const modalSection = $("modalSection");
+const modalContent = $("modalContent");
+const closeModalBtn = $("closeModalBtn");
+
+const inspectorPanel = $("inspectorPanel");
+const toggleInspectorBtn = $("toggleInspectorBtn");
+const closeInspectorMobileBtn = $("closeInspectorMobileBtn");
+const inspectorModeTag = $("inspectorModeTag");
+const l0BackendBadge = $("l0BackendBadge");
+const l0StatsText = $("l0StatsText");
+const rq3ModeSwitcher = $("rq3ModeSwitcher");
+const gateBar1 = $("gateBar1");
+const gateBar2 = $("gateBar2");
+const gateBar3 = $("gateBar3");
+const gateVal1 = $("gateVal1");
+const gateVal2 = $("gateVal2");
+const gateVal3 = $("gateVal3");
+const gateM0Badge = $("gateM0Badge");
+const gateInsightText = $("gateInsightText");
+const selfStudyDocSelect = $("selfStudyDocSelect");
+const selfStudyList = $("selfStudyList");
+const selfStudySecCount = $("selfStudySecCount");
+
+// ==========================================================================
+// Theme Management (Light / Dark)
+// ==========================================================================
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  localStorage.setItem(STORAGE_THEME_KEY, theme);
+  if (theme === "dark") {
+    iconSun.classList.remove("hidden");
+    iconMoon.classList.add("hidden");
+    themeLabel.textContent = "Sáng";
+  } else {
+    iconSun.classList.add("hidden");
+    iconMoon.classList.remove("hidden");
+    themeLabel.textContent = "Tối";
+  }
+}
+
+function initTheme() {
+  const saved = localStorage.getItem(STORAGE_THEME_KEY);
+  if (saved === "light" || saved === "dark") {
+    applyTheme(saved);
+  } else {
+    const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    applyTheme(prefersDark ? "dark" : "light");
+  }
+}
+
+themeToggleBtn.addEventListener("click", () => {
+  const cur = document.documentElement.getAttribute("data-theme") || "dark";
+  applyTheme(cur === "dark" ? "light" : "dark");
+});
+
+// ==========================================================================
+// Toast & Modal Helpers
+// ==========================================================================
+let toastTimer = null;
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 3000);
+}
+
+function openCitationModal(cit) {
+  modalDocName.textContent = `[${cit.index}] ${cit.doc_name}`;
+  modalSection.textContent = `${cit.section} • Độ khớp ${cit.relevance_pct}%`;
+  modalContent.textContent = cit.text;
+  citationModal.classList.remove("hidden");
+}
+
+closeModalBtn.addEventListener("click", () => citationModal.classList.add("hidden"));
+citationModal.addEventListener("click", (e) => {
+  if (e.target === citationModal) citationModal.classList.add("hidden");
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    citationModal.classList.add("hidden");
+    modelDropdown.classList.add("hidden");
+    modelPickerBtn.setAttribute("aria-expanded", "false");
+  }
+});
+
+// ==========================================================================
+// Sidebar Toggle (Desktop & Mobile)
+// ==========================================================================
+toggleSidebarBtn.addEventListener("click", () => {
+  if (window.innerWidth <= 820) {
+    sidebar.classList.toggle("mobile-open");
+    sidebarBackdrop.classList.toggle("hidden", !sidebar.classList.contains("mobile-open"));
+  } else {
+    sidebar.classList.toggle("collapsed");
+  }
+});
+
+sidebarBackdrop.addEventListener("click", () => {
+  sidebar.classList.remove("mobile-open");
+  sidebarBackdrop.classList.add("hidden");
+});
+
+// ==========================================================================
+// Model Picker Dropdown
+// ==========================================================================
+function renderModelDropdown() {
+  modelDropdown.innerHTML = "";
+  const activeObj = state.modes.find((m) => m.id === state.activeMode) || state.modes[0];
+  if (activeObj) {
+    activeModelLabel.textContent = activeObj.name;
+  }
+  state.modes.forEach((m) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "model-option" + (m.id === state.activeMode ? " active" : "");
+    btn.innerHTML = `
+      <div class="model-opt-top">
+        <span>${escapeHtml(m.name)}</span>
+        <span class="model-opt-badge">${escapeHtml(m.badge)}</span>
+      </div>
+      <div class="model-opt-desc">${escapeHtml(m.description)}</div>
+    `;
+    btn.addEventListener("click", () => {
+      state.activeMode = m.id;
+      localStorage.setItem(STORAGE_MODE_KEY, m.id);
+      renderModelDropdown();
+      syncModeSwitcherUI();
+      modelDropdown.classList.add("hidden");
+      showToast(`Đã chuyển chế độ sang ${m.name}`);
+    });
+    modelDropdown.appendChild(btn);
+  });
+}
+
+modelPickerBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const isHidden = modelDropdown.classList.toggle("hidden");
+  modelPickerBtn.setAttribute("aria-expanded", String(!isHidden));
+});
+
+document.addEventListener("click", () => {
+  modelDropdown.classList.add("hidden");
+  modelPickerBtn.setAttribute("aria-expanded", "false");
+});
+
+// ==========================================================================
+// Chat Sessions (Persisted in localStorage)
+// ==========================================================================
+function loadSessions() {
+  try {
+    const raw = localStorage.getItem(STORAGE_SESSIONS_KEY);
+    state.sessions = raw ? JSON.parse(raw) : [];
+  } catch {
+    state.sessions = [];
+  }
+  if (state.sessions.length > 0) {
+    state.activeSessionId = state.sessions[0].id;
+  }
+  renderHistory();
+  renderActiveSession();
+}
+
+function saveSessions() {
+  localStorage.setItem(STORAGE_SESSIONS_KEY, JSON.stringify(state.sessions.slice(0, 40)));
+}
+
+function getActiveSession() {
+  return state.sessions.find((s) => s.id === state.activeSessionId) || null;
+}
+
+function createNewSession(initialTitle = "Cuộc trò chuyện mới") {
+  const sess = {
+    id: "chat_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+    title: initialTitle,
+    createdAt: Date.now(),
+    messages: [],
+  };
+  state.sessions.unshift(sess);
+  state.activeSessionId = sess.id;
+  saveSessions();
+  renderHistory();
+  renderActiveSession();
+  return sess;
+}
+
+function renderHistory() {
+  chatHistoryList.innerHTML = "";
+  if (state.sessions.length === 0) {
+    const empty = document.createElement("div");
+    empty.style.cssText = "font-size:12px;color:var(--text-muted);padding:6px;";
+    empty.textContent = "Chưa có lịch sử trò chuyện";
+    chatHistoryList.appendChild(empty);
+    return;
+  }
+
+  state.sessions.forEach((sess) => {
+    const row = document.createElement("div");
+    row.className = "history-item" + (sess.id === state.activeSessionId ? " active" : "");
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "history-title";
+    titleSpan.textContent = sess.title;
+    row.appendChild(titleSpan);
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "history-del";
+    delBtn.title = "Xóa cuộc trò chuyện";
+    delBtn.textContent = "×";
+    delBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.sessions = state.sessions.filter((s) => s.id !== sess.id);
+      if (state.activeSessionId === sess.id) {
+        state.activeSessionId = state.sessions[0]?.id || null;
+      }
+      saveSessions();
+      renderHistory();
+      renderActiveSession();
+    });
+    row.appendChild(delBtn);
+
+    row.addEventListener("click", () => {
+      state.activeSessionId = sess.id;
+      renderHistory();
+      renderActiveSession();
+      if (window.innerWidth <= 820) {
+        sidebar.classList.remove("mobile-open");
+        sidebarBackdrop.classList.add("hidden");
+      }
+    });
+    chatHistoryList.appendChild(row);
+  });
+}
+
+newChatBtn.addEventListener("click", () => {
+  if (state.isStreaming) return;
+  state.activeSessionId = null;
+  renderHistory();
+  renderActiveSession();
+  promptInput.focus();
+});
+
+// ==========================================================================
+// Documents Management (Load, Toggle, Upload, Delete)
+// ==========================================================================
+async function fetchHealthAndDocs() {
+  try {
+    const [hRes, dRes] = await Promise.all([fetch("/api/health"), fetch("/api/documents")]);
+    const hData = await hRes.json();
+    const dData = await dRes.json();
+
+    state.modes = hData.modes || [];
+    state.documents = dData.documents || [];
+    state.hasHiddenBuiltins = Boolean(dData.has_hidden_builtins);
+
+    const gpuLabel = hData.hardware?.cuda_available
+      ? hData.hardware.device_name.replace("NVIDIA GeForce ", "")
+      : "CPU";
+    hwStatusText.textContent = `${gpuLabel} • ${dData.total_chunks} đoạn văn`;
+
+    if (l0BackendBadge && l0StatsText) {
+      const vec = hData.storage_l0?.vector_store || {};
+      const sql = hData.storage_l0?.sqlite || {};
+      l0BackendBadge.textContent = vec.backend || "local";
+      const vecCount = vec.count ?? 0;
+      const vecDim = vec.dim ?? 384;
+      const snapCount = sql.snapshots ?? 0;
+      const msgCount = sql.chat_messages ?? 0;
+      l0StatsText.textContent = `Vector: ${vecCount} mục (${vecDim}-d) • Snapshots: ${snapCount} • Lịch sử SQLite: ${msgCount} tin`;
+    }
+
+    renderModelDropdown();
+    syncModeSwitcherUI();
+    renderDocuments();
+    populateSelfStudySelect();
+  } catch (err) {
+    hwStatusText.textContent = "Mất kết nối server";
+  }
+}
+
+function renderDocuments() {
+  docList.innerHTML = "";
+  const enabledCount = state.documents.filter((d) => d.enabled).length;
+  docCountBadge.textContent = `${enabledCount}/${state.documents.length}`;
+  composerScopeInfo.textContent = `Đang tra cứu trên ${enabledCount} tài liệu • Nhấn Enter để gửi, Shift+Enter xuống dòng`;
+
+  clearAllDocsBtn.classList.toggle("hidden", state.documents.length === 0);
+  restoreDocsBtn.classList.toggle("hidden", !state.hasHiddenBuiltins);
+
+  if (state.documents.length === 0) {
+    const empty = document.createElement("div");
+    empty.style.cssText = "font-size:12px;color:var(--text-muted);padding:8px 6px;line-height:1.5;";
+    empty.textContent = "Kho tài liệu đang trống. Bấm 'Tải lên' để nạp tệp mới hoặc 'Khôi phục' tài liệu gốc.";
+    docList.appendChild(empty);
+    return;
+  }
+
+  state.documents.forEach((doc) => {
+    const item = document.createElement("div");
+    item.className = "doc-item";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = doc.enabled;
+    cb.addEventListener("change", async () => {
+      doc.enabled = cb.checked;
+      renderDocuments();
+      await fetch(`/api/documents/${encodeURIComponent(doc.doc_id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: cb.checked }),
+      });
+    });
+
+    const meta = document.createElement("div");
+    meta.className = "doc-meta";
+    meta.innerHTML = `
+      <div class="doc-name" title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</div>
+      <div class="doc-sub">${doc.num_chunks} đoạn • ${doc.category === "uploaded" ? "Tải lên" : "Sẵn có"}</div>
+    `;
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "doc-del-btn";
+    del.title = "Xóa tài liệu khỏi kho";
+    del.innerHTML = `
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <polyline points="3 6 5 6 21 6"/>
+        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+        <path d="M10 11v6M14 11v6"/>
+        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+      </svg>
+    `;
+    del.addEventListener("click", async () => {
+      const ok = window.confirm(`Xóa tài liệu "${doc.name}" khỏi kho hỏi đáp?`);
+      if (!ok) return;
+      const res = await fetch(`/api/documents/${encodeURIComponent(doc.doc_id)}`, { method: "DELETE" });
+      if (res.ok) {
+        showToast(`Đã xóa "${doc.name}"`);
+        await fetchHealthAndDocs();
+      } else {
+        showToast("Không thể xóa tài liệu này.");
+      }
+    });
+
+    item.appendChild(cb);
+    item.appendChild(meta);
+    item.appendChild(del);
+    docList.appendChild(item);
+  });
+}
+
+clearAllDocsBtn.addEventListener("click", async () => {
+  if (state.documents.length === 0) return;
+  const ok = window.confirm(`Bạn có chắc muốn xóa toàn bộ ${state.documents.length} tài liệu khỏi kho hỏi đáp?`);
+  if (!ok) return;
+  const res = await fetch("/api/documents", { method: "DELETE" });
+  if (res.ok) {
+    showToast("Đã xóa toàn bộ tài liệu khỏi kho.");
+    await fetchHealthAndDocs();
+  }
+});
+
+restoreDocsBtn.addEventListener("click", async () => {
+  const res = await fetch("/api/documents/restore", { method: "POST" });
+  if (res.ok) {
+    const data = await res.json();
+    showToast(`Đã khôi phục ${data.restored_count} tài liệu mặc định.`);
+    await fetchHealthAndDocs();
+  }
+});
+
+async function handleUploadFiles(files) {
+  if (!files || files.length === 0) return;
+  for (const file of files) {
+    const fd = new FormData();
+    fd.append("file", file);
+    showToast(`Đang nạp tài liệu "${file.name}"...`);
+    try {
+      const res = await fetch("/api/documents/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(`Lỗi: ${data.detail || "Không thể tải lên"}`);
+      } else {
+        showToast(`Đã nạp "${data.document.name}" (${data.document.num_chunks} đoạn)`);
+        await fetchHealthAndDocs();
+      }
+    } catch {
+      showToast(`Lỗi mạng khi tải "${file.name}"`);
+    }
+  }
+}
+
+attachBtn.addEventListener("click", () => fileInput.click());
+sidebarUploadBtn.addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", () => {
+  handleUploadFiles(fileInput.files);
+  fileInput.value = "";
+});
+
+// Drag & Drop across entire window
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => {
+  e.preventDefault();
+  dragDepth++;
+  dropOverlay.classList.remove("hidden");
+});
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropOverlay.classList.add("hidden");
+});
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  dropOverlay.classList.add("hidden");
+  if (e.dataTransfer?.files?.length) {
+    handleUploadFiles(e.dataTransfer.files);
+  }
+});
+
+// ==========================================================================
+// Clean Lightweight Markdown Renderer (Tables, Code Blocks, Headings, Lists)
+// ==========================================================================
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderInlineMarkdown(text) {
+  let s = escapeHtml(text);
+  // Inline code
+  s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+  // Bold + italic
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  return s;
+}
+
+function renderMarkdown(md) {
+  if (!md) return "";
+  const codeBlocks = [];
+  let text = md.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre><code>${escapeHtml(code.trimEnd())}</code></pre>`);
+    return `@@CODEBLOCK_${idx}@@`;
+  });
+
+  const lines = text.split("\n");
+  const out = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    // Code block placeholder
+    const cbMatch = trimmed.match(/^@@CODEBLOCK_(\d+)@@$/);
+    if (cbMatch) {
+      out.push(codeBlocks[Number(cbMatch[1])]);
+      i++;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^---+$/.test(trimmed)) {
+      out.push("<hr />");
+      i++;
+      continue;
+    }
+
+    // Headings
+    const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (hMatch) {
+      const lvl = hMatch[1].length;
+      out.push(`<h${lvl}>${renderInlineMarkdown(hMatch[2])}</h${lvl}>`);
+      i++;
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith(">")) {
+      const bqLines = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        bqLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i++;
+      }
+      out.push(`<blockquote>${renderInlineMarkdown(bqLines.join(" "))}</blockquote>`);
+      continue;
+    }
+
+    // Markdown Table
+    if (trimmed.startsWith("|") && i + 1 < lines.length && lines[i + 1].trim().startsWith("|") && lines[i + 1].includes("---")) {
+      const headers = trimmed.split("|").slice(1, -1).map((c) => c.trim());
+      i += 2; // skip header + separator
+      const rows = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        rows.push(lines[i].trim().split("|").slice(1, -1).map((c) => c.trim()));
+        i++;
+      }
+      const thHtml = headers.map((h) => `<th>${renderInlineMarkdown(h)}</th>`).join("");
+      const trHtml = rows
+        .map((r) => `<tr>${r.map((c) => `<td>${renderInlineMarkdown(c)}</td>`).join("")}</tr>`)
+        .join("");
+      out.push(`<div class="table-wrap"><table><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></div>`);
+      continue;
+    }
+
+    // Unordered list
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${renderInlineMarkdown(lines[i].trim().replace(/^[-*•]\s+/, ""))}</li>`);
+        i++;
+      }
+      out.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+
+    // Ordered list
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(`<li>${renderInlineMarkdown(lines[i].trim().replace(/^\d+\.\s+/, ""))}</li>`);
+        i++;
+      }
+      out.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+
+    // Paragraph
+    const pLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !lines[i].trim().startsWith("#") &&
+      !lines[i].trim().startsWith(">") &&
+      !lines[i].trim().startsWith("|") &&
+      !/^[-*•]\s+/.test(lines[i].trim()) &&
+      !/^\d+\.\s+/.test(lines[i].trim()) &&
+      !/^---+$/.test(lines[i].trim())
+    ) {
+      pLines.push(lines[i].trim());
+      i++;
+    }
+    out.push(`<p>${renderInlineMarkdown(pLines.join(" "))}</p>`);
+  }
+
+  return out.join("");
+}
+
+// ==========================================================================
+// Rendering Messages
+// ==========================================================================
+function renderActiveSession() {
+  const sess = getActiveSession();
+  messagesList.innerHTML = "";
+
+  if (!sess || sess.messages.length === 0) {
+    welcomeHero.classList.remove("hidden");
+    messagesList.classList.add("hidden");
+    return;
+  }
+
+  welcomeHero.classList.add("hidden");
+  messagesList.classList.remove("hidden");
+
+  sess.messages.forEach((msg, idx) => {
+    messagesList.appendChild(createMessageNode(msg, idx));
+  });
+  scrollToBottom();
+}
+
+function createMessageNode(msg, msgIdx) {
+  const row = document.createElement("div");
+  row.className = `msg-row ${msg.role}`;
+
+  if (msg.role === "user") {
+    const bubble = document.createElement("div");
+    bubble.className = "user-bubble";
+    bubble.textContent = msg.content;
+    row.appendChild(bubble);
+    return row;
+  }
+
+  const avatar = document.createElement("div");
+  avatar.className = "assistant-avatar";
+  avatar.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`;
+
+  const body = document.createElement("div");
+  body.className = "assistant-body";
+
+  const mdDiv = document.createElement("div");
+  mdDiv.className = "md-content";
+  if (msg.loading) {
+    mdDiv.innerHTML = `<div class="typing-dots"><span></span><span></span><span></span></div>`;
+  } else {
+    mdDiv.innerHTML = renderMarkdown(msg.content);
+  }
+  body.appendChild(mdDiv);
+
+  // Inline Gate Activation bar (RQ2) under each assistant reply
+  if (msg.gate_activations) {
+    const g = msg.gate_activations;
+    const gBar = document.createElement("div");
+    gBar.className = "inline-gate-pill";
+    gBar.innerHTML = `
+      <span><i class="gate-dot g1"></i>Mức 1 (Đoạn): <b>${g.g1_paragraph_pct}%</b></span>
+      <span><i class="gate-dot g2"></i>Mức 2 (Mục): <b>${g.g2_section_pct}%</b></span>
+      <span><i class="gate-dot g3"></i>Mức 3 (Tài liệu): <b>${g.g3_document_pct}%</b></span>
+    `;
+    body.appendChild(gBar);
+  }
+
+  // Citations chips
+  if (msg.citations && msg.citations.length > 0) {
+    const bar = document.createElement("div");
+    bar.className = "citations-bar";
+    msg.citations.forEach((cit) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "citation-chip";
+      chip.innerHTML = `
+        <span class="cit-num">[${cit.index}]</span>
+        <span class="cit-label">${escapeHtml(cit.section)}</span>
+      `;
+      chip.title = `${cit.doc_name} — ${cit.section} (${cit.relevance_pct}%)`;
+      chip.addEventListener("click", () => openCitationModal(cit));
+      bar.appendChild(chip);
+    });
+    body.appendChild(bar);
+  }
+
+  // Footer actions (Copy, Regenerate, Telemetry)
+  if (!msg.loading && msg.content) {
+    const actions = document.createElement("div");
+    actions.className = "msg-actions";
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "msg-action-btn";
+    copyBtn.textContent = "Sao chép";
+    copyBtn.addEventListener("click", () => {
+      navigator.clipboard?.writeText(msg.content);
+      showToast("Đã sao chép câu trả lời");
+    });
+    actions.appendChild(copyBtn);
+
+    if (msgIdx > 0) {
+      const regenBtn = document.createElement("button");
+      regenBtn.type = "button";
+      regenBtn.className = "msg-action-btn";
+      regenBtn.textContent = "Tạo lại";
+      regenBtn.addEventListener("click", () => {
+        const sess = getActiveSession();
+        const prevUser = sess?.messages[msgIdx - 1];
+        if (prevUser && prevUser.role === "user" && !state.isStreaming) {
+          sess.messages = sess.messages.slice(0, msgIdx);
+          saveSessions();
+          renderActiveSession();
+          streamAnswer(prevUser.content, sess);
+        }
+      });
+      actions.appendChild(regenBtn);
+    }
+
+    if (msg.telemetry) {
+      const tag = document.createElement("span");
+      tag.className = "telemetry-tag";
+      const t = msg.telemetry;
+      if (t.cms_stream_ppl) {
+        tag.textContent = `${t.engine} • CMS PPL: ${t.cms_stream_ppl} • ${t.latency_sec}s`;
+      } else {
+        tag.textContent = `${t.engine || "CMS-RAG"} • ${t.latency_sec ?? 0}s`;
+      }
+      actions.appendChild(tag);
+    }
+
+    body.appendChild(actions);
+  }
+
+  row.appendChild(avatar);
+  row.appendChild(body);
+  return row;
+}
+
+function scrollToBottom() {
+  chatViewport.scrollTop = chatViewport.scrollHeight;
+}
+
+// ==========================================================================
+// Streaming Q&A Request
+// ==========================================================================
+function setStreamingUI(streaming) {
+  state.isStreaming = streaming;
+  sendIcon.classList.toggle("hidden", streaming);
+  stopIcon.classList.toggle("hidden", !streaming);
+  sendBtn.disabled = streaming ? false : !promptInput.value.trim();
+  sendBtn.title = streaming ? "Dừng tạo" : "Gửi câu hỏi";
+}
+
+async function sendPrompt(text) {
+  const query = text.trim();
+  if (!query || state.isStreaming) return;
+
+  let sess = getActiveSession();
+  if (!sess) {
+    sess = createNewSession(query.slice(0, 48));
+  } else if (sess.messages.length === 0) {
+    sess.title = query.slice(0, 48);
+  }
+
+  sess.messages.push({ role: "user", content: query });
+  saveSessions();
+  renderHistory();
+  renderActiveSession();
+
+  promptInput.value = "";
+  autoResizeTextarea();
+  await streamAnswer(query, sess);
+}
+
+async function streamAnswer(query, sess) {
+  const assistantMsg = {
+    role: "assistant",
+    content: "",
+    citations: [],
+    telemetry: null,
+    gate_activations: null,
+    loading: true,
+  };
+  sess.messages.push(assistantMsg);
+  renderActiveSession();
+
+  setStreamingUI(true);
+  state.abortController = new AbortController();
+
+  const activeDocIds = state.documents.filter((d) => d.enabled).map((d) => d.doc_id);
+
+  try {
+    const res = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: state.abortController.signal,
+      body: JSON.stringify({
+        query,
+        mode: state.activeMode,
+        top_k: 5,
+        active_doc_ids: activeDocIds,
+      }),
+    });
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || `HTTP ${res.status}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    const msgNodes = messagesList.querySelectorAll(".msg-row.assistant");
+    const liveMd = msgNodes[msgNodes.length - 1]?.querySelector(".md-content");
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const events = buffer.split("\n\n");
+      buffer = events.pop() || "";
+
+      for (const evt of events) {
+        if (!evt.startsWith("data: ")) continue;
+        const payload = JSON.parse(evt.slice(6));
+        if (payload.type === "meta") {
+          assistantMsg.citations = payload.citations || [];
+          assistantMsg.telemetry = payload.telemetry || null;
+          assistantMsg.gate_activations = payload.gate_activations || null;
+          assistantMsg.loading = false;
+          if (payload.gate_activations) {
+            renderGateVisualizer(payload.gate_activations);
+          }
+        } else if (payload.type === "delta") {
+          assistantMsg.loading = false;
+          assistantMsg.content += payload.content;
+          if (liveMd) {
+            liveMd.innerHTML = renderMarkdown(assistantMsg.content);
+            scrollToBottom();
+          }
+        }
+      }
+    }
+  } catch (err) {
+    assistantMsg.loading = false;
+    if (err.name === "AbortError") {
+      assistantMsg.content += "\n\n*(Đã dừng tạo phản hồi.)*";
+    } else {
+      assistantMsg.content = `Đã xảy ra lỗi khi truy vấn: \`${err.message}\``;
+    }
+  } finally {
+    assistantMsg.loading = false;
+    state.abortController = null;
+    setStreamingUI(false);
+    saveSessions();
+    renderActiveSession();
+  }
+}
+
+// ==========================================================================
+// Composer & Suggestion Events
+// ==========================================================================
+function autoResizeTextarea() {
+  promptInput.style.height = "auto";
+  promptInput.style.height = Math.min(promptInput.scrollHeight, 170) + "px";
+  if (!state.isStreaming) {
+    sendBtn.disabled = !promptInput.value.trim();
+  }
+}
+
+promptInput.addEventListener("input", autoResizeTextarea);
+
+promptInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    if (!state.isStreaming && promptInput.value.trim()) {
+      sendPrompt(promptInput.value);
+    }
+  }
+});
+
+chatForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (state.isStreaming && state.abortController) {
+    state.abortController.abort();
+    return;
+  }
+  sendPrompt(promptInput.value);
+});
+
+document.querySelectorAll(".suggestion-card").forEach((card) => {
+  card.addEventListener("click", () => {
+    const prompt = card.getAttribute("data-prompt");
+    if (prompt) sendPrompt(prompt);
+  });
+});
+
+// ==========================================================================
+// SA-CMS Inspector: Gate Visualizer (RQ2), Mode Switcher (RQ3), Self-Study QA
+// ==========================================================================
+const MODE_LABELS = {
+  full_context: "Full Context",
+  pure_sa_cms: "Pure SA-CMS Memory",
+  hybrid_sa_cms: "Hybrid SA-CMS + RAG",
+  hope_smollm: "SmolLM2 + HOPE-CMS",
+  cms_rag: "Hybrid SA-CMS + RAG",
+};
+
+function syncModeSwitcherUI() {
+  const effective = state.activeMode === "cms_rag" ? "hybrid_sa_cms" : state.activeMode;
+  if (inspectorModeTag) {
+    inspectorModeTag.textContent = MODE_LABELS[effective] || effective;
+  }
+  if (!rq3ModeSwitcher) return;
+  rq3ModeSwitcher.querySelectorAll(".rq3-mode-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-mode") === effective);
+  });
+}
+
+if (rq3ModeSwitcher) {
+  rq3ModeSwitcher.querySelectorAll(".rq3-mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = btn.getAttribute("data-mode");
+      if (!m) return;
+      state.activeMode = m;
+      localStorage.setItem(STORAGE_MODE_KEY, m);
+      syncModeSwitcherUI();
+      renderModelDropdown();
+      showToast(`Đã chuyển chế độ RQ3 sang ${MODE_LABELS[m] || m}`);
+    });
+  });
+}
+
+if (toggleInspectorBtn && inspectorPanel) {
+  toggleInspectorBtn.addEventListener("click", () => {
+    if (window.innerWidth <= 1260) {
+      inspectorPanel.classList.toggle("force-open");
+    } else {
+      inspectorPanel.classList.toggle("collapsed");
+    }
+  });
+}
+
+if (closeInspectorMobileBtn && inspectorPanel) {
+  closeInspectorMobileBtn.addEventListener("click", () => {
+    inspectorPanel.classList.remove("force-open");
+  });
+}
+
+function renderGateVisualizer(g) {
+  if (!g || !gateBar1) return;
+  state.lastGates = g;
+  const g1 = Number(g.g1_paragraph_pct || 0);
+  const g2 = Number(g.g2_section_pct || 0);
+  const g3 = Number(g.g3_document_pct || 0);
+
+  gateBar1.style.width = `${g1}%`;
+  gateBar2.style.width = `${g2}%`;
+  gateBar3.style.width = `${g3}%`;
+  gateVal1.textContent = `${g1}%`;
+  gateVal2.textContent = `${g2}%`;
+  gateVal3.textContent = `${g3}%`;
+
+  if (g.m0_evidence_active) {
+    gateM0Badge.textContent = `Mức 0: Bật (${g.m0_top_relevance_pct}%)`;
+  } else {
+    gateM0Badge.textContent = "Mức 0: Tắt";
+  }
+
+  if (g3 >= g1 && g3 >= g2) {
+    gateInsightText.textContent = `Cổng Mức 3 (g₃ = ${g3}%) chiếm ưu thế → truy vấn thiên về tổng hợp toàn tài liệu.`;
+  } else if (g2 >= g1 && g2 >= g3) {
+    gateInsightText.textContent = `Cổng Mức 2 (g₂ = ${g2}%) chiếm ưu thế → truy vấn tập trung ở cấp Mục / Bảng / Phương pháp.`;
+  } else {
+    gateInsightText.textContent = `Cổng Mức 1 (g₁ = ${g1}%) & trích xuất cục bộ chiếm ưu thế → truy vấn hỏi chi tiết cụ thể.`;
+  }
+}
+
+function populateSelfStudySelect() {
+  if (!selfStudyDocSelect) return;
+  const prev = state.selfStudyDocId;
+  selfStudyDocSelect.innerHTML = "";
+  if (state.documents.length === 0) {
+    selfStudyDocSelect.innerHTML = `<option value="">Chưa có tài liệu</option>`;
+    selfStudyList.innerHTML = `<div class="self-study-empty">Tải lên tài liệu để xem Self-Study QA Log.</div>`;
+    selfStudySecCount.textContent = "0 mục";
+    return;
+  }
+  state.documents.forEach((doc) => {
+    const opt = document.createElement("option");
+    opt.value = doc.doc_id;
+    opt.textContent = doc.name;
+    selfStudyDocSelect.appendChild(opt);
+  });
+  const targetId = state.documents.some((d) => d.doc_id === prev) ? prev : state.documents[0].doc_id;
+  selfStudyDocSelect.value = targetId;
+  state.selfStudyDocId = targetId;
+  loadSelfStudyForDoc(targetId);
+}
+
+async function loadSelfStudyForDoc(docId) {
+  if (!docId || !selfStudyList) return;
+  selfStudyList.innerHTML = `<div class="self-study-empty">Đang tải câu hỏi tự sinh...</div>`;
+  try {
+    const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/self-study`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    selfStudySecCount.textContent = `${data.total_sections || 0} mục`;
+    selfStudyList.innerHTML = "";
+    if (!data.sections || data.sections.length === 0) {
+      selfStudyList.innerHTML = `<div class="self-study-empty">Tài liệu chưa có mục cấu trúc nào.</div>`;
+      return;
+    }
+    data.sections.forEach((sec, idx) => {
+      const wrap = document.createElement("div");
+      wrap.className = "ss-section-item";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ss-section-btn";
+      btn.innerHTML = `<span>${sec.section_index}. ${escapeHtml(sec.section_title)}</span><span>(${sec.qa_pairs.length} QA)</span>`;
+
+      const qaBody = document.createElement("div");
+      qaBody.className = "ss-qa-body" + (idx === 0 ? "" : " hidden");
+      sec.qa_pairs.forEach((qa) => {
+        const item = document.createElement("div");
+        item.className = "ss-qa-item";
+        const isLow = qa.quality_flag !== "ok";
+        item.innerHTML = `
+          <div class="ss-qa-head">
+            <span class="ss-lvl-badge">${escapeHtml(qa.level_label)}</span>
+            <span class="ss-qual-badge ${isLow ? "low" : ""}">Chất lượng: ${qa.quality_pct}%${isLow ? " • Cảnh báo" : ""}</span>
+          </div>
+          <div class="ss-qa-q">Q: ${escapeHtml(qa.question)}</div>
+          <div class="ss-qa-a">A: ${escapeHtml(qa.answer)}</div>
+        `;
+        qaBody.appendChild(item);
+      });
+
+      btn.addEventListener("click", () => qaBody.classList.toggle("hidden"));
+      wrap.appendChild(btn);
+      wrap.appendChild(qaBody);
+      selfStudyList.appendChild(wrap);
+    });
+  } catch (err) {
+    selfStudyList.innerHTML = `<div class="self-study-empty">Không tải được Self-Study QA: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+if (selfStudyDocSelect) {
+  selfStudyDocSelect.addEventListener("change", () => {
+    state.selfStudyDocId = selfStudyDocSelect.value;
+    loadSelfStudyForDoc(state.selfStudyDocId);
+  });
+}
+
+// ==========================================================================
+// Live Comparison Dashboard: BaselineHOPE vs StructHOPE (100% Real Data)
+// ==========================================================================
+const viewSwitcher = $("viewSwitcher");
+const benchmarkView = $("benchmarkView");
+const benchTabPulse = $("benchTabPulse");
+const benchLivePill = $("benchLivePill");
+const benchUpdatedAt = $("benchUpdatedAt");
+const benchRefreshBtn = $("benchRefreshBtn");
+const benchAutoRefresh = $("benchAutoRefresh");
+const pplScaleLogBtn = $("pplScaleLogBtn");
+const pplScaleLinearBtn = $("pplScaleLinearBtn");
+const chartValPpl = $("chartValPpl");
+const chartTrainLoss = $("chartTrainLoss");
+const chartTooltip = $("chartTooltip");
+const benchMilestonesBody = $("benchMilestonesBody");
+const benchMilestoneCount = $("benchMilestoneCount");
+const benchAblationGrid = $("benchAblationGrid");
+
+function setActiveView(view) {
+  state.activeView = view;
+  const isBench = view === "benchmark";
+  document.querySelector(".app-shell")?.classList.toggle("bench-active", isBench);
+  chatViewport.classList.toggle("hidden", isBench);
+  document.querySelector(".composer-wrap")?.classList.toggle("hidden", isBench);
+  if (benchmarkView) benchmarkView.classList.toggle("hidden", !isBench);
+  if (viewSwitcher) {
+    viewSwitcher.querySelectorAll(".view-tab-btn").forEach((btn) => {
+      const active = btn.getAttribute("data-view") === view;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+  }
+  if (isBench) {
+    fetchBenchmarkCompare();
+  }
+}
+
+if (viewSwitcher) {
+  viewSwitcher.querySelectorAll(".view-tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const v = btn.getAttribute("data-view");
+      if (v) setActiveView(v);
+    });
+  });
+}
+
+function formatEta(sec) {
+  if (!sec || sec <= 0) return "Hoàn tất";
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return h > 0 ? `~${h}g ${m}p` : `~${m} phút`;
+}
+
+function statusBadgeMeta(st) {
+  if (st === "completed") return { label: "Hoàn tất 100%", cls: "ok" };
+  if (st === "running") return { label: "LIVE • Đang train", cls: "live" };
+  if (st === "paused") return { label: "Tạm dừng", cls: "warn" };
+  return { label: "Chưa chạy", cls: "" };
+}
+
+function renderDualSvgChart(hostEl, seriesBase, seriesStruct, opts) {
+  if (!hostEl) return;
+  const allPts = [...seriesBase, ...seriesStruct];
+  if (allPts.length === 0) {
+    hostEl.innerHTML = `<div class="self-study-empty" style="padding:40px 0;text-align:center;">Chưa có dữ liệu log thực tế.</div>`;
+    return;
+  }
+
+  const W = 600, H = 260;
+  const pad = { top: 16, right: 18, bottom: 30, left: 50 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+
+  const maxX = Math.max(100, ...allPts.map((p) => p.x));
+  const rawYs = allPts.map((p) => p.y).filter((v) => Number.isFinite(v) && v > 0);
+  const useLog = Boolean(opts.logScale);
+  const yTransform = (v) => (useLog ? Math.log10(Math.max(1, v)) : v);
+  const tyVals = rawYs.map(yTransform);
+  const minTY = Math.min(...tyVals);
+  const maxTY = Math.max(...tyVals);
+  const spanTY = Math.max(1e-6, maxTY - minTY);
+  const padMinTY = minTY - spanTY * 0.06;
+  const padMaxTY = maxTY + spanTY * 0.08;
+
+  const sx = (x) => pad.left + (x / maxX) * plotW;
+  const sy = (y) => pad.top + plotH - ((yTransform(y) - padMinTY) / Math.max(1e-6, padMaxTY - padMinTY)) * plotH;
+
+  const buildPath = (pts) =>
+    pts.map((p, i) => `${i === 0 ? "M" : "L"}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ");
+
+  const buildArea = (pts) => {
+    if (pts.length < 2) return "";
+    const baseY = (pad.top + plotH).toFixed(1);
+    return `${buildPath(pts)} L${sx(pts[pts.length - 1].x).toFixed(1)},${baseY} L${sx(pts[0].x).toFixed(1)},${baseY} Z`;
+  };
+
+  const yTicks = 4;
+  let gridHtml = "";
+  for (let i = 0; i <= yTicks; i++) {
+    const frac = i / yTicks;
+    const ty = padMinTY + frac * (padMaxTY - padMinTY);
+    const val = useLog ? Math.pow(10, ty) : ty;
+    const yPos = pad.top + plotH - frac * plotH;
+    const label = val >= 100 ? Math.round(val) : val >= 10 ? val.toFixed(1) : val.toFixed(2);
+    gridHtml += `<line class="chart-grid-line" x1="${pad.left}" y1="${yPos.toFixed(1)}" x2="${W - pad.right}" y2="${yPos.toFixed(1)}" />`;
+    gridHtml += `<text class="chart-axis-text" x="${pad.left - 8}" y="${(yPos + 3).toFixed(1)}" text-anchor="end">${label}</text>`;
+  }
+
+  [0, 20, 40, 60, 80, 100].forEach((m) => {
+    const xPos = sx(m);
+    gridHtml += `<text class="chart-axis-text" x="${xPos.toFixed(1)}" y="${H - 6}" text-anchor="middle">${m}M</text>`;
+  });
+
+  const basePath = buildPath(seriesBase);
+  const structPath = buildPath(seriesStruct);
+  const gradIdBase = `gBase_${opts.id}`;
+  const gradIdStruct = `gStruct_${opts.id}`;
+
+  let dotsHtml = "";
+  if (opts.interactive) {
+    seriesBase.forEach((p, idx) => {
+      dotsHtml += `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="3.2" fill="var(--base-color)" opacity="0.85" class="chart-pt" data-series="BaselineHOPE" data-step="${p.step}" data-tok="${p.x}" data-val="${p.y}" />`;
+    });
+    seriesStruct.forEach((p, idx) => {
+      dotsHtml += `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="3.8" fill="var(--struct-color)" stroke="var(--bg-elevated)" stroke-width="1.2" class="chart-pt" data-series="StructHOPE" data-step="${p.step}" data-tok="${p.x}" data-val="${p.y}" />`;
+    });
+  }
+
+  hostEl.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${escapeHtml(opts.ariaLabel)}">
+      <defs>
+        <linearGradient id="${gradIdBase}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.0"/>
+        </linearGradient>
+        <linearGradient id="${gradIdStruct}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#10b981" stop-opacity="0.28"/>
+          <stop offset="100%" stop-color="#10b981" stop-opacity="0.0"/>
+        </linearGradient>
+      </defs>
+      ${gridHtml}
+      ${seriesBase.length > 1 ? `<path d="${buildArea(seriesBase)}" fill="url(#${gradIdBase})" />` : ""}
+      ${seriesStruct.length > 1 ? `<path d="${buildArea(seriesStruct)}" fill="url(#${gradIdStruct})" />` : ""}
+      ${basePath ? `<path d="${basePath}" fill="none" stroke="var(--base-color)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />` : ""}
+      ${structPath ? `<path d="${structPath}" fill="none" stroke="var(--struct-color)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />` : ""}
+      ${dotsHtml}
+    </svg>
+  `;
+
+  if (opts.interactive && chartTooltip) {
+    hostEl.querySelectorAll(".chart-pt").forEach((pt) => {
+      pt.addEventListener("mouseenter", (e) => {
+        const s = pt.getAttribute("data-series");
+        const step = pt.getAttribute("data-step");
+        const tok = pt.getAttribute("data-tok");
+        const val = pt.getAttribute("data-val");
+        chartTooltip.innerHTML = `<strong>${s}</strong> • Step ${step}<br/>${tok}M tokens • Val PPL: <b>${val}</b>`;
+        chartTooltip.classList.remove("hidden");
+      });
+      pt.addEventListener("mousemove", (e) => {
+        const rect = hostEl.getBoundingClientRect();
+        const x = Math.min(rect.width - 190, Math.max(8, e.clientX - rect.left + 12));
+        const y = Math.max(8, e.clientY - rect.top - 42);
+        chartTooltip.style.left = `${x}px`;
+        chartTooltip.style.top = `${y}px`;
+      });
+      pt.addEventListener("mouseleave", () => chartTooltip.classList.add("hidden"));
+    });
+  }
+}
+
+function renderBenchmarkDashboard(data) {
+  if (!data) return;
+  state.benchData = data;
+  const b = data.baseline || {};
+  const s = data.struct_hope || {};
+  const same = data.same_step_latest;
+  const cap = data.vram_cap_mb || 3072;
+
+  const isLive = s.status === "running";
+  if (benchTabPulse) benchTabPulse.classList.toggle("hidden", !isLive);
+  if (benchLivePill) {
+    benchLivePill.textContent = isLive
+      ? `LIVE • StructHOPE Step ${s.latest?.step ?? 0} / 9,766 (${s.progress_pct ?? 0}%)`
+      : s.status === "completed"
+        ? "HOÀN TẤT 100M TOKENS • SẴN SÀNG ĐỐI CHIẾU"
+        : `Trạng thái: ${s.status || "chưa rõ"}`;
+  }
+  if (benchUpdatedAt && s.latest?.timestamp) {
+    benchUpdatedAt.textContent = `Cập nhật log: ${new Date(s.latest.timestamp).toLocaleTimeString("vi-VN")}`;
+  }
+
+  // KPI 1: BaselineHOPE
+  const bm = statusBadgeMeta(b.status);
+  const kBaseSt = $("kpiBaseStatus");
+  if (kBaseSt) { kBaseSt.textContent = bm.label; kBaseSt.className = `kpi-status-badge ${bm.cls}`; }
+  if ($("kpiBasePpl")) $("kpiBasePpl").textContent = b.best_val ? `${b.best_val.val_ppl}` : "—";
+  if ($("kpiBaseBar")) $("kpiBaseBar").style.width = `${b.progress_pct || 0}%`;
+  if ($("kpiBaseFoot")) {
+    $("kpiBaseFoot").textContent = b.exists
+      ? `${b.latest.tokens_m}M / 100M tok • Loss ${b.best_val?.val_loss ?? "—"} • ${b.avg_tok_per_sec} tok/s`
+      : "Chưa có baseline_hope_train_log.jsonl";
+  }
+
+  // KPI 2: StructHOPE
+  const sm = statusBadgeMeta(s.status);
+  const kStructSt = $("kpiStructStatus");
+  if (kStructSt) { kStructSt.textContent = sm.label; kStructSt.className = `kpi-status-badge ${sm.cls}`; }
+  if ($("kpiStructPpl")) $("kpiStructPpl").textContent = s.latest_val ? `${s.latest_val.val_ppl}` : "—";
+  if ($("kpiStructBar")) $("kpiStructBar").style.width = `${s.progress_pct || 0}%`;
+  if ($("kpiStructFoot")) {
+    const etaStr = s.status === "running" ? ` • ETA ${formatEta(s.eta_sec)}` : "";
+    $("kpiStructFoot").textContent = s.exists
+      ? `${s.latest.tokens_m}M / 100M tok • ${s.recent_tok_per_sec} tok/s${etaStr}`
+      : "Chưa có struct_hope_train_log.jsonl";
+  }
+
+  // KPI 3: Same-Step Fair Comparison
+  const kDelta = $("kpiDeltaPpl");
+  if (same) {
+    if ($("kpiSameStepBadge")) $("kpiSameStepBadge").textContent = `Step ${same.step} (${same.tokens_m}M)`;
+    const sign = same.delta_ppl > 0 ? "+" : "";
+    if (kDelta) {
+      kDelta.textContent = `${sign}${same.delta_ppl} (${sign}${same.delta_ppl_pct}%)`;
+      kDelta.className = "kpi-big " + (same.delta_ppl <= 0 ? "good" : "warn");
+    }
+    if ($("kpiDeltaFoot")) {
+      $("kpiDeltaFoot").textContent = `Baseline PPL ${same.baseline_ppl} vs StructHOPE PPL ${same.struct_ppl} • ΔLoss ${same.delta_loss > 0 ? "+" : ""}${same.delta_loss}`;
+    }
+  } else if (kDelta) {
+    kDelta.textContent = "—";
+    if ($("kpiDeltaFoot")) $("kpiDeltaFoot").textContent = "Chưa có mốc Validation chung.";
+  }
+
+  // KPI 4: VRAM & NaN Stability
+  const peakMax = Math.max(b.peak_vram_mb || 0, s.peak_vram_mb || 0);
+  const totalNan = (b.nan_count || 0) + (s.nan_count || 0);
+  if ($("kpiNanBadge")) {
+    $("kpiNanBadge").textContent = `${totalNan} NaN`;
+    $("kpiNanBadge").className = `kpi-status-badge ${totalNan === 0 ? "ok" : "warn"}`;
+  }
+  if ($("kpiVramVal")) $("kpiVramVal").textContent = peakMax > 0 ? `${peakMax.toFixed(1)} MB` : "—";
+  if ($("kpiVramBar")) $("kpiVramBar").style.width = `${Math.min(100, (peakMax / cap) * 100).toFixed(1)}%`;
+  if ($("kpiVramFoot")) {
+    const diffMb = s.peak_vram_mb && b.peak_vram_mb ? (s.peak_vram_mb - b.peak_vram_mb).toFixed(1) : "—";
+    $("kpiVramFoot").textContent = `Baseline ${b.peak_vram_mb || "—"} MB • Struct ${s.peak_vram_mb || "—"} MB (Δ ${diffMb} MB)`;
+  }
+
+  // Charts
+  const baseValPts = (b.val_points || []).map((p) => ({ x: p.tokens_m, y: p.val_ppl, step: p.step }));
+  const structValPts = (s.val_points || []).map((p) => ({ x: p.tokens_m, y: p.val_ppl, step: p.step }));
+  renderDualSvgChart(chartValPpl, baseValPts, structValPts, {
+    id: "ppl",
+    logScale: state.pplLogScale,
+    interactive: true,
+    ariaLabel: "Biểu đồ Validation Perplexity BaselineHOPE và StructHOPE",
+  });
+
+  const baseTrainPts = (b.train_points || []).map((p) => ({ x: p.tokens_m, y: p.train_loss, step: p.step }));
+  const structTrainPts = (s.train_points || []).map((p) => ({ x: p.tokens_m, y: p.train_loss, step: p.step }));
+  renderDualSvgChart(chartTrainLoss, baseTrainPts, structTrainPts, {
+    id: "loss",
+    logScale: false,
+    interactive: false,
+    ariaLabel: "Biểu đồ Training Loss BaselineHOPE và StructHOPE",
+  });
+
+  // Same-Step Milestones Table (newest first)
+  const ms = data.milestones || [];
+  if (benchMilestoneCount) benchMilestoneCount.textContent = `${ms.length} mốc`;
+  if (benchMilestonesBody) {
+    if (ms.length === 0) {
+      benchMilestonesBody.innerHTML = `<tr><td colspan="7" class="bench-empty-cell">Chưa có mốc Validation chung giữa hai mô hình.</td></tr>`;
+    } else {
+      benchMilestonesBody.innerHTML = [...ms]
+        .reverse()
+        .map((m) => {
+          const sign = m.delta_ppl > 0 ? "+" : "";
+          const cls = m.delta_ppl <= 0 ? "delta-good" : "delta-warn";
+          return `
+            <tr>
+              <td>#${m.step}</td>
+              <td>${m.tokens_m.toFixed(2)}M</td>
+              <td>${m.baseline_loss.toFixed(4)}</td>
+              <td>${m.struct_loss.toFixed(4)}</td>
+              <td>${m.baseline_ppl.toFixed(2)}</td>
+              <td><strong>${m.struct_ppl.toFixed(2)}</strong></td>
+              <td class="${cls}">${sign}${m.delta_ppl_pct.toFixed(2)}%</td>
+            </tr>
+          `;
+        })
+        .join("");
+    }
+  }
+
+  // Ablations & Eval Summary
+  if (benchAblationGrid) {
+    const ab1 = data.ablations?.no_st_cms || { exists: false };
+    const ab2 = data.ablations?.no_struct_dgd || { exists: false };
+    const ev = data.eval_summary;
+    const renderAb = (title, ab) => {
+      const m = statusBadgeMeta(ab.status);
+      const desc = ab.exists && ab.latest
+        ? `${ab.latest.tokens_m}M / 20M tok • Best Val PPL: ${ab.best_val?.val_ppl ?? "—"} • Peak VRAM: ${ab.peak_vram_mb} MB`
+        : "Chưa chạy — sẽ tự động hiển thị sau pha --phase train_ablations (20M tokens).";
+      return `
+        <div class="ablation-item">
+          <div class="ablation-top">
+            <span class="ablation-name">${escapeHtml(title)}</span>
+            <span class="kpi-status-badge ${m.cls}">${m.label}</span>
+          </div>
+          <div class="ablation-desc">${escapeHtml(desc)}</div>
+        </div>
+      `;
+    };
+    let evalHtml = `<div class="ablation-item"><div class="ablation-top"><span class="ablation-name">Đánh giá Tổng hợp (--phase eval)</span><span class="kpi-status-badge">Chờ 100M</span></div><div class="ablation-desc">Chưa xuất struct_hope_eval_comparison.json.</div></div>`;
+    if (ev && ev.models) {
+      const eb = ev.models.baseline_hope || {};
+      const es = ev.models.struct_hope || {};
+      const lk = ev.leakage_audit || {};
+      const pplDiff = eb.val_ppl && es.val_ppl ? (((es.val_ppl - eb.val_ppl) / eb.val_ppl) * 100).toFixed(2) : "—";
+      evalHtml = `
+        <div class="ablation-item">
+          <div class="ablation-top">
+            <span class="ablation-name">Đánh giá Tổng hợp (--phase eval)</span>
+            <span class="kpi-status-badge ok">Đã kiểm chứng</span>
+          </div>
+          <div class="eval-mini-grid">
+            <div class="eval-mini-cell">
+              <div class="eval-mini-lbl">Eval Val PPL (100M)</div>
+              <div class="eval-mini-val delta-good">${es.val_ppl ?? "—"} vs ${eb.val_ppl ?? "—"} (${pplDiff}%)</div>
+            </div>
+            <div class="eval-mini-cell">
+              <div class="eval-mini-lbl">Doc Boundary Loss</div>
+              <div class="eval-mini-val">${es.doc_boundary_loss ?? "—"} vs ${eb.doc_boundary_loss ?? "—"}</div>
+            </div>
+            <div class="eval-mini-cell">
+              <div class="eval-mini-lbl">Section Boundary Loss</div>
+              <div class="eval-mini-val">${es.section_boundary_loss ?? "—"} vs ${eb.section_boundary_loss ?? "—"}</div>
+            </div>
+            <div class="eval-mini-cell">
+              <div class="eval-mini-lbl">Kiểm toán Zero-Leakage</div>
+              <div class="eval-mini-val">${lk.zero_leakage_enforced ? `Chặn ${lk.blocked_overlap_count ?? 0} mẫu trùng` : "—"}</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+    benchAblationGrid.innerHTML =
+      renderAb("Ablation 1: w/o ST-CMS (20M)", ab1) +
+      renderAb("Ablation 2: w/o Structure-Gated DGD (20M)", ab2) +
+      evalHtml;
+  }
+}
+
+async function fetchBenchmarkCompare() {
+  try {
+    const res = await fetch("/api/benchmark/compare");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    renderBenchmarkDashboard(data);
+  } catch (err) {
+    if (benchLivePill) benchLivePill.textContent = `Lỗi tải log: ${err.message}`;
+  }
+}
+
+if (benchRefreshBtn) {
+  benchRefreshBtn.addEventListener("click", () => {
+    fetchBenchmarkCompare();
+    showToast("Đã làm mới dữ liệu so sánh từ log thật");
+  });
+}
+
+if (pplScaleLogBtn && pplScaleLinearBtn) {
+  pplScaleLogBtn.addEventListener("click", () => {
+    state.pplLogScale = true;
+    pplScaleLogBtn.classList.add("active");
+    pplScaleLinearBtn.classList.remove("active");
+    if (state.benchData) renderBenchmarkDashboard(state.benchData);
+  });
+  pplScaleLinearBtn.addEventListener("click", () => {
+    state.pplLogScale = false;
+    pplScaleLinearBtn.classList.add("active");
+    pplScaleLogBtn.classList.remove("active");
+    if (state.benchData) renderBenchmarkDashboard(state.benchData);
+  });
+}
+
+function setupBenchmarkAutoRefresh() {
+  if (state.benchTimer) clearInterval(state.benchTimer);
+  state.benchTimer = setInterval(() => {
+    if (state.activeView === "benchmark" && (!benchAutoRefresh || benchAutoRefresh.checked)) {
+      fetchBenchmarkCompare();
+    }
+  }, 30000);
+}
+
+// ==========================================================================
+// Boot
+// ==========================================================================
+initTheme();
+syncModeSwitcherUI();
+loadSessions();
+fetchHealthAndDocs();
+fetchBenchmarkCompare();
+setupBenchmarkAutoRefresh();
