@@ -1,0 +1,25 @@
+{
+  "zero_leakage_enforced": true,
+  "excluded_val_test_doc_ids": 103,
+  "excluded_val_test_titles": 103,
+  "excluded_val_test_questions": 100,
+  "blocked_overlap_count": 18,
+  "bpe_compression": {
+    "vocab_size": 8192,
+    "english": {
+      "words": 23,
+      "tokens": 65,
+      "tokens_per_word": 2.826,
+      "chars_per_token": 3.4
+    },
+    "vietnamese": {
+      "words": 43,
+      "tokens": 129,
+      "tokens_per_word": 3.0,
+      "chars_per_token": 1.504
+    },
+    "vi_compression_warning": true
+  },
+  "stream_en_share_pct": 95.08,
+  "total_train_tokens": 20001503
+}
