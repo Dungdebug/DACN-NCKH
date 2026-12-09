@@ -1,0 +1,319 @@
+"""
+Level-0 Storage Layer (SQLite): Users/Auth Sessions, Chat History, and Memory Snapshot Versions.
+Zero external dependencies (Python stdlib sqlite3 + PBKDF2-HMAC-SHA256).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+class SQLiteStorageL0:
+    """Thread-safe SQLite store for user login, chat history, and versioned memory snapshots."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    created_at REAL NOT NULL,
+                    expires_at REAL NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS chat_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER,
+                    conversation_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    citations_json TEXT NOT NULL DEFAULT '[]',
+                    snapshot_id TEXT,
+                    created_at REAL NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_chat_user_conv
+                    ON chat_history(user_id, conversation_id, created_at);
+                CREATE TABLE IF NOT EXISTS memory_snapshots (
+                    snapshot_id TEXT PRIMARY KEY,
+                    user_id INTEGER,
+                    doc_id TEXT NOT NULL,
+                    doc_name TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    mem_path TEXT NOT NULL DEFAULT '',
+                    model_arch TEXT NOT NULL DEFAULT 'struct_hope',
+                    tokens_ingested INTEGER NOT NULL DEFAULT 0,
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_snap_doc_ver
+                    ON memory_snapshots(doc_id, version DESC);
+                """
+            )
+
+    @staticmethod
+    def _hash_password(password: str, salt_hex: Optional[str] = None) -> str:
+        salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120_000)
+        return f"{salt.hex()}${dk.hex()}"
+
+    @classmethod
+    def _verify_password(cls, password: str, stored_hash: str) -> bool:
+        if "$" not in stored_hash:
+            return False
+        salt_hex, _ = stored_hash.split("$", 1)
+        expected = cls._hash_password(password, salt_hex=salt_hex)
+        return hmac.compare_digest(expected, stored_hash)
+
+    # -------------------------------------------------------------------------
+    # User & Session Management
+    # -------------------------------------------------------------------------
+    def register_user(self, username: str, password: str) -> Dict[str, Any]:
+        uname = (username or "").strip().lower()
+        if len(uname) < 3 or len(password or "") < 4:
+            raise ValueError("Username must be >= 3 chars and password >= 4 chars.")
+        now = time.time()
+        pw_hash = self._hash_password(password)
+        try:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
+                    (uname, pw_hash, now),
+                )
+                uid = int(cur.lastrowid)
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"Username '{uname}' already exists.") from exc
+        return {"id": uid, "username": uname, "created_at": now}
+
+    def authenticate(self, username: str, password: str, ttl_seconds: int = 7 * 86400) -> Optional[Dict[str, Any]]:
+        uname = (username or "").strip().lower()
+        with self._connect() as conn:
+            row = conn.execute("SELECT id, username, password_hash FROM users WHERE username = ?", (uname,)).fetchone()
+            if row is None or not self._verify_password(password or "", row["password_hash"]):
+                return None
+            token = secrets.token_urlsafe(32)
+            now = time.time()
+            expires_at = now + ttl_seconds
+            conn.execute(
+                "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (token, int(row["id"]), now, expires_at),
+            )
+            return {
+                "token": token,
+                "user": {"id": int(row["id"]), "username": row["username"]},
+                "expires_at": expires_at,
+            }
+
+    def get_user_by_token(self, token: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not token:
+            return None
+        now = time.time()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT u.id, u.username, s.expires_at
+                FROM sessions s JOIN users u ON u.id = s.user_id
+                WHERE s.token = ?
+                """,
+                (token.strip(),),
+            ).fetchone()
+            if row is None:
+                return None
+            if float(row["expires_at"]) < now:
+                conn.execute("DELETE FROM sessions WHERE token = ?", (token.strip(),))
+                return None
+            return {"id": int(row["id"]), "username": row["username"]}
+
+    def logout(self, token: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM sessions WHERE token = ?", (token.strip(),))
+            return cur.rowcount > 0
+
+    # -------------------------------------------------------------------------
+    # Chat History
+    # -------------------------------------------------------------------------
+    def append_chat(
+        self,
+        role: str,
+        content: str,
+        mode: str = "cms_rag",
+        conversation_id: str = "default",
+        user_id: Optional[int] = None,
+        citations: Optional[List[Dict[str, Any]]] = None,
+        snapshot_id: Optional[str] = None,
+    ) -> int:
+        now = time.time()
+        cit_json = json.dumps(citations or [], ensure_ascii=False)
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO chat_history
+                    (user_id, conversation_id, role, mode, content, citations_json, snapshot_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (user_id, conversation_id or "default", role, mode, content, cit_json, snapshot_id, now),
+            )
+            return int(cur.lastrowid)
+
+    def list_chat_history(
+        self,
+        user_id: Optional[int] = None,
+        conversation_id: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params.append(int(user_id))
+        if conversation_id:
+            clauses.append("conversation_id = ?")
+            params.append(conversation_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(int(limit), 500)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM chat_history {where} ORDER BY id DESC LIMIT ?",
+                params,
+            ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in reversed(rows):
+            out.append(
+                {
+                    "id": int(r["id"]),
+                    "user_id": r["user_id"],
+                    "conversation_id": r["conversation_id"],
+                    "role": r["role"],
+                    "mode": r["mode"],
+                    "content": r["content"],
+                    "citations": json.loads(r["citations_json"] or "[]"),
+                    "snapshot_id": r["snapshot_id"],
+                    "created_at": float(r["created_at"]),
+                }
+            )
+        return out
+
+    def clear_chat_history(self, user_id: Optional[int] = None, conversation_id: Optional[str] = None) -> int:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params.append(int(user_id))
+        if conversation_id:
+            clauses.append("conversation_id = ?")
+            params.append(conversation_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            cur = conn.execute(f"DELETE FROM chat_history {where}", params)
+            return int(cur.rowcount)
+
+    # -------------------------------------------------------------------------
+    # Versioned Memory Snapshots
+    # -------------------------------------------------------------------------
+    def create_snapshot(
+        self,
+        doc_id: str,
+        doc_name: str,
+        mem_path: str = "",
+        model_arch: str = "struct_hope",
+        tokens_ingested: int = 0,
+        note: str = "",
+        user_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        snap_id = f"snap_{uuid.uuid4().hex[:10]}"
+        now = time.time()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(version), 0) AS v FROM memory_snapshots WHERE doc_id = ?",
+                (doc_id,),
+            ).fetchone()
+            next_ver = int(row["v"]) + 1
+            conn.execute(
+                """
+                INSERT INTO memory_snapshots
+                    (snapshot_id, user_id, doc_id, doc_name, version, mem_path, model_arch, tokens_ingested, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (snap_id, user_id, doc_id, doc_name, next_ver, mem_path, model_arch, int(tokens_ingested), note, now),
+            )
+        return {
+            "snapshot_id": snap_id,
+            "user_id": user_id,
+            "doc_id": doc_id,
+            "doc_name": doc_name,
+            "version": next_ver,
+            "mem_path": mem_path,
+            "model_arch": model_arch,
+            "tokens_ingested": int(tokens_ingested),
+            "note": note,
+            "created_at": now,
+        }
+
+    def list_snapshots(
+        self,
+        doc_id: Optional[str] = None,
+        user_id: Optional[int] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if doc_id:
+            clauses.append("doc_id = ?")
+            params.append(doc_id)
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params.append(int(user_id))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(int(limit), 200)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM memory_snapshots {where} ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_snapshot(self, snapshot_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM memory_snapshots WHERE snapshot_id = ?", (snapshot_id,))
+            return cur.rowcount > 0
+
+    def get_stats(self) -> Dict[str, Any]:
+        with self._connect() as conn:
+            users = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+            chats = int(conn.execute("SELECT COUNT(*) FROM chat_history").fetchone()[0])
+            snaps = int(conn.execute("SELECT COUNT(*) FROM memory_snapshots").fetchone()[0])
+        return {
+            "db_path": str(self.db_path),
+            "users": users,
+            "chat_messages": chats,
+            "snapshots": snaps,
+        }

@@ -1,0 +1,543 @@
+"""
+FastAPI Backend Server for the Nested Learning Document Q&A Chatbot.
+
+Endpoints:
+- GET  /                         -> Serves the Gemini/ChatGPT-style SPA frontend
+- GET  /api/health               -> Hardware, GPU, & Knowledge Base stats
+- GET  /api/documents            -> List all loaded built-in & uploaded documents
+- POST /api/documents/upload     -> Upload & index .pdf / .md / .txt / .json / .csv
+- PATCH /api/documents/{doc_id}  -> Enable/disable a document in retrieval scope
+- DELETE /api/documents/{doc_id} -> Delete an uploaded document
+- POST /api/chat                 -> Non-streaming Q&A response
+- POST /api/chat/stream          -> Server-Sent Events (SSE) token-by-token streaming response
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+import asyncio
+import json
+
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from nested_learning.configs import detect_hardware_info
+from webapp.rag_engine import DocumentRAGEngine
+from webapp.storage import SQLiteStorageL0
+
+
+WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+app = FastAPI(title="Nested Learning Document Q&A Chatbot", version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+engine = DocumentRAGEngine(workspace_root=WORKSPACE_ROOT)
+storage_l0 = SQLiteStorageL0(WORKSPACE_ROOT / "webapp" / "data" / "storage_l0.sqlite3")
+HW_INFO = detect_hardware_info()
+
+
+def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
+    if not authorization:
+        return None
+    parts = authorization.strip().split(" ", 1)
+    return parts[1].strip() if len(parts) == 2 and parts[0].lower() == "bearer" else authorization.strip()
+
+
+def _resolve_user_id(authorization: Optional[str]) -> Optional[int]:
+    user = storage_l0.get_user_by_token(_extract_bearer(authorization))
+    return int(user["id"]) if user else None
+
+
+class AuthRequest(BaseModel):
+    username: str
+    password: str
+
+
+class SnapshotCreateRequest(BaseModel):
+    doc_id: str
+    doc_name: str
+    mem_path: str = ""
+    model_arch: str = "struct_hope"
+    tokens_ingested: int = 0
+    note: str = ""
+
+
+class ChatRequest(BaseModel):
+    query: str
+    mode: str = "hybrid_sa_cms"  # "full_context" | "pure_sa_cms" | "hybrid_sa_cms" | "hope_smollm"
+    top_k: int = 5
+    active_doc_ids: Optional[List[str]] = None
+    conversation_id: str = "default"
+    snapshot_id: Optional[str] = None
+
+
+class ToggleDocRequest(BaseModel):
+    enabled: bool
+
+
+@app.get("/")
+def serve_index():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/health")
+def health() -> Dict[str, Any]:
+    docs = engine.list_documents()
+    return {
+        "status": "ok",
+        "hardware": HW_INFO,
+        "total_documents": len(docs),
+        "enabled_documents": sum(1 for d in docs if d["enabled"]),
+        "total_chunks": len(engine.chunks),
+        "storage_l0": {
+            "sqlite": storage_l0.get_stats(),
+            "vector_store": engine.vector_store.info(),
+        },
+        "modes": [
+            {
+                "id": "hybrid_sa_cms",
+                "name": "Hybrid SA-CMS + RAG",
+                "badge": "RQ3 • Khuyến nghị",
+                "description": "Kết hợp trí nhớ tham số SA-CMS + truy hồi chứng cứ Mức 0 (Vector/BM25) + cơ chế từ chối khi thiếu chứng cứ.",
+            },
+            {
+                "id": "pure_sa_cms",
+                "name": "Pure SA-CMS Memory",
+                "badge": "RQ3 • Tắt RAG",
+                "description": "Tắt hoàn toàn RAG và ngữ cảnh tài liệu, ép mô hình chỉ trả lời bằng trí nhớ trong trọng số Adapter.",
+            },
+            {
+                "id": "full_context",
+                "name": "Full Context",
+                "badge": "RQ3 • Đối chứng",
+                "description": "Nhét toàn văn các tài liệu đang bật trực tiếp vào cửa sổ ngữ cảnh (không lọc RAG).",
+            },
+            {
+                "id": "hope_smollm",
+                "name": "SmolLM2-135M + HOPE-CMS",
+                "badge": f"GPU ({HW_INFO['device_name'].replace('NVIDIA GeForce ', '')})" if HW_INFO["cuda_available"] else "CPU",
+                "description": "Thích nghi bộ nhớ CMS trực tuyến (Eq. 71) trực tiếp trên ngữ cảnh truy xuất rồi sinh câu trả lời.",
+            },
+        ],
+    }
+
+
+@app.get("/api/documents")
+def get_documents() -> Dict[str, Any]:
+    return {
+        "documents": engine.list_documents(),
+        "total_chunks": len(engine.chunks),
+        "has_hidden_builtins": engine.has_hidden_builtins(),
+    }
+
+
+@app.post("/api/documents/upload")
+async def upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Tên tệp không hợp lệ.")
+    ext = Path(file.filename).suffix.lower()
+    if ext not in (".pdf", ".txt", ".md", ".json", ".csv"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Định dạng '{ext}' chưa hỗ trợ. Vui lòng chọn .pdf, .md, .txt, .json hoặc .csv.",
+        )
+    content = await file.read()
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Tệp vượt quá giới hạn 25 MB.")
+    try:
+        rec = engine.upload_document(file.filename, content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Không thể đọc tệp: {exc}")
+    return {"document": rec.to_dict(), "total_chunks": len(engine.chunks)}
+
+
+@app.patch("/api/documents/{doc_id}")
+def toggle_document(doc_id: str, body: ToggleDocRequest) -> Dict[str, Any]:
+    rec = engine.toggle_document(doc_id, body.enabled)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+    return {"document": rec.to_dict()}
+
+
+@app.delete("/api/documents/{doc_id}")
+def delete_document(doc_id: str) -> Dict[str, Any]:
+    ok = engine.delete_document(doc_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu cần xóa.")
+    return {
+        "deleted": doc_id,
+        "total_chunks": len(engine.chunks),
+        "has_hidden_builtins": engine.has_hidden_builtins(),
+    }
+
+
+@app.delete("/api/documents")
+def clear_all_documents() -> Dict[str, Any]:
+    removed = engine.clear_all_documents()
+    return {
+        "removed_count": removed,
+        "total_chunks": len(engine.chunks),
+        "has_hidden_builtins": engine.has_hidden_builtins(),
+    }
+
+
+@app.post("/api/documents/restore")
+def restore_builtin_documents() -> Dict[str, Any]:
+    restored = engine.restore_builtin_documents()
+    return {
+        "restored_count": restored,
+        "documents": engine.list_documents(),
+        "total_chunks": len(engine.chunks),
+        "has_hidden_builtins": engine.has_hidden_builtins(),
+    }
+
+
+@app.post("/api/auth/register")
+def auth_register(body: AuthRequest) -> Dict[str, Any]:
+    try:
+        user = storage_l0.register_user(body.username, body.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"user": user}
+
+
+@app.post("/api/auth/login")
+def auth_login(body: AuthRequest) -> Dict[str, Any]:
+    session = storage_l0.authenticate(body.username, body.password)
+    if session is None:
+        raise HTTPException(status_code=401, detail="Sai tên đăng nhập hoặc mật khẩu.")
+    return session
+
+
+@app.post("/api/auth/logout")
+def auth_logout(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    tok = _extract_bearer(authorization)
+    if not tok:
+        raise HTTPException(status_code=400, detail="Thiếu token.")
+    return {"logged_out": storage_l0.logout(tok)}
+
+
+@app.get("/api/auth/me")
+def auth_me(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    user = storage_l0.get_user_by_token(_extract_bearer(authorization))
+    return {"authenticated": user is not None, "user": user}
+
+
+@app.get("/api/history")
+def get_chat_history(
+    conversation_id: Optional[str] = None,
+    limit: int = 50,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    return {"messages": storage_l0.list_chat_history(user_id=uid, conversation_id=conversation_id, limit=limit)}
+
+
+@app.delete("/api/history")
+def delete_chat_history(
+    conversation_id: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    return {"deleted": storage_l0.clear_chat_history(user_id=uid, conversation_id=conversation_id)}
+
+
+@app.get("/api/snapshots")
+def list_snapshots(
+    doc_id: Optional[str] = None,
+    limit: int = 50,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    return {"snapshots": storage_l0.list_snapshots(doc_id=doc_id, user_id=uid, limit=limit)}
+
+
+@app.post("/api/snapshots")
+def create_snapshot(
+    body: SnapshotCreateRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    snap = storage_l0.create_snapshot(
+        doc_id=body.doc_id,
+        doc_name=body.doc_name,
+        mem_path=body.mem_path,
+        model_arch=body.model_arch,
+        tokens_ingested=body.tokens_ingested,
+        note=body.note,
+        user_id=uid,
+    )
+    return {"snapshot": snap}
+
+
+@app.delete("/api/snapshots/{snapshot_id}")
+def delete_snapshot(snapshot_id: str) -> Dict[str, Any]:
+    if not storage_l0.delete_snapshot(snapshot_id):
+        raise HTTPException(status_code=404, detail="Không tìm thấy snapshot.")
+    return {"deleted": snapshot_id}
+
+
+@app.get("/api/documents/{doc_id}/self-study")
+def get_document_self_study(doc_id: str) -> Dict[str, Any]:
+    data = engine.get_self_study_qa(doc_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+    return data
+
+
+@app.get("/api/evidence/search")
+def search_evidence(q: str, top_k: int = 5) -> Dict[str, Any]:
+    if not q.strip():
+        raise HTTPException(status_code=400, detail="Thiếu truy vấn tìm chứng cứ.")
+    allowed = {d.doc_id for d in engine.documents.values() if d.enabled}
+    hits = engine.vector_store.search(query=q.strip(), top_k=top_k, allowed_doc_ids=allowed)
+    return {"backend": engine.vector_store.backend, "hits": hits}
+
+
+@app.post("/api/chat")
+def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    q = req.query.strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
+    uid = _resolve_user_id(authorization)
+    storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid, snapshot_id=req.snapshot_id)
+    res = engine.answer_question(
+        query=q,
+        mode=req.mode,
+        top_k=req.top_k,
+        active_doc_ids=req.active_doc_ids,
+    )
+    storage_l0.append_chat(
+        "assistant",
+        res["answer"],
+        mode=req.mode,
+        conversation_id=req.conversation_id,
+        user_id=uid,
+        citations=res["citations"],
+        snapshot_id=req.snapshot_id,
+    )
+    return res
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
+    q = req.query.strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
+    uid = _resolve_user_id(authorization)
+    storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid, snapshot_id=req.snapshot_id)
+
+    async def event_generator():
+        # Run retrieval/inference off the event loop so server stays responsive
+        result = await asyncio.to_thread(
+            engine.answer_question,
+            q,
+            req.mode,
+            req.top_k,
+            req.active_doc_ids,
+        )
+        storage_l0.append_chat(
+            "assistant",
+            result["answer"],
+            mode=req.mode,
+            conversation_id=req.conversation_id,
+            user_id=uid,
+            citations=result["citations"],
+            snapshot_id=req.snapshot_id,
+        )
+        # First emit metadata (citations, gate activations & telemetry)
+        meta_payload = json.dumps(
+            {
+                "type": "meta",
+                "citations": result["citations"],
+                "telemetry": result["telemetry"],
+                "gate_activations": result.get("gate_activations"),
+            },
+            ensure_ascii=False,
+        )
+        yield f"data: {meta_payload}\n\n"
+
+        # Stream answer cleanly in smooth Gemini/ChatGPT-style chunks
+        text = result["answer"]
+        step = 18
+        for i in range(0, len(text), step):
+            chunk = text[i : i + step]
+            token_payload = json.dumps({"type": "delta", "content": chunk}, ensure_ascii=False)
+            yield f"data: {token_payload}\n\n"
+            await asyncio.sleep(0.012)
+
+        yield f"data: {json.dumps({'type': 'done'})}\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+def _load_train_log(path: Path, arch_label: str, params_count: Optional[int] = None) -> Dict[str, Any]:
+    """Reads a real JSONL training log from results/ without fabricating any data."""
+    if not path.exists():
+        return {"arch": arch_label, "exists": False, "status": "missing", "params": params_count}
+
+    rows: List[Dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+
+    if not rows:
+        return {"arch": arch_label, "exists": True, "status": "empty", "params": params_count}
+
+    val_points: List[Dict[str, Any]] = []
+    train_points: List[Dict[str, Any]] = []
+    peak_vram = 0.0
+    tok_speeds: List[float] = []
+    nan_count = 0
+
+    for r in rows:
+        vram = r.get("vram_mb")
+        if isinstance(vram, (int, float)) and vram > peak_vram:
+            peak_vram = float(vram)
+        tps = r.get("tok_per_sec")
+        if isinstance(tps, (int, float)) and tps > 0:
+            tok_speeds.append(float(tps))
+        tloss = r.get("train_loss")
+        if tloss is None or (isinstance(tloss, float) and (tloss != tloss)):
+            nan_count += 1
+        if r.get("val_ppl") is not None and r.get("val_loss") is not None:
+            val_points.append({
+                "step": int(r["step"]),
+                "tokens_seen": int(r["tokens_seen"]),
+                "tokens_m": round(int(r["tokens_seen"]) / 1_000_000, 3),
+                "val_loss": round(float(r["val_loss"]), 5),
+                "val_ppl": round(float(r["val_ppl"]), 3),
+            })
+
+    stride = max(1, len(rows) // 140)
+    for idx, r in enumerate(rows):
+        if idx % stride == 0 or idx == len(rows) - 1:
+            if isinstance(r.get("train_loss"), (int, float)):
+                train_points.append({
+                    "step": int(r["step"]),
+                    "tokens_m": round(int(r["tokens_seen"]) / 1_000_000, 3),
+                    "train_loss": round(float(r["train_loss"]), 5),
+                })
+
+    latest = rows[-1]
+    tokens_seen = int(latest.get("tokens_seen", 0))
+    step = int(latest.get("step", 0))
+    best_val = min(val_points, key=lambda x: x["val_ppl"]) if val_points else None
+    latest_val = val_points[-1] if val_points else None
+
+    target_tokens = 100_000_000 if arch_label in ("baseline_hope", "struct_hope") else 20_000_000
+    age_sec = max(0.0, (Path(path).stat().st_mtime - 0))
+    import time as _time
+    mtime_age = _time.time() - age_sec
+    if tokens_seen >= target_tokens:
+        status = "completed"
+    elif mtime_age <= 600:
+        status = "running"
+    else:
+        status = "paused"
+
+    avg_tps = round(sum(tok_speeds) / len(tok_speeds), 1) if tok_speeds else 0.0
+    recent_tps = round(sum(tok_speeds[-10:]) / len(tok_speeds[-10:]), 1) if tok_speeds else 0.0
+    rem_tokens = max(0, target_tokens - tokens_seen)
+    eta_sec = round(rem_tokens / recent_tps) if (status == "running" and recent_tps > 0) else 0
+
+    return {
+        "arch": arch_label,
+        "exists": True,
+        "status": status,
+        "params": params_count,
+        "target_tokens": target_tokens,
+        "progress_pct": round(min(100.0, (tokens_seen / target_tokens) * 100.0), 2),
+        "latest": {
+            "step": step,
+            "tokens_seen": tokens_seen,
+            "tokens_m": round(tokens_seen / 1_000_000, 3),
+            "train_loss": latest.get("train_loss"),
+            "lr": latest.get("lr"),
+            "vram_mb": latest.get("vram_mb"),
+            "tok_per_sec": latest.get("tok_per_sec"),
+            "timestamp": latest.get("timestamp"),
+        },
+        "best_val": best_val,
+        "latest_val": latest_val,
+        "peak_vram_mb": round(peak_vram, 2),
+        "avg_tok_per_sec": avg_tps,
+        "recent_tok_per_sec": recent_tps,
+        "eta_sec": eta_sec,
+        "nan_count": nan_count,
+        "val_points": val_points,
+        "train_points": train_points,
+    }
+
+
+@app.get("/api/benchmark/compare")
+def benchmark_compare() -> Dict[str, Any]:
+    res_dir = WORKSPACE_ROOT / "results"
+    baseline = _load_train_log(res_dir / "baseline_hope_train_log.jsonl", "baseline_hope", params_count=15_162_672)
+    struct = _load_train_log(res_dir / "struct_hope_train_log.jsonl", "struct_hope", params_count=15_163_494)
+    ablation_no_st = _load_train_log(res_dir / "ablation_no_st_cms_train_log.jsonl", "ablation_no_st_cms")
+    ablation_no_dgd = _load_train_log(res_dir / "ablation_no_struct_dgd_train_log.jsonl", "ablation_no_struct_dgd")
+
+    # Build exact same-step validation comparison table (100% fair while training is live)
+    b_map = {p["step"]: p for p in baseline.get("val_points", [])}
+    s_map = {p["step"]: p for p in struct.get("val_points", [])}
+    common_steps = sorted(set(b_map.keys()) & set(s_map.keys()))
+    milestones = []
+    for st in common_steps:
+        bp, sp = b_map[st], s_map[st]
+        milestones.append({
+            "step": st,
+            "tokens_m": sp["tokens_m"],
+            "baseline_loss": bp["val_loss"],
+            "struct_loss": sp["val_loss"],
+            "delta_loss": round(sp["val_loss"] - bp["val_loss"], 5),
+            "baseline_ppl": bp["val_ppl"],
+            "struct_ppl": sp["val_ppl"],
+            "delta_ppl": round(sp["val_ppl"] - bp["val_ppl"], 3),
+            "delta_ppl_pct": round(((sp["val_ppl"] - bp["val_ppl"]) / bp["val_ppl"]) * 100.0, 2) if bp["val_ppl"] else 0.0,
+        })
+
+    eval_summary = None
+    for eval_name in ("struct_hope_eval_comparison.json", "struct_hope_eval_summary.json"):
+        eval_path = res_dir / eval_name
+        if eval_path.exists():
+            try:
+                eval_summary = json.loads(eval_path.read_text(encoding="utf-8"))
+                break
+            except Exception:
+                eval_summary = None
+
+    return {
+        "hardware": HW_INFO,
+        "vram_cap_mb": 3072,
+        "baseline": baseline,
+        "struct_hope": struct,
+        "ablations": {
+            "no_st_cms": ablation_no_st,
+            "no_struct_dgd": ablation_no_dgd,
+        },
+        "same_step_latest": milestones[-1] if milestones else None,
+        "milestones": milestones,
+        "eval_summary": eval_summary,
+    }
+
+
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
