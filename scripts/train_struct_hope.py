@@ -54,6 +54,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="BaselineHOPE vs StructHOPE Runner (GTX 1650 Ti 4GB)")
     parser.add_argument("--mode", choices=["smoke_both", "smoke", "train"], default="smoke_both")
     parser.add_argument("--arch", choices=["baseline_hope", "struct_hope", "ablation_no_st_cms", "ablation_no_struct_dgd"], default="struct_hope")
+    parser.add_argument("--run_name", default="", help="Optional checkpoint/log folder name override (e.g. struct_hope_20m_fair)")
     parser.add_argument("--vocab_size", type=int, default=8192)
     parser.add_argument("--target_tokens", type=int, default=60_000_000)
     parser.add_argument("--micro_batch_size", type=int, default=10)
@@ -102,14 +103,15 @@ def main() -> int:
         out_p.write_text(json.dumps(results, indent=2), encoding="utf-8")
         return 0 if all(results[k]["smoke_passed"] for k in ("baseline_hope", "struct_hope")) else 1
 
+    run_name = args.run_name.strip() or args.arch
     cfg = make_model_config(tok)
     model = build_model(args.arch, cfg)
     tcfg = TrainConfig(
         arch=args.arch,
         train_bin=str(TRAIN_BIN),
         val_bin=str(VAL_BIN),
-        output_dir=str(ROOT / "checkpoints" / args.arch),
-        log_jsonl=str(ROOT / "results" / f"{args.arch}_train_log.jsonl"),
+        output_dir=str(ROOT / "checkpoints" / run_name),
+        log_jsonl=str(ROOT / "results" / f"{run_name}_train_log.jsonl"),
         seed=args.seed,
         target_tokens=args.target_tokens,
         micro_batch_size=args.micro_batch_size,

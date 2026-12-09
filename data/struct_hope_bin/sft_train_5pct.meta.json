@@ -1,0 +1,12 @@
+{
+  "output_jsonl": "data\\struct_hope_bin\\sft_train_5pct.jsonl",
+  "total_samples": 10051,
+  "total_tokens": 6000449,
+  "task_counts": {
+    "QA": 6032,
+    "SUM": 3517,
+    "REFUSAL": 502
+  },
+  "leakage_blocked": 13,
+  "zero_leakage_verified": true
+}

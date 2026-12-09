@@ -122,6 +122,14 @@ class StructBPETokenizer:
     def table_id(self) -> int:
         return self.special_ids["[TABLE]"]
 
+    @property
+    def q_id(self) -> int:
+        return self.special_ids["[Q]"]
+
+    @property
+    def a_id(self) -> int:
+        return self.special_ids["[A]"]
+
     def encode(self, text: str) -> List[int]:
         return list(self.tokenizer.encode(text).ids)
 

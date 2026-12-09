@@ -540,4 +540,118 @@ def benchmark_compare() -> Dict[str, Any]:
     }
 
 
+# ==========================================================================
+# Offline StructHOPE (.mem.pt) Memory-Bank & Macro-Router Endpoints (Pha 4)
+# ==========================================================================
+_OFFLINE_ENGINE = None
+_OFFLINE_BANK = None
+_OFFLINE_CKPT_LABEL = ""
+
+
+def _get_offline_bank():
+    global _OFFLINE_ENGINE, _OFFLINE_BANK, _OFFLINE_CKPT_LABEL
+    if _OFFLINE_BANK is not None:
+        return _OFFLINE_ENGINE, _OFFLINE_BANK, _OFFLINE_CKPT_LABEL
+
+    from src.struct_hope.docx_inference import DocumentMemoryBank, StructHopeDocEngine
+
+    tok_path = WORKSPACE_ROOT / "data" / "struct_hope_bin" / "bpe_8k_struct.json"
+    ckpt_candidates = [
+        ("StructHOPE-SFT", WORKSPACE_ROOT / "checkpoints" / "struct_hope_sft" / "best.pt"),
+        ("StructHOPE-100M", WORKSPACE_ROOT / "checkpoints" / "struct_hope" / "best.pt"),
+        ("BaselineHOPE-100M", WORKSPACE_ROOT / "checkpoints" / "baseline_hope" / "best.pt"),
+    ]
+    chosen_label, chosen_ckpt = "", None
+    for lbl, p in ckpt_candidates:
+        if p.exists():
+            chosen_label, chosen_ckpt = lbl, p
+            break
+    if chosen_ckpt is None or not tok_path.exists():
+        raise HTTPException(status_code=503, detail="Chưa tìm thấy checkpoint StructHOPE hoặc tokenizer bpe_8k_struct.json.")
+
+    _OFFLINE_ENGINE = StructHopeDocEngine.from_checkpoint(chosen_ckpt, tok_path)
+    _OFFLINE_BANK = DocumentMemoryBank(WORKSPACE_ROOT / "webapp" / "data" / "mem_bank", _OFFLINE_ENGINE)
+    _OFFLINE_CKPT_LABEL = f"{chosen_label} ({chosen_ckpt.name})"
+    return _OFFLINE_ENGINE, _OFFLINE_BANK, _OFFLINE_CKPT_LABEL
+
+
+class OfflineChatRequest(BaseModel):
+    query: str
+    task: str = "QA"  # "QA" | "SUM"
+    top_k: int = 1    # 1 (Top-1 .mem.pt) | 2 (Sequential Top-2 consolidation)
+    allowed_doc_ids: Optional[List[str]] = None
+    confidence_threshold: float = 0.0
+
+
+@app.get("/api/offline/documents")
+def offline_list_documents() -> Dict[str, Any]:
+    try:
+        _, bank, ckpt_label = _get_offline_bank()
+    except HTTPException as exc:
+        return {"ready": False, "detail": exc.detail, "checkpoint": "", "documents": []}
+    return {"ready": True, "checkpoint": ckpt_label, "documents": bank.list_documents()}
+
+
+@app.post("/api/offline/upload")
+async def offline_upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Tên tệp không hợp lệ.")
+    ext = Path(file.filename).suffix.lower()
+    if ext not in (".docx", ".pdf", ".txt", ".md"):
+        raise HTTPException(status_code=400, detail=f"Định dạng '{ext}' chưa hỗ trợ. Chọn .docx, .pdf, .txt hoặc .md.")
+    content = await file.read()
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Tệp vượt quá giới hạn 25 MB.")
+
+    _, bank, ckpt_label = _get_offline_bank()
+    save_dir = WORKSPACE_ROOT / "webapp" / "uploads" / "offline_docs"
+    save_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(file.filename).name
+    dest = save_dir / safe_name
+    dest.write_bytes(content)
+
+    try:
+        entry = await asyncio.to_thread(bank.add_document, dest, None, 2)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Không thể nạp tài liệu vào .mem.pt: {exc}")
+    return {"document": entry, "checkpoint": ckpt_label, "documents": bank.list_documents()}
+
+
+@app.post("/api/offline/chat")
+async def offline_chat(req: OfflineChatRequest) -> Dict[str, Any]:
+    eng, bank, ckpt_label = _get_offline_bank()
+    task = (req.task or "QA").strip().upper()
+    q = (req.query or "").strip()
+    if task == "QA" and not q:
+        raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
+    route_query = q if q else "Summarize main structure and key findings"
+
+    def _run():
+        return bank.query_bank(
+            query=q,
+            task=task,
+            top_k=req.top_k,
+            allowed_doc_ids=req.allowed_doc_ids,
+            confidence_threshold=req.confidence_threshold,
+            min_cos_threshold=0.05,
+            max_new_tokens=256,
+        )
+
+    try:
+        out, routed = await asyncio.to_thread(_run)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return {
+        "answer": out["answer"],
+        "task": task,
+        "checkpoint": ckpt_label,
+        "routed_documents": routed,
+        "avg_confidence": out.get("avg_confidence", 0.0),
+        "refused": out.get("refused", False),
+        "latency_ms": out.get("latency_ms", 0.0),
+        "tokens_per_sec": out.get("tokens_per_sec", 0.0),
+    }
+
+
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

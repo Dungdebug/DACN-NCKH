@@ -136,6 +136,7 @@ class DualScaleDGDMemory(nn.Module):
         x: torch.Tensor,
         state: Optional[Dict[str, torch.Tensor]],
         doc_boundary_flag: torch.Tensor,
+        eta_scale: float = 1.0,
     ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         B, T, _ = x.shape
         device = x.device
@@ -186,6 +187,11 @@ class DualScaleDGDMemory(nn.Module):
                 reset_mask = b_flag.unsqueeze(-1)
                 alpha_fast = alpha_fast * (1.0 - 0.65 * reset_mask)
                 eta_slow = eta_slow * (0.5 + 0.5 * lss.unsqueeze(-1)).clamp(0.5, 1.5)
+
+            if eta_scale != 1.0:
+                scale = float(eta_scale)
+                eta_fast = eta_fast * scale
+                eta_slow = eta_slow * scale
 
             delta_fast = torch.bmm(k.transpose(1, 2), err_fast) / max(1, T)
             delta_slow = torch.bmm(k.transpose(1, 2), err_slow) / max(1, T)
@@ -322,6 +328,7 @@ class HopeBlock(nn.Module):
         doc_boundary_flag: torch.Tensor,
         has_mid_boundary: bool,
         has_low_boundary: bool,
+        eta_scale: float = 1.0,
     ) -> Tuple[torch.Tensor, Dict[str, Any]]:
         dgd_in = (
             {k: state[k] for k in ("M_fast", "M_slow", "mom_fast", "mom_slow") if k in state}
@@ -331,7 +338,7 @@ class HopeBlock(nn.Module):
         cms_in = {k: state[k] for k in ("s_mid", "s_low", "mid_age", "low_age")} if state is not None else None
 
         x = x + self.drop(self.attn(self.ln1(x)))
-        dgd_out, dgd_new = self.dgd(self.ln2(x), dgd_in, doc_boundary_flag)
+        dgd_out, dgd_new = self.dgd(self.ln2(x), dgd_in, doc_boundary_flag, eta_scale=eta_scale)
         x = x + self.drop(dgd_out)
         cms_out, cms_new = self.cms(self.ln3(x), cms_in, has_mid_boundary, has_low_boundary)
         x = x + self.drop(cms_out)
@@ -384,6 +391,7 @@ class HopeLanguageModel(nn.Module):
         input_ids: torch.Tensor,
         targets: Optional[torch.Tensor] = None,
         memory_states: Optional[List[Dict[str, Any]]] = None,
+        eta_scale: float = 1.0,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor], List[Dict[str, Any]]]:
         B, T = input_ids.shape
         device = input_ids.device
@@ -399,12 +407,14 @@ class HopeLanguageModel(nn.Module):
 
         new_states: List[Dict[str, Any]] = []
         for idx, blk in enumerate(self.blocks):
-            x, st_next = blk(x, memory_states[idx], doc_boundary_flag, has_mid_boundary, has_low_boundary)
+            x, st_next = blk(
+                x, memory_states[idx], doc_boundary_flag, has_mid_boundary, has_low_boundary, eta_scale=eta_scale
+            )
             new_states.append(st_next)
 
         logits = self.lm_head(self.ln_f(x))
         loss = None
-        if targets is not None:
+        if targets is not None and bool((targets != -100).any().item()):
             loss = F.cross_entropy(logits.float().view(-1, self.cfg.vocab_size), targets.view(-1), ignore_index=-100)
         return logits, loss, new_states
 

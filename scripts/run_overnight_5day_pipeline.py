@@ -22,7 +22,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="5-Day Struct-HOPE Overnight Orchestrator (GTX 1650 Ti)")
     parser.add_argument(
         "--phase",
-        choices=["corpus", "smoke", "train_baseline", "train_struct", "train_ablations", "eval", "all"],
+        choices=["corpus", "smoke", "train_baseline", "train_struct", "train_struct_20m_fair", "train_ablations", "eval", "all"],
         required=True,
     )
     parser.add_argument("--target_tokens", type=int, default=60_000_000)
@@ -59,6 +59,17 @@ def main() -> int:
             "--mode", "train",
             "--arch", "struct_hope",
             "--target_tokens", str(args.target_tokens),
+            "--seed", str(args.seed),
+            *resume_flag,
+        ])
+
+    if args.phase in ("train_struct_20m_fair",):
+        _run([
+            py, "scripts/train_struct_hope.py",
+            "--mode", "train",
+            "--arch", "struct_hope",
+            "--run_name", "struct_hope_20m_fair",
+            "--target_tokens", str(args.ablation_tokens),
             "--seed", str(args.seed),
             *resume_flag,
         ])
