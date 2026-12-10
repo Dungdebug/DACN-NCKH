@@ -139,7 +139,7 @@ def test_section_level_memory_bank_over_2500_tokens(tmp_path: Path):
 
     # Verify OOD cosine threshold refusal gate triggers immediately when best_cos < threshold
     out_ood, _ = bank.query_bank("Completely unrelated query", task="QA", min_cos_threshold=1.5)
-    assert out_ood["refused"] is True and "Insufficient information" in out_ood["answer"] and "router_cos=" in out_ood["answer"]
+    assert out_ood["refused"] is True and "Insufficient information" in out_ood["answer"] and ("score=" in out_ood["answer"] or "router_cos=" in out_ood["answer"])
 
 
 def test_grounded_decoding_ngram_block_and_refusal_guard():

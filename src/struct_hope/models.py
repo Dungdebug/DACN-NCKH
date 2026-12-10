@@ -160,6 +160,10 @@ class DualScaleDGDMemory(nn.Module):
             if self.use_elastic_anchor and self.out_scale is not None:
                 mem_out = 6.0 * torch.tanh(mem_out / 6.0) * self.out_scale.float()
 
+            # Read-only fast decode path: skip FP32 fast-weight/momentum updates when eta_scale == 0.0
+            if eta_scale == 0.0:
+                return self.w_out(mem_out.to(x.dtype)), state
+
             err_fast = v - torch.bmm(k, M_fast)
             err_slow = v - torch.bmm(k, M_slow)
             lss = (
@@ -272,6 +276,7 @@ class MultiTimescaleCMS(nn.Module):
         state: Optional[Dict[str, Any]],
         has_mid_boundary: bool,
         has_low_boundary: bool,
+        eta_scale: float = 1.0,
     ) -> Tuple[torch.Tensor, Dict[str, Any]]:
         B = x.size(0)
         device = x.device
@@ -289,6 +294,9 @@ class MultiTimescaleCMS(nn.Module):
 
         w = F.softmax(self.level_gates.to(x.dtype), dim=0)
         out = w[0] * h_fast + w[1] * h_mid + w[2] * h_low
+
+        if eta_scale == 0.0:
+            return out, state
 
         trig_mid = (has_mid_boundary or mid_age >= self.mid_period) if self.use_st_cms else (mid_age >= self.mid_period)
         trig_low = (has_low_boundary or low_age >= self.low_period) if self.use_st_cms else (low_age >= self.low_period)
@@ -340,7 +348,7 @@ class HopeBlock(nn.Module):
         x = x + self.drop(self.attn(self.ln1(x)))
         dgd_out, dgd_new = self.dgd(self.ln2(x), dgd_in, doc_boundary_flag, eta_scale=eta_scale)
         x = x + self.drop(dgd_out)
-        cms_out, cms_new = self.cms(self.ln3(x), cms_in, has_mid_boundary, has_low_boundary)
+        cms_out, cms_new = self.cms(self.ln3(x), cms_in, has_mid_boundary, has_low_boundary, eta_scale=eta_scale)
         x = x + self.drop(cms_out)
 
         new_state: Dict[str, Any] = {}

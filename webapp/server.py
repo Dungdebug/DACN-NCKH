@@ -340,23 +340,28 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
     storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid, snapshot_id=req.snapshot_id)
 
     async def event_generator():
-        # Run retrieval/inference off the event loop so server stays responsive
-        result = await asyncio.to_thread(
-            engine.answer_question,
-            q,
-            req.mode,
-            req.top_k,
-            req.active_doc_ids,
-        )
-        storage_l0.append_chat(
-            "assistant",
-            result["answer"],
-            mode=req.mode,
-            conversation_id=req.conversation_id,
-            user_id=uid,
-            citations=result["citations"],
-            snapshot_id=req.snapshot_id,
-        )
+        try:
+            # Run retrieval/inference off the event loop so server stays responsive
+            result = await asyncio.to_thread(
+                engine.answer_question,
+                q,
+                req.mode,
+                req.top_k,
+                req.active_doc_ids,
+            )
+            storage_l0.append_chat(
+                "assistant",
+                result["answer"],
+                mode=req.mode,
+                conversation_id=req.conversation_id,
+                user_id=uid,
+                citations=result["citations"],
+                snapshot_id=req.snapshot_id,
+            )
+        except Exception as exc:
+            yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
+            return
+
         # First emit metadata (citations, gate activations & telemetry)
         meta_payload = json.dumps(
             {
@@ -371,16 +376,20 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
 
         # Stream answer cleanly in smooth Gemini/ChatGPT-style chunks
         text = result["answer"]
-        step = 18
+        step = 32
         for i in range(0, len(text), step):
             chunk = text[i : i + step]
             token_payload = json.dumps({"type": "delta", "content": chunk}, ensure_ascii=False)
             yield f"data: {token_payload}\n\n"
-            await asyncio.sleep(0.012)
+            await asyncio.sleep(0.008)
 
         yield f"data: {json.dumps({'type': 'done'})}\n\n"
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
 
 
 def _load_train_log(path: Path, arch_label: str, params_count: Optional[int] = None) -> Dict[str, Any]:
@@ -578,9 +587,14 @@ def _get_offline_bank():
 class OfflineChatRequest(BaseModel):
     query: str
     task: str = "QA"  # "QA" | "SUM"
-    top_k: int = 1    # 1 (Top-1 .mem.pt) | 2 (Sequential Top-2 consolidation)
+    top_k: int = 1    # 1 (Top-1 .bank.pt) | 2 (Sequential Top-2 consolidation)
+    router_mode: str = "hybrid_384d"  # "hybrid_384d" | "pure_struct_hope"
     allowed_doc_ids: Optional[List[str]] = None
     confidence_threshold: float = 0.0
+    num_beams: int = 1
+
+
+_OFFLINE_JOBS: Dict[str, Dict[str, Any]] = {}
 
 
 @app.get("/api/offline/documents")
@@ -588,12 +602,40 @@ def offline_list_documents() -> Dict[str, Any]:
     try:
         _, bank, ckpt_label = _get_offline_bank()
     except HTTPException as exc:
-        return {"ready": False, "detail": exc.detail, "checkpoint": "", "documents": []}
-    return {"ready": True, "checkpoint": ckpt_label, "documents": bank.list_documents()}
+        return {"ready": False, "detail": exc.detail, "checkpoint": "", "documents": [], "total_blocks": 0}
+    return {
+        "ready": True,
+        "checkpoint": ckpt_label,
+        "documents": bank.list_grouped_documents(),
+        "total_blocks": len(bank.list_documents()),
+    }
+
+
+@app.delete("/api/offline/documents/{doc_id}")
+def offline_delete_document(doc_id: str) -> Dict[str, Any]:
+    _, bank, ckpt_label = _get_offline_bank()
+    removed = bank.delete_document(doc_id)
+    if removed == 0:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu trong Memory Bank.")
+    return {
+        "deleted": doc_id,
+        "removed_blocks": removed,
+        "checkpoint": ckpt_label,
+        "documents": bank.list_grouped_documents(),
+        "total_blocks": len(bank.list_documents()),
+    }
+
+
+@app.get("/api/offline/jobs/{job_id}")
+def offline_get_job(job_id: str) -> Dict[str, Any]:
+    job = _OFFLINE_JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình nạp tài liệu.")
+    return job
 
 
 @app.post("/api/offline/upload")
-async def offline_upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
+async def offline_upload_document(file: UploadFile = File(...), async_mode: bool = True) -> Dict[str, Any]:
     if not file.filename:
         raise HTTPException(status_code=400, detail="Tên tệp không hợp lệ.")
     ext = Path(file.filename).suffix.lower()
@@ -610,21 +652,63 @@ async def offline_upload_document(file: UploadFile = File(...)) -> Dict[str, Any
     dest = save_dir / safe_name
     dest.write_bytes(content)
 
-    try:
-        entry = await asyncio.to_thread(bank.add_document, dest, None, 2)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Không thể nạp tài liệu vào .mem.pt: {exc}")
-    return {"document": entry, "checkpoint": ckpt_label, "documents": bank.list_documents()}
+    if not async_mode:
+        try:
+            entry = await asyncio.to_thread(bank.add_document, dest, None, 2)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Không thể nạp tài liệu vào .mem.pt: {exc}")
+        return {
+            "status": "done",
+            "document": entry,
+            "checkpoint": ckpt_label,
+            "documents": bank.list_grouped_documents(),
+            "total_blocks": len(bank.list_documents()),
+        }
+
+    import uuid as _uuid
+
+    job_id = _uuid.uuid4().hex[:12]
+    _OFFLINE_JOBS[job_id] = {
+        "job_id": job_id,
+        "file_name": safe_name,
+        "status": "running",
+        "stage": "Parsing",
+        "progress_pct": 5,
+        "detail": f"Đang khởi tạo nạp {safe_name}...",
+        "document": None,
+        "documents": None,
+        "checkpoint": ckpt_label,
+    }
+
+    def _progress_cb(stage: str, pct: int, detail: str) -> None:
+        _OFFLINE_JOBS[job_id].update({"stage": stage, "progress_pct": int(pct), "detail": detail})
+
+    async def _worker() -> None:
+        try:
+            entry = await asyncio.to_thread(bank.add_document, dest, None, 2, 512, 64, 16, _progress_cb)
+            _OFFLINE_JOBS[job_id].update({
+                "status": "done",
+                "stage": "Ready",
+                "progress_pct": 100,
+                "detail": f"Hoàn tất {entry['section_blocks']} khối .bank.pt ({entry['tokens_ingested']:,} tok • {entry['ingest_ms']:.0f}ms).",
+                "document": entry,
+                "documents": bank.list_grouped_documents(),
+                "total_blocks": len(bank.list_documents()),
+            })
+        except Exception as exc:
+            _OFFLINE_JOBS[job_id].update({"status": "error", "stage": "Error", "detail": str(exc)})
+
+    asyncio.create_task(_worker())
+    return _OFFLINE_JOBS[job_id]
 
 
 @app.post("/api/offline/chat")
 async def offline_chat(req: OfflineChatRequest) -> Dict[str, Any]:
-    eng, bank, ckpt_label = _get_offline_bank()
+    _, bank, ckpt_label = _get_offline_bank()
     task = (req.task or "QA").strip().upper()
     q = (req.query or "").strip()
     if task == "QA" and not q:
         raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
-    route_query = q if q else "Summarize main structure and key findings"
 
     def _run():
         return bank.query_bank(
@@ -633,8 +717,10 @@ async def offline_chat(req: OfflineChatRequest) -> Dict[str, Any]:
             top_k=req.top_k,
             allowed_doc_ids=req.allowed_doc_ids,
             confidence_threshold=req.confidence_threshold,
-            min_cos_threshold=0.05,
-            max_new_tokens=256,
+            min_cos_threshold=None,
+            max_new_tokens=96 if task == "QA" else 64,
+            num_beams=1,
+            router_mode=req.router_mode,
         )
 
     try:
@@ -645,13 +731,85 @@ async def offline_chat(req: OfflineChatRequest) -> Dict[str, Any]:
     return {
         "answer": out["answer"],
         "task": task,
+        "router_mode": out.get("router_mode", req.router_mode),
         "checkpoint": ckpt_label,
         "routed_documents": routed,
+        "best_cos": out.get("best_cos", 0.0),
+        "cos_low": out.get("cos_low", 0.0),
+        "cos_mid": out.get("cos_mid", 0.0),
+        "route_ms": out.get("route_ms", 0.0),
+        "evidence_snippet": out.get("evidence_snippet"),
+        "key_evidence": out.get("key_evidence", []),
+        "model_raw_answer": out.get("model_raw_answer", ""),
         "avg_confidence": out.get("avg_confidence", 0.0),
         "refused": out.get("refused", False),
         "latency_ms": out.get("latency_ms", 0.0),
         "tokens_per_sec": out.get("tokens_per_sec", 0.0),
     }
+
+
+@app.post("/api/offline/chat/stream")
+async def offline_chat_stream(req: OfflineChatRequest):
+    _, bank, ckpt_label = _get_offline_bank()
+    task = (req.task or "QA").strip().upper()
+    q = (req.query or "").strip()
+    if task == "QA" and not q:
+        raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
+
+    async def event_gen():
+        try:
+            out, routed = await asyncio.to_thread(
+                bank.query_bank,
+                q,
+                task,
+                req.top_k,
+                req.allowed_doc_ids,
+                req.confidence_threshold,
+                None,
+                96 if task == "QA" else 64,
+                1,
+                req.router_mode,
+            )
+        except ValueError as exc:
+            yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
+            return
+
+        meta_payload = json.dumps(
+            {
+                "type": "meta",
+                "task": task,
+                "router_mode": out.get("router_mode", req.router_mode),
+                "checkpoint": ckpt_label,
+                "routed_documents": routed,
+                "best_cos": out.get("best_cos", 0.0),
+                "cos_low": out.get("cos_low", 0.0),
+                "cos_mid": out.get("cos_mid", 0.0),
+                "route_ms": out.get("route_ms", 0.0),
+                "evidence_snippet": out.get("evidence_snippet"),
+                "key_evidence": out.get("key_evidence", []),
+                "model_raw_answer": out.get("model_raw_answer", ""),
+                "avg_confidence": out.get("avg_confidence", 0.0),
+                "refused": out.get("refused", False),
+                "latency_ms": out.get("latency_ms", 0.0),
+                "tokens_per_sec": out.get("tokens_per_sec", 0.0),
+            },
+            ensure_ascii=False,
+        )
+        yield f"data: {meta_payload}\n\n"
+
+        text = out.get("answer") or ""
+        step = 10
+        for i in range(0, len(text), step):
+            yield f"data: {json.dumps({'type': 'delta', 'content': text[i : i + step]}, ensure_ascii=False)}\n\n"
+            await asyncio.sleep(0.014)
+
+        yield f"data: {json.dumps({'type': 'done', 'latency_ms': out.get('latency_ms', 0.0)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
