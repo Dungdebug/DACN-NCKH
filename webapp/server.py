@@ -77,6 +77,7 @@ class ChatRequest(BaseModel):
     mode: str = "hybrid_sa_cms"  # "full_context" | "pure_sa_cms" | "hybrid_sa_cms" | "hope_smollm"
     top_k: int = 5
     active_doc_ids: Optional[List[str]] = None
+    allow_online: bool = True
     conversation_id: str = "default"
     snapshot_id: Optional[str] = None
 
@@ -318,6 +319,7 @@ def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(default=No
         mode=req.mode,
         top_k=req.top_k,
         active_doc_ids=req.active_doc_ids,
+        allow_online=req.allow_online,
     )
     storage_l0.append_chat(
         "assistant",
@@ -348,6 +350,7 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
                 req.mode,
                 req.top_k,
                 req.active_doc_ids,
+                req.allow_online,
             )
             storage_l0.append_chat(
                 "assistant",
@@ -580,7 +583,7 @@ def _get_offline_bank():
 
     _OFFLINE_ENGINE = StructHopeDocEngine.from_checkpoint(chosen_ckpt, tok_path)
     _OFFLINE_BANK = DocumentMemoryBank(WORKSPACE_ROOT / "webapp" / "data" / "mem_bank", _OFFLINE_ENGINE)
-    _OFFLINE_CKPT_LABEL = f"{chosen_label} ({chosen_ckpt.name})"
+    _OFFLINE_CKPT_LABEL = f"{chosen_label} ({chosen_ckpt.name}) • {_OFFLINE_ENGINE.device_label}"
     return _OFFLINE_ENGINE, _OFFLINE_BANK, _OFFLINE_CKPT_LABEL
 
 
@@ -589,6 +592,7 @@ class OfflineChatRequest(BaseModel):
     task: str = "QA"  # "QA" | "SUM"
     top_k: int = 1    # 1 (Top-1 .bank.pt) | 2 (Sequential Top-2 consolidation)
     router_mode: str = "hybrid_384d"  # "hybrid_384d" | "pure_struct_hope"
+    allow_online: bool = False  # Optional Online Wikipedia + MMR fallback when OOD (0% LLM API)
     allowed_doc_ids: Optional[List[str]] = None
     confidence_threshold: float = 0.0
     num_beams: int = 1
@@ -606,6 +610,7 @@ def offline_list_documents() -> Dict[str, Any]:
     return {
         "ready": True,
         "checkpoint": ckpt_label,
+        "device": _OFFLINE_ENGINE.device_label if _OFFLINE_ENGINE is not None else "CPU",
         "documents": bank.list_grouped_documents(),
         "total_blocks": len(bank.list_documents()),
     }
@@ -721,6 +726,7 @@ async def offline_chat(req: OfflineChatRequest) -> Dict[str, Any]:
             max_new_tokens=96 if task == "QA" else 64,
             num_beams=1,
             router_mode=req.router_mode,
+            allow_online=req.allow_online,
         )
 
     try:
@@ -769,6 +775,7 @@ async def offline_chat_stream(req: OfflineChatRequest):
                 96 if task == "QA" else 64,
                 1,
                 req.router_mode,
+                req.allow_online,
             )
         except ValueError as exc:
             yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
@@ -798,10 +805,10 @@ async def offline_chat_stream(req: OfflineChatRequest):
         yield f"data: {meta_payload}\n\n"
 
         text = out.get("answer") or ""
-        step = 64
+        step = 160
         for i in range(0, len(text), step):
             yield f"data: {json.dumps({'type': 'delta', 'content': text[i : i + step]}, ensure_ascii=False)}\n\n"
-            await asyncio.sleep(0.006)
+            await asyncio.sleep(0.004)
 
         yield f"data: {json.dumps({'type': 'done', 'latency_ms': out.get('latency_ms', 0.0)}, ensure_ascii=False)}\n\n"
 

@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <link rel="stylesheet" href="/static/styles.css?v=12" />
 </head>
 <body>
   <!-- Drag & Drop Upload Overlay -->
@@ -526,6 +526,10 @@
                   <button type="button" class="scale-btn active" data-router="hybrid_384d">Hybrid Grounded (384-d + StructHOPE)</button>
                   <button type="button" class="scale-btn" data-router="pure_struct_hope">Pure StructHOPE (s_low/s_mid)</button>
                 </div>
+                <div class="scale-toggle" id="offlineOnlineToggle" role="group" aria-label="Nguồn tra cứu">
+                  <button type="button" class="scale-btn" data-online="false">Chỉ Offline</button>
+                  <button type="button" class="scale-btn active" data-online="true">Online + Offline (Tra Web khi ngoài file)</button>
+                </div>
                 <div class="scale-toggle" id="offlineTopKToggle" role="group" aria-label="Chiến lược Macro Router">
                   <button type="button" class="scale-btn active" data-topk="1">Top-1 (.bank.pt)</button>
                   <button type="button" class="scale-btn" data-topk="2">Top-2 (Tuần tự 0.5×)</button>
@@ -624,6 +628,6 @@
     </aside>
   </div>
 
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

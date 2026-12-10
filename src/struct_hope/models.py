@@ -16,6 +16,7 @@ All recurrent memory states (M_fast, M_slow, s_mid, s_low) are strictly kept in 
 from __future__ import annotations
 
 import math
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -147,7 +148,7 @@ class DualScaleDGDMemory(nn.Module):
         k_raw = self.w_k(x)
         v_raw = self.w_v(x)
 
-        with torch.cuda.amp.autocast(enabled=False):
+        with (torch.cuda.amp.autocast(enabled=False) if x.is_cuda else nullcontext()):
             q = F.normalize(q_raw.float(), p=2, dim=-1, eps=1e-6)
             k = F.normalize(k_raw.float(), p=2, dim=-1, eps=1e-6)
             v = v_raw.float()
@@ -301,7 +302,7 @@ class MultiTimescaleCMS(nn.Module):
         trig_mid = (has_mid_boundary or mid_age >= self.mid_period) if self.use_st_cms else (mid_age >= self.mid_period)
         trig_low = (has_low_boundary or low_age >= self.low_period) if self.use_st_cms else (low_age >= self.low_period)
 
-        with torch.cuda.amp.autocast(enabled=False):
+        with (torch.cuda.amp.autocast(enabled=False) if x.is_cuda else nullcontext()):
             if trig_mid:
                 s_mid = 0.70 * s_mid + 0.30 * h_mid.float().mean(dim=1)
                 mid_age = 0

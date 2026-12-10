@@ -10,15 +10,19 @@ v2.1 High-Speed Offline Document Engine for Struct-HOPE / HOPE (GTX 1650 Ti 4GB)
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import os
 import re
 import time
 import unicodedata
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from docx import Document
@@ -48,29 +52,310 @@ _CONTENT_STOPWORDS = frozenset({
 })
 
 
-_SUMMARY_INTENT_RE = re.compile(
-    r"(?:tóm\s*tắt|tom\s*tat|summarize|summarise|summary|tổng\s*kết|tong\s*ket|"
-    r"nội\s*dung\s*chính|noi\s*dung\s*chinh|nói\s*về\s*gì|noi\s*ve\s*gi)",
+_EXPLICIT_SUMMARY_RE = re.compile(
+    r"(?:tom\s*tat|summarize|summarise|summary|tong\s*ket|tong\s*quan|"
+    r"noi\s*dung\s*chinh|noi\s*ve\s*gi|co\s*gi\s*$)",
+    re.I,
+)
+_SHORT_OVERVIEW_RE = re.compile(
+    r"^(?:noi\s*dung|file\s*nay\s*co\s*gi|tai\s*lieu\s*nay\s*co\s*gi|review|overview)\b",
+    re.I,
+)
+
+_BOILERPLATE_HEADING_RE = re.compile(
+    r"(?:loi\s*cam\s*doan|loi\s*cam\s*on|muc\s*luc|danh\s*muc\s*(?:hinh|bang|cac\s*ky\s*hieu|tu\s*viet\s*tat|chu\s*viet\s*tat)|"
+    r"tai\s*lieu\s*tham\s*khao|references|bibliography|acknowledg(?:e)?ments?|trang\s*bia|"
+    r"bo\s*giao\s*duc|truong\s*dai\s*hoc|nhan\s*xet\s*cua\s*giang\s*vien|^overview$)",
+    re.I,
+)
+_BOILERPLATE_SENT_RE = re.compile(
+    r"(?:bo\s*giao\s*duc|truong\s*dai\s*hoc|cong\s*hoa\s*xa\s*hoi|doc\s*lap\s*[-–]?\s*tu\s*do|"
+    r"do\s*an\s*chuyen\s*nganh|giang\s*vien\s*huong\s*dan|nhom\s*sinh\s*vien\s*thuc\s*hien|"
+    r"\bmssv\b|ma\s*so\s*sinh\s*vien|loi\s*cam\s*doan|loi\s*cam\s*on|danh\s*muc\s*(?:hinh|bang)|"
+    r"\b\d{8,10}\b)",
     re.I,
 )
 
 
+def _strip_accents_lower(text: str) -> str:
+    s = (text or "").replace("đ", "d").replace("Đ", "D")
+    s = "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def _is_boilerplate_heading(title: str) -> bool:
+    base = re.sub(r"\s*\(part\s+\d+\)$", "", _strip_accents_lower(title)).strip()
+    if not base:
+        return True
+    return bool(_BOILERPLATE_HEADING_RE.search(base))
+
+
+def _is_boilerplate_sentence(sent: str) -> bool:
+    norm = _strip_accents_lower(sent)
+    if not norm:
+        return True
+    return bool(_BOILERPLATE_SENT_RE.search(norm))
+
+
 def _has_summary_intent(query: str) -> bool:
-    return bool(_SUMMARY_INTENT_RE.search(query or ""))
+    norm = _strip_accents_lower(query)
+    if not norm:
+        return False
+    if _EXPLICIT_SUMMARY_RE.search(norm):
+        return True
+    words = norm.split()
+    if len(words) <= 10 and (_SHORT_OVERVIEW_RE.search(norm) or "noi dung" in norm or "co gi" in norm):
+        return True
+    return False
+
+
+_CHAPTER_REF_RE = re.compile(
+    r"\b(?:chuong|chapter|phan|section|muc)\s*(\d+(?:\.\d+)?)\b|\b(loi\s*mo\s*dau|abstract|introduction|conclusion|ket\s*luan)\b",
+    re.I,
+)
+
+
+_YEAR_REF_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+
+
+def _extract_years(query: str) -> List[str]:
+    return list(dict.fromkeys(_YEAR_REF_RE.findall(query or "")))
+
+
+def fetch_online_wikipedia_summary(query: str, max_sentences: int = 5, timeout_sec: float = 6.0) -> Optional[Dict[str, Any]]:
+    """
+    0% LLM API Online Fallback: queries public Wikipedia MediaWiki API (VI/EN),
+    then runs self-coded 384-d + TextRank + MMR + Year Constraint to extract domain-accurate sentences.
+    Returns None if offline/unreachable or no relevant article is found.
+    """
+    q = (query or "").strip()
+    if not q:
+        return None
+    t0 = time.perf_counter()
+    years = _extract_years(q)
+    is_vi = any(ord(ch) > 127 for ch in q) or any(
+        w in _strip_accents_lower(q).split() for w in ("nam", "giao", "duc", "kinh", "te", "lich", "su", "viet", "cong", "nghe")
+    )
+    langs = ["vi", "en"] if is_vi else ["en", "vi"]
+    headers = {"User-Agent": "StructHOPE-OfflineOnlineEngine/2.0 (Educational Research)"}
+
+    for lang in langs:
+        try:
+            search_url = (
+                f"https://{lang}.wikipedia.org/w/api.php?"
+                + urllib.parse.urlencode({
+                    "action": "query",
+                    "list": "search",
+                    "srsearch": q,
+                    "srlimit": 3,
+                    "format": "json",
+                    "utf8": 1,
+                })
+            )
+            req = urllib.request.Request(search_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                s_data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            hits = (s_data.get("query") or {}).get("search") or []
+            if not hits:
+                continue
+
+            page_ids = "|".join(str(h["pageid"]) for h in hits[:3])
+            ext_url = (
+                f"https://{lang}.wikipedia.org/w/api.php?"
+                + urllib.parse.urlencode({
+                    "action": "query",
+                    "prop": "extracts",
+                    "explaintext": 1,
+                    "exchars": 5000,
+                    "pageids": page_ids,
+                    "format": "json",
+                    "utf8": 1,
+                })
+            )
+            req2 = urllib.request.Request(ext_url, headers=headers)
+            with urllib.request.urlopen(req2, timeout=timeout_sec) as resp2:
+                e_data = json.loads(resp2.read().decode("utf-8", errors="ignore"))
+            pages = (e_data.get("query") or {}).get("pages") or {}
+
+            cand_sents: List[Tuple[str, str, str]] = []  # (title, url, sentence)
+            seen = set()
+            for h in hits[:3]:
+                pid = str(h["pageid"])
+                pg = pages.get(pid) or {}
+                title = str(pg.get("title") or h.get("title") or "").strip()
+                extract = str(pg.get("extract") or "").strip()
+                if not extract:
+                    continue
+                url = f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(title.replace(' ', '_'))}"
+                # Split Wikipedia extract into clean complete sentences
+                for para in extract.splitlines():
+                    p = para.strip()
+                    if not p or p.startswith("=="):
+                        continue
+                    for sent in re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-Ỹ0-9(\[\"'“])", p):
+                        s = sent.strip()
+                        if len(s) < 35 or len(s) > 600:
+                            continue
+                        nk = _strip_accents_lower(s)[:90]
+                        if nk not in seen:
+                            seen.add(nk)
+                            cand_sents.append((title, url, s))
+
+            if not cand_sents:
+                continue
+
+            q_vec = _embed_384d_content(q).numpy().astype(np.float32)
+            embeds = np.stack([_embed_384d_content(it[2]).numpy() for it in cand_sents], axis=0).astype(np.float32)
+            q_sims = np.clip(embeds @ q_vec, 0.0, 1.0)
+            tr_scores = _textrank_scores(embeds, damping=0.85, max_iter=20)
+            year_bonus = np.array(
+                [0.25 if (years and any(y in it[2] for y in years)) else 0.0 for it in cand_sents],
+                dtype=np.float32,
+            )
+            rel = 0.65 * q_sims + 0.25 * tr_scores + year_bonus
+            sel_idxs = _mmr_select(embeds, rel, k=min(max_sentences, len(cand_sents)), lam=0.70, dup_threshold=0.80)
+            chosen = [cand_sents[i] for i in sel_idxs] if sel_idxs else cand_sents[:max_sentences]
+
+            grouped: Dict[str, Tuple[str, List[str]]] = {}
+            for title, url, sent in chosen:
+                if title not in grouped:
+                    grouped[title] = (url, [])
+                grouped[title][1].append(sent)
+
+            md_parts = [f"## Kết quả tra cứu trực tuyến (Wikipedia {lang.upper()} — 0% LLM ngoài)"]
+            sources: List[Dict[str, str]] = []
+            for title, (url, s_list) in grouped.items():
+                md_parts.append(f"### {title}\n" + "\n".join(f"- {st}" for st in s_list) + f"\n\n*Nguồn:* [{title}]({url})")
+                sources.append({"title": title, "url": url})
+
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            answer_md = "\n\n".join(md_parts)
+            return {
+                "answer": answer_md,
+                "generated_tokens": len(answer_md.split()),
+                "avg_confidence": 1.0,
+                "router_mode": "online_web_mmr",
+                "best_cos": round(float(q_sims.max()), 4),
+                "cos_low": 0.0,
+                "cos_mid": 0.0,
+                "route_ms": round(elapsed_ms, 2),
+                "evidence_snippet": {
+                    "doc_name": f"Wikipedia ({lang.upper()})",
+                    "section_title": sources[0]["title"] if sources else q,
+                    "text": " ".join(it[2] for it in chosen)[:600],
+                },
+                "key_evidence": [it[2] for it in chosen],
+                "online_sources": sources,
+                "refused": False,
+                "latency_ms": round(elapsed_ms, 2),
+                "tokens_per_sec": round(len(answer_md.split()) / max(1e-6, elapsed_ms / 1000.0), 1),
+            }
+        except Exception:
+            continue
+    return None
+
+
+def _extract_chapter_filter(query: str) -> Optional[str]:
+    norm = _strip_accents_lower(query)
+    m = _CHAPTER_REF_RE.search(norm)
+    if not m:
+        return None
+    if m.group(1):
+        return f"num:{m.group(1)}"
+    if m.group(2):
+        return f"lbl:{m.group(2)}"
+    return None
+
+
+def _matches_chapter_filter(title: str, chap_filter: str) -> bool:
+    tn = _strip_accents_lower(re.sub(r"\s*\(part\s+\d+\)$", "", title or ""))
+    if not tn or not chap_filter:
+        return False
+    if chap_filter.startswith("num:"):
+        num = chap_filter[4:]
+        esc = re.escape(num)
+        return bool(
+            re.search(rf"\b(?:chuong|chapter|phan|section|muc)\s*{esc}(?:\b|[:.\s])", tn)
+            or re.match(rf"^{esc}(?:\.|\s|:|$)", tn)
+        )
+    if chap_filter.startswith("lbl:"):
+        lbl = chap_filter[4:]
+        return lbl in tn
+    return False
 
 
 def _match_mentioned_doc_ids(query: str, doc_cache: Dict[str, Dict[str, Any]]) -> List[str]:
-    q_low = (query or "").lower()
+    q_low = _strip_accents_lower(query)
     if not q_low:
         return []
     matched: List[str] = []
     for pid, payload in doc_cache.items():
-        fname = str(payload.get("file_name") or "").strip().lower()
-        title = str(payload.get("title") or "").strip().lower()
-        stem = Path(fname).stem.lower() if fname else ""
+        fname = _strip_accents_lower(str(payload.get("file_name") or ""))
+        title = _strip_accents_lower(str(payload.get("title") or ""))
+        stem = _strip_accents_lower(Path(str(payload.get("file_name") or "")).stem) if fname else ""
         if (fname and fname in q_low) or (stem and len(stem) >= 4 and stem in q_low) or (title and len(title) >= 4 and title in q_low):
             matched.append(pid)
     return matched
+
+
+def _textrank_scores(embeds: np.ndarray, damping: float = 0.85, max_iter: int = 25) -> np.ndarray:
+    """Pure NumPy TextRank over sentence cosine similarity graph."""
+    n = embeds.shape[0]
+    if n == 0:
+        return np.zeros(0, dtype=np.float32)
+    if n == 1:
+        return np.ones(1, dtype=np.float32)
+    sim = np.clip(embeds @ embeds.T, 0.0, 1.0)
+    np.fill_diagonal(sim, 0.0)
+    row_sums = sim.sum(axis=1, keepdims=True)
+    trans = np.divide(sim, np.where(row_sums > 1e-8, row_sums, 1.0))
+    ranks = np.full(n, 1.0 / n, dtype=np.float32)
+    for _ in range(max_iter):
+        ranks = (1.0 - damping) / n + damping * (trans.T @ ranks)
+    r_min, r_max = float(ranks.min()), float(ranks.max())
+    if r_max - r_min > 1e-8:
+        ranks = (ranks - r_min) / (r_max - r_min)
+    else:
+        ranks = np.ones(n, dtype=np.float32)
+    return ranks.astype(np.float32)
+
+
+def _mmr_select(
+    embeds: np.ndarray,
+    relevance: np.ndarray,
+    k: int,
+    lam: float = 0.68,
+    dup_threshold: float = 0.82,
+) -> List[int]:
+    """Maximal Marginal Relevance (MMR) sentence selector returning indices in original reading order."""
+    n = len(relevance)
+    if n == 0 or k <= 0:
+        return []
+    k = min(int(k), n)
+    sim_mat = np.clip(embeds @ embeds.T, 0.0, 1.0)
+    selected: List[int] = []
+    candidates = list(range(n))
+
+    while len(selected) < k and candidates:
+        best_idx = -1
+        best_val = -1e9
+        for idx in candidates:
+            if not selected:
+                score = float(relevance[idx])
+            else:
+                max_sim = max(float(sim_mat[idx, j]) for j in selected)
+                if max_sim >= dup_threshold:
+                    continue
+                score = lam * float(relevance[idx]) - (1.0 - lam) * max_sim
+            if score > best_val:
+                best_val = score
+                best_idx = idx
+        if best_idx < 0:
+            break
+        selected.append(best_idx)
+        candidates.remove(best_idx)
+
+    return sorted(selected)
 
 
 def _embed_384d_content(text: str) -> torch.Tensor:
@@ -91,8 +376,8 @@ def _embed_384d_content(text: str) -> torch.Tensor:
     return torch.from_numpy(embed_text_local(payload, dim=384)).float()
 
 
-def _split_clean_sentences(stream: str) -> List[str]:
-    """Extracts clean prose sentences from a structured block stream (skipping tables & headings)."""
+def _split_clean_sentences(stream: str, exclude_boilerplate: bool = True) -> List[str]:
+    """Extracts complete, clean prose sentences from a structured block stream (never chops mid-word/mid-sentence)."""
     para_lines: List[str] = []
     in_table = False
     for raw_ln in (stream or "").splitlines():
@@ -111,27 +396,38 @@ def _split_clean_sentences(stream: str) -> List[str]:
         elif not in_table:
             para_lines.append(s)
 
-    text = re.sub(r"\s+", " ", " ".join(para_lines)).strip()
-    if not text:
+    if not para_lines:
         return []
-    raw_sents = re.split(r"(?<=[.!?])\s+", text)
     table_junk = set("✗✓✘✔|")
     clean: List[str] = []
-    for sent in raw_sents:
-        s = sent.strip()
-        if len(s) < 30:
+    seen_norm = set()
+
+    for p_ln in para_lines:
+        text = re.sub(r"\s+", " ", p_ln).strip()
+        if not text:
             continue
-        if len(s) > 460:
-            s = s[:460].rsplit(" ", 1)[0].rstrip(",;:- ") + "..."
-        if any(ch in table_junk for ch in s):
-            continue
-        if _latin_alpha_ratio(s) < 0.60:
-            continue
-        if re.match(r"^(?:\[\d+\]|\(\d+\)|Table\s+\d+|Figure\s+\d+|Fig\.\s*\d+|Eq\.\s*\(?\d+|\d+\))", s, re.I):
-            continue
-        clean.append(s)
-    if not clean and raw_sents:
-        clean = [s.strip() for s in raw_sents if len(s.strip()) >= 25][:2]
+        # Split strictly on sentence-ending punctuation (never cut mid-word or mid-year)
+        raw_sents = re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-Ỹ0-9(\[\"'“])", text)
+        for sent in raw_sents:
+            s = sent.strip()
+            if len(s) < 28 or len(s) > 650:
+                continue
+            if any(ch in table_junk for ch in s):
+                continue
+            if _latin_alpha_ratio(s) < 0.60:
+                continue
+            if re.match(r"^(?:\[\d+\]|\(\d+\)|Table\s+\d+|Figure\s+\d+|Fig\.\s*\d+|Eq\.\s*\(?\d+|\d+\))", s, re.I):
+                continue
+            if exclude_boilerplate and _is_boilerplate_sentence(s):
+                continue
+            # Ensure clean sentence ending (skip dangling fragments cut by block overlap)
+            if s[-1] not in ".!?:;)" and len(s.split()) < 8:
+                continue
+            norm_k = _strip_accents_lower(s)[:90]
+            if norm_k in seen_norm:
+                continue
+            seen_norm.add(norm_k)
+            clean.append(s)
     return clean
 
 
@@ -465,7 +761,18 @@ class StructHopeDocEngine:
         self.model.eval()
         self.tokenizer = tokenizer
         self.chunk_size = int(chunk_size)
-        self.use_amp = self.device.type == "cuda"
+        self.use_amp = self.device.type == "cuda" and torch.cuda.is_available()
+        if self.use_amp:
+            try:
+                gpu_name = torch.cuda.get_device_name(self.device)
+            except Exception:
+                gpu_name = "CUDA GPU"
+            self.device_label = f"CUDA ({gpu_name})"
+        else:
+            self.device_label = "CPU (float32)"
+
+    def _amp_ctx(self):
+        return torch.cuda.amp.autocast(enabled=True, dtype=torch.float16) if self.use_amp else nullcontext()
 
     @classmethod
     def from_checkpoint(
@@ -493,7 +800,7 @@ class StructHopeDocEngine:
         for start in range(0, len(ids), self.chunk_size):
             chunk = ids[start : start + self.chunk_size]
             x = torch.tensor([chunk], dtype=torch.long, device=self.device)
-            with torch.cuda.amp.autocast(enabled=self.use_amp, dtype=torch.float16):
+            with self._amp_ctx():
                 _, _, mem_states = self.model(x, targets=None, memory_states=mem_states, eta_scale=eta_scale)
             mem_states = detach_memory_states(mem_states)
             n_chunks += 1
@@ -532,13 +839,13 @@ class StructHopeDocEngine:
 
             mem_states = self.model.init_memory_states(B, self.device)
             # Pass 1: eta_scale = 1.0
-            with torch.cuda.amp.autocast(enabled=self.use_amp, dtype=torch.float16):
+            with self._amp_ctx():
                 _, _, mem_states = self.model(x, targets=None, memory_states=mem_states, eta_scale=1.0)
             mem_states = detach_memory_states(mem_states)
 
             # Pass 2+: test-time consolidation with eta_scale = 0.5
             for _ in range(max(0, int(consolidation_passes) - 1)):
-                with torch.cuda.amp.autocast(enabled=self.use_amp, dtype=torch.float16):
+                with self._amp_ctx():
                     _, _, mem_states = self.model(x, targets=None, memory_states=mem_states, eta_scale=0.5)
                 mem_states = detach_memory_states(mem_states)
 
@@ -720,7 +1027,7 @@ class StructHopeDocEngine:
 
         # Step 1: One forward pass over prompt ([context] + [TASK] + [Q] + [A]) updating memory on the query
         x_prompt = torch.tensor([ctx_ids], dtype=torch.long, device=self.device)
-        with torch.cuda.amp.autocast(enabled=self.use_amp, dtype=torch.float16):
+        with self._amp_ctx():
             logits, _, work_states = self.model(x_prompt, targets=None, memory_states=work_states, eta_scale=0.5)
         work_states = detach_memory_states(work_states)
 
@@ -739,7 +1046,7 @@ class StructHopeDocEngine:
             if step_i > 0:
                 x = torch.tensor([ctx_ids[-max_ctx:]], dtype=torch.long, device=self.device)
                 # Read-only fast decode (eta_scale = 0.0): skips FP32 fast-weight/momentum updates
-                with torch.cuda.amp.autocast(enabled=self.use_amp, dtype=torch.float16):
+                with self._amp_ctx():
                     logits, _, _ = self.model(x, targets=None, memory_states=work_states, eta_scale=0.0)
 
             next_logits = logits[0, -1, :].float()
@@ -841,7 +1148,7 @@ class StructHopeDocEngine:
                     d[k] = v
             batched_states.append(d)
 
-        with torch.cuda.amp.autocast(enabled=self.use_amp, dtype=torch.float16):
+        with self._amp_ctx():
             logits, _, _ = self.model(x[:, :-1], targets=None, memory_states=batched_states, eta_scale=0.0)
 
         targets = x[:, 1:].contiguous()
@@ -1369,6 +1676,14 @@ class DocumentMemoryBank:
                 scores = 0.70 * cos_body + 0.30 * cos_title
             else:
                 scores = cos_body
+            # Year constraint boost/penalty when query explicitly names a 4-digit year (e.g. "giáo dục năm 2012")
+            q_years = _extract_years(query)
+            if q_years:
+                yr_adj = []
+                for r in self._block_refs:
+                    b_stream = str(self._get_block_data(r).get("stream") or "")
+                    yr_adj.append(0.10 if any(y in b_stream for y in q_years) else -0.06)
+                scores = scores + torch.tensor(yr_adj, dtype=scores.dtype, device=scores.device)
             dev_mask = torch.device("cpu")
             cos_low_t: Optional[torch.Tensor] = None
             cos_mid_t: Optional[torch.Tensor] = None
@@ -1416,7 +1731,7 @@ class DocumentMemoryBank:
         std_score = float(valid_scores.std(unbiased=False).item()) if n_valid > 1 else 0.0
         masked_scores = torch.where(mask, scores, torch.full_like(scores, -1e9))
 
-        k = max(1, min(2, int(top_k), n_valid))
+        k = max(1, min(8, int(top_k), n_valid))
         top_vals, top_idxs = torch.topk(masked_scores, k=k)
         route_ms = (time.perf_counter() - t_mat0) * 1000.0
 
@@ -1472,12 +1787,13 @@ class DocumentMemoryBank:
     def summarize_hierarchical(
         self,
         allowed_doc_ids: Optional[List[str]] = None,
-        max_sections: int = 5,
+        max_sections: int = 12,
         tokens_per_section: int = 64,
         num_beams: int = 1,
         router_mode: str = "hybrid_384d",
+        chapter_filter: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-        """Surprise-Guided Extractive Summary (0% hallucination): 384-d centrality + StructHOPE token NLL (LSS)."""
+        """Full-Document Chapter Summary (100% self-coded): Struct-HOPE LSS + Pure NumPy TextRank + MMR (up to 12 chapters)."""
         t0 = time.perf_counter()
         refs = self.list_documents()
         if allowed_doc_ids is not None:
@@ -1486,79 +1802,126 @@ class DocumentMemoryBank:
         if not refs:
             raise ValueError("DocumentMemoryBank is empty or no allowed documents matched.")
 
-        body_refs = [r for r in refs if not r.get("is_reference", False)]
-        if body_refs:
-            refs = body_refs
+        # 1. Exclude References/Acknowledgements and front-matter boilerplate headings
+        body_refs = [
+            r for r in refs
+            if not r.get("is_reference", False) and not _is_boilerplate_heading(r.get("section_title", ""))
+        ]
+        if not body_refs:
+            body_refs = [r for r in refs if not r.get("is_reference", False)] or refs
 
-        # Keep genuine prose blocks with >= 1 clean sentence and alpha ratio >= 0.70
-        prose_refs: List[Dict[str, Any]] = []
-        for r in refs:
-            blk = self._get_block_data(r)
-            stream = str(blk.get("stream") or "")
-            if _prose_alpha_ratio(stream) >= 0.70 and len(_split_clean_sentences(stream)) >= 1:
-                prose_refs.append(r)
-        if prose_refs:
-            refs = prose_refs
+        # 2. Group blocks by parent document + clean base chapter/section title (preserving document order)
+        chapters: List[Dict[str, Any]] = []
+        chap_index: Dict[Tuple[str, str], int] = {}
+        doc_meta_seen: Dict[str, Dict[str, Any]] = {}
 
-        # Distinct clean sections, skipping bare filename/cover block if real sections exist
-        seen_titles = set()
-        distinct_refs = []
-        for r in refs:
-            base_t = re.sub(r"\s*\(Part\s+\d+\)$", "", r.get("section_title", "")).strip()
-            if base_t not in seen_titles:
-                seen_titles.add(base_t)
-                distinct_refs.append(r)
-        non_cover = [r for r in distinct_refs if r.get("section_title", "").strip() != r.get("title", "").strip()]
-        pool = non_cover if len(non_cover) >= 2 else (distinct_refs if len(distinct_refs) >= 2 else refs)
-
-        if len(pool) <= max_sections:
-            picked = pool[:max_sections]
-        else:
-            idxs = sorted({round(i * (len(pool) - 1) / max(1, max_sections - 1)) for i in range(max_sections)})
-            picked = [pool[i] for i in idxs[:max_sections]]
-
-        parts: List[str] = []
-        evidence_snippets: List[Dict[str, str]] = []
-        total_words = 0
-
-        for ref in picked:
-            blk = self._get_block_data(ref)
-            stream = str(blk.get("stream") or "")
-            sents = _split_clean_sentences(stream)[:16]
-            sec_lbl = ref.get("section_title") or ref.get("file_name") or "Section"
-
-            if not sents:
-                fallback_txt = _clean_evidence_text(stream, max_chars=240)
-                parts.append(f"### {sec_lbl}\n{fallback_txt}")
-                total_words += len(fallback_txt.split())
+        for r in body_refs:
+            pid = r["parent_doc_id"]
+            if pid not in doc_meta_seen:
+                doc_meta_seen[pid] = {
+                    "file_name": r.get("source_file_name") or r.get("title", pid),
+                    "stats": r.get("stats") or {},
+                }
+            base_t = re.sub(r"\s*\(Part\s+\d+\)$", "", r.get("section_title", "")).strip() or "Nội dung chính"
+            key = (pid, _strip_accents_lower(base_t))
+            if key not in chap_index:
+                chap_index[key] = len(chapters)
+                chapters.append({
+                    "parent_doc_id": pid,
+                    "file_name": doc_meta_seen[pid]["file_name"],
+                    "chapter_title": base_t,
+                    "refs": [r],
+                })
             else:
-                # 1. Semantic centrality (384-d CPU)
-                s_mat = torch.stack([_embed_384d_content(s) for s in sents], dim=0)
-                centroid = F.normalize(s_mat.mean(dim=0, keepdim=True), p=2, dim=-1, eps=1e-6).squeeze(0)
-                centrality = torch.mv(s_mat, centroid).tolist()
+                chapters[chap_index[key]]["refs"].append(r)
 
-                # 2. Local Surprisal Score (StructHOPE batched read-only NLL)
-                nlls = self.engine.score_sentence_surprisal(sents, blk["memory_states"])
-                nll_min = min(nlls) if nlls else 0.0
-                nll_span = max(1e-4, (max(nlls) - nll_min)) if nlls else 1.0
-                norm_lss = [(v - nll_min) / nll_span for v in nlls]
+        # Keep chapters that have genuine non-boilerplate prose sentences
+        valid_chapters: List[Dict[str, Any]] = []
+        for ch in chapters:
+            ch_sents: List[str] = []
+            seen_s = set()
+            for r in ch["refs"]:
+                blk = self._get_block_data(r)
+                for s in _split_clean_sentences(str(blk.get("stream") or ""), exclude_boilerplate=True):
+                    nk = _strip_accents_lower(s)[:90]
+                    if nk not in seen_s:
+                        seen_s.add(nk)
+                        ch_sents.append(s)
+            if ch_sents:
+                ch["sentences"] = ch_sents
+                valid_chapters.append(ch)
 
-                # Combined score: 0.65 semantic centrality + 0.35 StructHOPE surprisal + mild lead prior
-                scored = [
-                    (0.65 * centrality[i] + 0.35 * norm_lss[i] + (0.04 if i < 2 else 0.0), i)
-                    for i in range(len(sents))
-                ]
-                scored.sort(key=lambda x: x[0], reverse=True)
-                keep_n = 2 if len(sents) >= 2 else 1
-                chosen_idxs = sorted(idx for _, idx in scored[:keep_n])
-                summary_txt = " ".join(sents[i] for i in chosen_idxs)
-                parts.append(f"### {sec_lbl}\n{summary_txt}")
-                total_words += len(summary_txt.split())
+        if not valid_chapters:
+            # Graceful fallback for tiny synthetic/table-only docs
+            for ch in chapters[:max_sections]:
+                blk0 = self._get_block_data(ch["refs"][0])
+                fallback_s = _split_clean_sentences(str(blk0.get("stream") or ""), exclude_boilerplate=False)
+                ch["sentences"] = fallback_s or [_clean_evidence_text(str(blk0.get("stream") or ""), max_chars=280)]
+                valid_chapters.append(ch)
 
+        # If the user explicitly asked for a specific chapter (e.g. "tóm tắt chương 1"), scope to matching chapter(s)
+        if chapter_filter:
+            matched_ch = [ch for ch in valid_chapters if _matches_chapter_filter(ch["chapter_title"], chapter_filter)]
+            if matched_ch:
+                valid_chapters = matched_ch
+
+        max_ch = max(1, min(12, int(max_sections)))
+        if len(valid_chapters) <= max_ch:
+            picked_chapters = valid_chapters
+        else:
+            idxs = sorted({round(i * (len(valid_chapters) - 1) / max(1, max_ch - 1)) for i in range(max_ch)})
+            picked_chapters = [valid_chapters[i] for i in idxs[:max_ch]]
+
+        # 3. Build Document Structure Overview header
+        doc_names = ", ".join(m["file_name"] for m in doc_meta_seen.values())
+        total_tables = sum(int((m.get("stats") or {}).get("table_count", 0)) for m in doc_meta_seen.values())
+        toc_lines = [f"- **{i + 1}. {ch['chapter_title']}** ({len(ch['refs'])} khối)" for i, ch in enumerate(picked_chapters)]
+        scope_note = f" (đã lọc theo yêu cầu mục/chương)" if chapter_filter else ""
+        overview_md = (
+            f"## Tổng quan cấu trúc tài liệu\n"
+            f"- **Tài liệu:** {doc_names}\n"
+            f"- **Số chương / mục nội dung chính:** {len(picked_chapters)} chương{scope_note}\n"
+            f"- **Số bảng biểu:** {total_tables}\n"
+            f"- **Mục lục nội dung chính:**\n" + "\n".join(toc_lines)
+        )
+
+        parts: List[str] = [overview_md]
+        evidence_snippets: List[Dict[str, str]] = []
+        picked_refs: List[Dict[str, Any]] = []
+        total_words = len(overview_md.split())
+
+        # 4. Per-chapter TextRank + Struct-HOPE LSS + MMR (3-5 sentences, or 5-7 when summarizing 1 targeted chapter)
+        per_chap_k = 6 if (chapter_filter and len(picked_chapters) == 1) else 4
+        for ch in picked_chapters:
+            ref0 = ch["refs"][0]
+            picked_refs.append(ref0)
+            blk0 = self._get_block_data(ref0)
+            sents = ch["sentences"][:32]  # Cap per-chapter candidate pool for fast batched LSS
+            sec_lbl = ch["chapter_title"]
+
+            if len(sents) <= 3:
+                chosen_sents = sents
+            else:
+                embeds = np.stack([_embed_384d_content(s).numpy() for s in sents], axis=0).astype(np.float32)
+                tr_scores = _textrank_scores(embeds, damping=0.85, max_iter=25)
+                nlls = self.engine.score_sentence_surprisal(sents, blk0["memory_states"])
+                nll_arr = np.array(nlls, dtype=np.float32)
+                nll_span = float(nll_arr.max() - nll_arr.min())
+                lss_norm = (nll_arr - float(nll_arr.min())) / max(1e-4, nll_span)
+                pos_prior = np.array([1.0 if i < 2 else (0.5 if i < 6 else 0.15) for i in range(len(sents))], dtype=np.float32)
+                combined = 0.50 * tr_scores + 0.30 * lss_norm + 0.20 * pos_prior
+
+                keep_k = min(7, max(3, min(per_chap_k, len(sents))))
+                sel_idxs = _mmr_select(embeds, combined, k=keep_k, lam=0.68, dup_threshold=0.82)
+                chosen_sents = [sents[i] for i in sel_idxs] if sel_idxs else sents[:3]
+
+            sec_body = "\n".join(f"- {s}" for s in chosen_sents)
+            parts.append(f"### {sec_lbl}\n{sec_body}")
+            total_words += sum(len(s.split()) for s in chosen_sents)
             evidence_snippets.append({
-                "doc_name": ref.get("source_file_name") or ref.get("title", ""),
+                "doc_name": ch["file_name"],
                 "section_title": sec_lbl,
-                "text": _clean_evidence_text(stream, max_chars=420),
+                "text": " ".join(chosen_sents)[:480],
             })
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -1568,15 +1931,16 @@ class DocumentMemoryBank:
                 "generated_tokens": total_words,
                 "avg_confidence": 1.0,
                 "router_mode": (router_mode or "hybrid_384d").strip().lower(),
+                "device": self.engine.device_label,
                 "refused": False,
                 "route_ms": 0.0,
-                "hierarchical_sections": len(picked),
+                "hierarchical_sections": len(picked_chapters),
                 "evidence_snippet": evidence_snippets[0] if evidence_snippets else None,
                 "evidence_list": evidence_snippets,
                 "latency_ms": round(elapsed_ms, 2),
                 "tokens_per_sec": round(total_words / max(1e-6, elapsed_ms / 1000.0), 1),
             },
-            picked,
+            picked_refs,
         )
 
     def query_bank(
@@ -1590,6 +1954,7 @@ class DocumentMemoryBank:
         max_new_tokens: int = 96,
         num_beams: int = 1,
         router_mode: str = "hybrid_384d",
+        allow_online: bool = False,
     ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
         mode = (router_mode or "hybrid_384d").strip().lower()
         task_u = (task or "QA").strip().upper()
@@ -1600,6 +1965,7 @@ class DocumentMemoryBank:
             if mentioned:
                 eff_allowed = mentioned
 
+        chap_filter = _extract_chapter_filter(query)
         if task_u == "QA" and _has_summary_intent(query):
             task_u = "SUM"
             auto_routed_sum = True
@@ -1607,19 +1973,44 @@ class DocumentMemoryBank:
         if task_u == "SUM":
             res_sum, picked_sum = self.summarize_hierarchical(
                 allowed_doc_ids=eff_allowed,
-                max_sections=5,
+                max_sections=12,
                 tokens_per_section=64,
                 router_mode=mode,
+                chapter_filter=chap_filter,
             )
             if auto_routed_sum:
                 res_sum["auto_routed_task"] = "SUM"
             return res_sum, picked_sum
 
         route_q = query.strip()
+        # If bank is empty and Online Web Search is enabled, fall back directly to Wikipedia + MMR
+        if not self._block_refs:
+            if allow_online and route_q:
+                web_res = fetch_online_wikipedia_summary(route_q, max_sentences=5)
+                if web_res is not None:
+                    web_res["device"] = self.engine.device_label
+                    return web_res, [{"file_name": web_res["evidence_snippet"]["doc_name"], "section_title": web_res["evidence_snippet"]["section_title"], "cosine_similarity": web_res["best_cos"]}]
+            raise ValueError("DocumentMemoryBank is empty or no allowed documents matched.")
+
+        # If user explicitly named a chapter in QA (e.g. "trong Chương 2"), narrow block pool to matching chapter blocks
+        qa_allowed = eff_allowed
+        if chap_filter:
+            allowed_set = set(eff_allowed) if eff_allowed is not None else None
+            chap_block_ids = [
+                r["doc_id"]
+                for r in self._block_refs
+                if (allowed_set is None or r["doc_id"] in allowed_set or r["parent_doc_id"] in allowed_set)
+                and _matches_chapter_filter(r.get("section_title", ""), chap_filter)
+            ]
+            if chap_block_ids:
+                qa_allowed = chap_block_ids
+
+        # In hybrid_384d mode, gather Top-5 blocks for Multi-Block Grounded QA
+        fetch_k = max(5, int(top_k)) if mode == "hybrid_384d" else int(top_k)
         routed, route_ms = self.route_with_timing(
             route_q,
-            top_k=top_k,
-            allowed_doc_ids=eff_allowed,
+            top_k=fetch_k,
+            allowed_doc_ids=qa_allowed,
             router_mode=mode,
         )
         if not routed:
@@ -1646,12 +2037,18 @@ class DocumentMemoryBank:
             and z_margin < 2.2
         )
         if is_ood:
+            if allow_online and route_q:
+                web_res = fetch_online_wikipedia_summary(route_q, max_sentences=5)
+                if web_res is not None:
+                    web_res["device"] = self.engine.device_label
+                    return web_res, [{"file_name": web_res["evidence_snippet"]["doc_name"], "section_title": web_res["evidence_snippet"]["section_title"], "cosine_similarity": web_res["best_cos"]}]
             return (
                 {
                     "answer": f"{REFUSAL_EN} (score={best_score:.4f} < {eff_thresh:.2f}, mode={active_mode})",
                     "generated_tokens": 0,
                     "avg_confidence": 0.0,
                     "router_mode": active_mode,
+                    "device": self.engine.device_label,
                     "best_cos": round(best_score, 4),
                     "cos_low": routed[0].get("cos_low", 0.0),
                     "cos_mid": routed[0].get("cos_mid", 0.0),
@@ -1663,14 +2060,14 @@ class DocumentMemoryBank:
                     "latency_ms": route_ms,
                     "tokens_per_sec": 0.0,
                 },
-                routed,
+                routed[: max(1, int(top_k))],
             )
 
         mem_states = [
             {k: (v.to(self.engine.device) if isinstance(v, torch.Tensor) else v) for k, v in st.items()}
             for st in blk0["memory_states"]
         ]
-        if len(routed) >= 2:
+        if int(top_k) >= 2 and len(routed) >= 2:
             blk1 = self._get_block_data(routed[1])
             s2 = str(blk1.get("stream") or "").strip()
             if s2:
@@ -1685,27 +2082,75 @@ class DocumentMemoryBank:
             context_stream=blk0.get("stream"),
         )
         model_raw_answer = str(out.get("answer") or "").strip()
-        key_sents, sent_sim = _extract_top_evidence_sentences(route_q, str(blk0.get("stream") or ""), top_n=2)
-        grounded_text = " ".join(key_sents).strip()
 
-        if active_mode == "hybrid_384d" and grounded_text:
-            looks_refusal = "insufficient information" in model_raw_answer.lower() or "không đủ thông tin" in model_raw_answer.lower()
-            looks_degraded = len(model_raw_answer) < 28 or _latin_alpha_ratio(model_raw_answer) < 0.65
-            if looks_refusal or looks_degraded:
-                out["answer"] = grounded_text
-                out["refused"] = False
-            else:
-                out["answer"] = f"{model_raw_answer}\n\n**Chứng cứ trực tiếp ({evidence['section_title']}):** {grounded_text}"
+        # Multi-Block Grounded QA (Top-3..5 blocks > eff_thresh + MMR 4-6 complete sentences grouped by chapter)
+        qualifying = [r for r in routed if float(r.get("cosine_similarity", 0.0)) >= eff_thresh][:5]
+        if not qualifying:
+            qualifying = routed[:1]
+
+        cand_items: List[Tuple[str, str, float]] = []  # (section_label, sentence, block_score)
+        seen_qa = set()
+        for r in qualifying:
+            b_data = self._get_block_data(r)
+            sec_base = re.sub(r"\s*\(Part\s+\d+\)$", "", str(r.get("section_title") or "Nội dung")).strip()
+            b_sc = float(r.get("cosine_similarity", 0.0))
+            b_sents = _split_clean_sentences(str(b_data.get("stream") or ""), exclude_boilerplate=True)
+            if not b_sents:
+                fb = _clean_evidence_text(str(b_data.get("stream") or ""), max_chars=480)
+                if fb:
+                    b_sents = [fb]
+            for s in b_sents:
+                nk = _strip_accents_lower(s)[:90]
+                if nk not in seen_qa:
+                    seen_qa.add(nk)
+                    cand_items.append((sec_base, s, b_sc))
+
+        key_sents: List[str] = []
+        sent_sim = 0.0
+        grounded_md = ""
+        if cand_items:
+            q_vec = _embed_384d_content(route_q).numpy().astype(np.float32)
+            c_embeds = np.stack([_embed_384d_content(it[1]).numpy() for it in cand_items], axis=0).astype(np.float32)
+            q_sims = np.clip(c_embeds @ q_vec, 0.0, 1.0)
+            b_scores = np.array([it[2] for it in cand_items], dtype=np.float32)
+            q_years = _extract_years(route_q)
+            yr_bonus = np.array(
+                [0.20 if (q_years and any(y in it[1] for y in q_years)) else 0.0 for it in cand_items],
+                dtype=np.float32,
+            )
+            rel_scores = 0.72 * q_sims + 0.28 * b_scores + yr_bonus
+            sent_sim = round(float(q_sims.max()), 4)
+            pick_k = min(6, max(4, min(5, len(cand_items))))
+            sel_idxs = _mmr_select(c_embeds, rel_scores, k=pick_k, lam=0.72, dup_threshold=0.80)
+            chosen = [cand_items[i] for i in sel_idxs] if sel_idxs else cand_items[:4]
+            key_sents = [it[1] for it in chosen]
+
+            # Group selected sentences cleanly by chapter/section title
+            grouped: Dict[str, List[str]] = {}
+            for sec_lbl, sent_txt, _ in chosen:
+                grouped.setdefault(sec_lbl, []).append(sent_txt)
+            md_blocks = [
+                f"### {sec_lbl}\n" + "\n".join(f"- {st}" for st in s_list)
+                for sec_lbl, s_list in grouped.items()
+            ]
+            grounded_md = "\n\n".join(md_blocks)
+
+        if active_mode == "hybrid_384d" and grounded_md:
+            # Present clean Multi-Block Grounded QA directly (avoids garbled 15M-param Vietnamese text),
+            # while keeping `model_raw_answer` in metadata for academic inspection.
+            out["answer"] = grounded_md
+            out["refused"] = False
 
         out["model_raw_answer"] = model_raw_answer
-        out["grounded_answer"] = grounded_text
+        out["grounded_answer"] = grounded_md
         out["key_evidence"] = key_sents
         out["evidence_sent_cos"] = sent_sim
         out["router_mode"] = active_mode
+        out["device"] = self.engine.device_label
         out["best_cos"] = round(best_score, 4)
         out["cos_low"] = routed[0].get("cos_low", 0.0)
         out["cos_mid"] = routed[0].get("cos_mid", 0.0)
         out["z_margin"] = round(z_margin, 3)
         out["route_ms"] = route_ms
         out["evidence_snippet"] = evidence
-        return out, routed
+        return out, qualifying

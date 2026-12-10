@@ -1505,12 +1505,13 @@ const offlineRouteSec = $("offlineRouteSec");
 const offlineRouteBar = $("offlineRouteBar");
 const offlineTaskToggle = $("offlineTaskToggle");
 const offlineRouterToggle = $("offlineRouterToggle");
+const offlineOnlineToggle = $("offlineOnlineToggle");
 const offlineTopKToggle = $("offlineTopKToggle");
 const offlineMessages = $("offlineMessages");
 const offlineChatForm = $("offlineChatForm");
 const offlinePromptInput = $("offlinePromptInput");
 const offlineSendBtn = $("offlineSendBtn");
-const offlineState = { task: "QA", routerMode: "hybrid_384d", topK: 1, selectedDocId: null, docs: [], busy: false };
+const offlineState = { task: "QA", routerMode: "hybrid_384d", allowOnline: true, topK: 1, selectedDocId: null, docs: [], busy: false };
 
 function renderOfflineDocs(docs, ckpt, totalBlocks) {
   offlineState.docs = docs || [];
@@ -1687,6 +1688,15 @@ if (offlineRouterToggle) {
   });
 }
 
+if (offlineOnlineToggle) {
+  offlineOnlineToggle.querySelectorAll(".scale-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      offlineState.allowOnline = btn.getAttribute("data-online") === "true";
+      offlineOnlineToggle.querySelectorAll(".scale-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
+}
+
 if (offlineTopKToggle) {
   offlineTopKToggle.querySelectorAll(".scale-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1702,8 +1712,8 @@ if (offlineChatForm) {
     if (offlineState.busy) return;
     const q = (offlinePromptInput?.value || "").trim();
     if (offlineState.task === "QA" && !q) return;
-    if (offlineState.docs.length === 0) {
-      showToast("Vui lòng nạp ít nhất 1 tài liệu trước.");
+    if (offlineState.docs.length === 0 && !offlineState.allowOnline) {
+      showToast("Vui lòng nạp ít nhất 1 tài liệu hoặc bật chế độ Online + Offline.");
       return;
     }
     offlineState.busy = true;
@@ -1736,6 +1746,7 @@ if (offlineChatForm) {
           task: offlineState.task,
           top_k: offlineState.topK,
           router_mode: offlineState.routerMode,
+          allow_online: offlineState.allowOnline,
           allowed_doc_ids: offlineState.selectedDocId ? [offlineState.selectedDocId] : null,
           num_beams: 1,
         }),
