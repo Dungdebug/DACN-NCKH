@@ -1148,6 +1148,16 @@ button, select, textarea, input { font-family: inherit; }
 .offline-messages { flex: 1; overflow-y: auto; max-height: 360px; display: flex; flex-direction: column; gap: 12px; padding: 6px 2px; }
 #offlinePromptInput { flex: 1; border: none; background: transparent; color: var(--text-primary); font-size: 13.5px; padding: 6px 4px; outline: none; }
 .offline-route-bar { font-family: var(--font-mono); font-size: 10.5px; color: var(--accent); margin-bottom: 5px; }
+.offline-progress-wrap, .offline-route-inspector {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.offline-doc-actions { display: inline-flex; align-items: center; gap: 6px; }
 @media (max-width: 1020px) { .offline-grid { grid-template-columns: 1fr; } }
 
 /* Modal, Drag & Drop, Toast */

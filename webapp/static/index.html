@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <!-- Drag & Drop Upload Overlay -->
@@ -499,9 +499,17 @@
               <div class="bench-card-head">
                 <div>
                   <h3 class="bench-card-title">Kho Bộ nhớ Tài liệu (.mem.pt)</h3>
-                  <p class="bench-card-sub">Số thẻ cấu trúc [H1]/[H2]/[PARA]/[TABLE] &amp; dung lượng trạng thái FP32</p>
+                  <p class="bench-card-sub">Fine-Grained 512–768 tok/khối • Tự nạp lại khi khởi động</p>
                 </div>
                 <span id="offlineDocCount" class="gate-m0-badge">0 tệp</span>
+              </div>
+              <div id="offlineProgressWrap" class="offline-progress-wrap hidden">
+                <div class="kpi-top">
+                  <span id="offlineProgressStage" class="kpi-label">Parsing...</span>
+                  <span id="offlineProgressPct" class="kpi-status-badge live">0%</span>
+                </div>
+                <div class="kpi-progress-track"><div id="offlineProgressFill" class="kpi-progress-fill struct" style="width: 0%"></div></div>
+                <div id="offlineProgressDetail" class="ablation-desc">Đang chuẩn bị...</div>
               </div>
               <div id="offlineDocList" class="ablation-list">
                 <div class="self-study-empty">Chưa nạp tài liệu nào vào Memory Bank. Bấm "+ Nạp tài liệu" để bắt đầu.</div>
@@ -509,18 +517,30 @@
             </section>
 
             <section class="bench-card offline-chat-card">
-              <div class="bench-card-head">
+              <div class="bench-card-head" style="flex-wrap:wrap;gap:8px;">
                 <div class="scale-toggle" id="offlineTaskToggle" role="group" aria-label="Chọn tác vụ">
                   <button type="button" class="scale-btn active" data-task="QA">Hỏi đáp (QA)</button>
-                  <button type="button" class="scale-btn" data-task="SUM">Tóm tắt (SUM)</button>
+                  <button type="button" class="scale-btn" data-task="SUM">Tóm tắt Trích xuất (SUM)</button>
+                </div>
+                <div class="scale-toggle" id="offlineRouterToggle" role="group" aria-label="Chế độ định tuyến Offline">
+                  <button type="button" class="scale-btn active" data-router="hybrid_384d">Hybrid Grounded (384-d + StructHOPE)</button>
+                  <button type="button" class="scale-btn" data-router="pure_struct_hope">Pure StructHOPE (s_low/s_mid)</button>
                 </div>
                 <div class="scale-toggle" id="offlineTopKToggle" role="group" aria-label="Chiến lược Macro Router">
-                  <button type="button" class="scale-btn active" data-topk="1">Top-1 (.mem.pt)</button>
+                  <button type="button" class="scale-btn active" data-topk="1">Top-1 (.bank.pt)</button>
                   <button type="button" class="scale-btn" data-topk="2">Top-2 (Tuần tự 0.5×)</button>
                 </div>
               </div>
+              <div id="offlineRouteInspector" class="offline-route-inspector hidden">
+                <div class="kpi-top">
+                  <span id="offlineRouteDoc" class="ablation-name">Chưa định tuyến</span>
+                  <span id="offlineRouteBadge" class="kpi-status-badge">score —</span>
+                </div>
+                <div id="offlineRouteSec" class="ablation-desc">—</div>
+                <div class="kpi-progress-track"><div id="offlineRouteBar" class="kpi-progress-fill struct" style="width: 0%"></div></div>
+              </div>
               <div id="offlineMessages" class="offline-messages">
-                <div class="self-study-empty">Nạp ít nhất 1 tài liệu bên trái rồi đặt câu hỏi hoặc bấm Gửi để tóm tắt bằng StructHOPE Offline.</div>
+                <div class="self-study-empty">Nạp ít nhất 1 tài liệu bên trái rồi đặt câu hỏi hoặc bấm Gửi để tóm tắt bằng StructHOPE Offline (SSE Streaming + Beam Search).</div>
               </div>
               <form id="offlineChatForm" class="composer-pill">
                 <input id="offlinePromptInput" type="text" placeholder="Nhập câu hỏi (hoặc để trống ở chế độ Tóm tắt)..." autocomplete="off" />
@@ -604,6 +624,6 @@
     </aside>
   </div>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

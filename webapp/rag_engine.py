@@ -57,10 +57,14 @@ VI_EN_SYNONYM_MAP: Dict[str, List[str]] = {
 }
 
 STOPWORDS = {
-    "the", "a", "an", "is", "are", "was", "were", "be", "to", "of", "and", "or", "in", "on", "for",
-    "with", "that", "this", "it", "as", "by", "at", "from", "we", "our", "can", "how", "what",
+    "the", "a", "an", "is", "are", "was", "were", "be", "been", "being", "to", "of", "and", "or",
+    "in", "on", "for", "with", "that", "this", "these", "those", "it", "its", "as", "by", "at",
+    "from", "we", "our", "they", "their", "can", "could", "should", "would", "how", "what",
+    "which", "who", "when", "where", "why", "does", "do", "did", "have", "has", "had", "not",
+    "but", "about", "into", "paper", "document", "section",
     "la", "cua", "va", "cac", "nhung", "trong", "cho", "voi", "mot", "duoc", "khong", "co", "hay",
     "toi", "minh", "ban", "giup", "ve", "la gi", "nhu the nao", "nao", "bao nhieu", "ra sao", "tai sao",
+    "tai", "lieu", "bai", "bao", "nay", "kia", "tu",
 }
 
 
@@ -583,15 +587,17 @@ class DocumentRAGEngine:
 
         vec_hits = self.vector_store.search(query=query, top_k=max(top_k * 2, 10), allowed_doc_ids=allowed_ids)
         vec_score_map: Dict[str, float] = {h["chunk_id"]: float(h["vector_score"]) for h in vec_hits}
+        raw_bm25_map: Dict[str, float] = {}
         bm25_map: Dict[str, Tuple[float, DocChunk]] = {}
         for sc, ch in scored:
+            raw_bm25_map[ch.chunk_id] = sc
             v_sc = vec_score_map.get(ch.chunk_id, 0.0)
             bm25_map[ch.chunk_id] = (sc * (1.0 + 0.5 * v_sc), ch)
 
         # Include strong vector-evidence hits even if BM25 had zero exact token overlap
         chunk_by_id = {ch.chunk_id: ch for ch in self.chunks if ch.doc_id in allowed_ids}
         for cid, v_sc in vec_score_map.items():
-            if cid not in bm25_map and cid in chunk_by_id and v_sc >= 0.15:
+            if cid not in bm25_map and cid in chunk_by_id and v_sc >= 0.22:
                 bm25_map[cid] = (v_sc * 4.0, chunk_by_id[cid])
 
         fused = sorted(bm25_map.values(), key=lambda x: x[0], reverse=True)
@@ -608,6 +614,7 @@ class DocumentRAGEngine:
                 "doc_name": ch.doc_name,
                 "section": ch.section,
                 "score": round(sc, 3),
+                "bm25_score": round(raw_bm25_map.get(ch.chunk_id, 0.0), 3),
                 "vector_score": round(vec_score_map.get(ch.chunk_id, 0.0), 4),
                 "vector_backend": self.vector_store.backend,
                 "relevance_pct": rel_pct,
@@ -1001,11 +1008,24 @@ class DocumentRAGEngine:
             full_chunks = [ch for ch in self.chunks if ch.doc_id in allowed_ids]
             full_text = "\n\n".join(f"[{ch.section}]\n{ch.text}" for ch in full_chunks)[:12000]
             q_tokens = set(expand_query_tokens(query))
-            extracted = self._extract_best_sentences(full_text, q_tokens, max_items=5)
+            has_content_match = bool(q_tokens) and any(
+                any(t in ch.token_counts for t in q_tokens) for ch in full_chunks
+            )
             citations = self.retrieve(query=query, top_k=min(3, top_k), active_doc_ids=active_doc_ids)
+            refused_fc = False
             if not full_chunks:
                 answer = "Không có tài liệu nào đang bật để nạp vào Full Context."
+                refused_fc = True
+            elif not has_content_match:
+                refused_fc = True
+                citations = []
+                answer = (
+                    "### Từ chối trả lời (Không tìm thấy từ khóa liên quan trong Full Context)\n\n"
+                    "Không có câu hoặc đoạn nào trong toàn văn các tài liệu đang bật khớp với nội dung câu hỏi này.\n\n"
+                    "> *Chế độ Full Context đã bật kiểm tra từ khóa nội dung để tránh đổ nhầm đoạn mở đầu tài liệu.*"
+                )
             else:
+                extracted = self._extract_best_sentences(full_text, q_tokens, max_items=5)
                 bullets = "\n".join(f"- {s}" for s in extracted) if extracted else full_text[:600]
                 answer = (
                     f"### [Full Context] Đọc toàn văn trực tiếp ({len(full_text):,} ký tự / {len(full_chunks)} đoạn)\n\n"
@@ -1016,6 +1036,7 @@ class DocumentRAGEngine:
             telemetry = {
                 "engine": "Full Context Window (RQ3 Baseline)",
                 "mode": "full_context",
+                "refused": refused_fc,
                 "context_chars": len(full_text),
                 "retrieved_chunks": len(full_chunks),
                 "latency_sec": round(time.perf_counter() - t0, 3),
@@ -1080,13 +1101,16 @@ class DocumentRAGEngine:
         citations = self.retrieve(query=query, top_k=top_k, active_doc_ids=active_doc_ids)
         # Strict Refusal Guard for Hybrid SA-CMS + RAG when evidence is absent or too weak
         top_score = citations[0]["score"] if citations else 0.0
+        top_bm25 = citations[0].get("bm25_score", top_score) if citations else 0.0
         top_vec = citations[0].get("vector_score", 0.0) if citations else 0.0
-        if norm_mode == "hybrid_sa_cms" and (not citations or (top_score < 1.2 and top_vec < 0.14)):
+        if norm_mode == "hybrid_sa_cms" and (
+            not citations or top_bm25 <= 0.0 or (top_bm25 < 2.0 and top_vec < 0.22)
+        ):
             gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
             refusal = (
                 "### Từ chối trả lời (Không đủ chứng cứ trong tài liệu)\n\n"
                 "Không tìm thấy đoạn chứng cứ có độ tin cậy đủ cao trong các tài liệu đang bật để trả lời câu hỏi này "
-                f"(điểm khớp cao nhất: BM25=`{top_score}`, Vector=`{top_vec}`).\n\n"
+                f"(điểm khớp cao nhất: BM25=`{top_bm25}`, Vector=`{top_vec}`).\n\n"
                 "> *Cơ chế chống bịa đặt (Refusal Guard) của chế độ **Hybrid SA-CMS + RAG** đã kích hoạt.*"
             )
             return {

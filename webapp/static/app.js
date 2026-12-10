@@ -215,6 +215,7 @@ function loadSessions() {
   try {
     const raw = localStorage.getItem(STORAGE_SESSIONS_KEY);
     state.sessions = raw ? JSON.parse(raw) : [];
+    state.sessions.forEach((s) => (s.messages || []).forEach((m) => { if (m.loading) m.loading = false; }));
   } catch {
     state.sessions = [];
   }
@@ -839,13 +840,16 @@ async function streamAnswer(query, sess) {
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
 
-      const events = buffer.split("\n\n");
+      const events = buffer.split(/\r?\n\r?\n/);
       buffer = events.pop() || "";
 
-      for (const evt of events) {
-        if (!evt.startsWith("data: ")) continue;
-        const payload = JSON.parse(evt.slice(6));
-        if (payload.type === "meta") {
+      for (const rawEvt of events) {
+        const evt = rawEvt.trim();
+        if (!evt.startsWith("data:")) continue;
+        const payload = JSON.parse(evt.slice(5).trim());
+        if (payload.type === "error") {
+          throw new Error(payload.detail || "Lỗi từ máy chủ");
+        } else if (payload.type === "meta") {
           assistantMsg.citations = payload.citations || [];
           assistantMsg.telemetry = payload.telemetry || null;
           assistantMsg.gate_activations = payload.gate_activations || null;
@@ -1476,7 +1480,7 @@ function setupBenchmarkAutoRefresh() {
 }
 
 // ==========================================================================
-// Phase 4: 100% Offline StructHOPE (.mem.pt) Reader & Macro Router UI
+// Phase 4 / v2: 100% Offline StructHOPE (.mem.pt) Async Bank, SSE & Inspector
 // ==========================================================================
 const offlineView = $("offlineView");
 const offlineCkptBadge = $("offlineCkptBadge");
@@ -1484,38 +1488,86 @@ const offlineFileInput = $("offlineFileInput");
 const offlineUploadBtn = $("offlineUploadBtn");
 const offlineDocCount = $("offlineDocCount");
 const offlineDocList = $("offlineDocList");
+const offlineProgressWrap = $("offlineProgressWrap");
+const offlineProgressStage = $("offlineProgressStage");
+const offlineProgressPct = $("offlineProgressPct");
+const offlineProgressFill = $("offlineProgressFill");
+const offlineProgressDetail = $("offlineProgressDetail");
+const offlineRouteInspector = $("offlineRouteInspector");
+const offlineRouteDoc = $("offlineRouteDoc");
+const offlineRouteBadge = $("offlineRouteBadge");
+const offlineRouteSec = $("offlineRouteSec");
+const offlineRouteBar = $("offlineRouteBar");
 const offlineTaskToggle = $("offlineTaskToggle");
+const offlineRouterToggle = $("offlineRouterToggle");
 const offlineTopKToggle = $("offlineTopKToggle");
 const offlineMessages = $("offlineMessages");
 const offlineChatForm = $("offlineChatForm");
 const offlinePromptInput = $("offlinePromptInput");
 const offlineSendBtn = $("offlineSendBtn");
-const offlineState = { task: "QA", topK: 1, docs: [], busy: false };
+const offlineState = { task: "QA", routerMode: "hybrid_384d", topK: 1, docs: [], busy: false };
 
-function renderOfflineDocs(docs, ckpt) {
+function renderOfflineDocs(docs, ckpt, totalBlocks) {
   offlineState.docs = docs || [];
   if (offlineCkptBadge && ckpt) offlineCkptBadge.textContent = `100% Offline • ${ckpt}`;
-  if (offlineDocCount) offlineDocCount.textContent = `${offlineState.docs.length} tệp`;
+  const blkLabel = totalBlocks ? ` (${totalBlocks} khối)` : "";
+  if (offlineDocCount) offlineDocCount.textContent = `${offlineState.docs.length} tệp${blkLabel}`;
   if (!offlineDocList) return;
   if (offlineState.docs.length === 0) {
     offlineDocList.innerHTML = `<div class="self-study-empty">Chưa nạp tài liệu nào vào Memory Bank. Bấm "+ Nạp tài liệu" để bắt đầu.</div>`;
     return;
   }
-  offlineDocList.innerHTML = offlineState.docs
-    .map((d) => {
-      const st = d.stats || {};
-      const kb = ((d.memory_bytes || 0) / 1024).toFixed(1);
-      return `
-        <div class="ablation-item">
-          <div class="ablation-top">
-            <span class="ablation-name">${escapeHtml(d.file_name || d.title)}</span>
-            <span class="kpi-status-badge ok">${kb} KB .mem.pt</span>
-          </div>
-          <div class="ablation-desc">H1:${st.h1_count ?? 0} • H2:${st.h2_count ?? 0} • PARA:${st.para_count ?? 0} • TABLE:${st.table_count ?? 0} • ${d.tokens_ingested ?? 0} tok (${d.consolidation_passes ?? 2}-pass)</div>
+  offlineDocList.innerHTML = "";
+  offlineState.docs.forEach((d) => {
+    const st = d.stats || {};
+    const mb = ((d.memory_bytes || 0) / (1024 * 1024)).toFixed(2);
+    const card = document.createElement("div");
+    card.className = "ablation-item";
+    card.innerHTML = `
+      <div class="ablation-top">
+        <span class="ablation-name">${escapeHtml(d.file_name || d.title)}</span>
+        <div class="offline-doc-actions">
+          <span class="kpi-status-badge ok">${d.section_blocks ?? 1} khối • ${mb} MB</span>
+          <button type="button" class="mini-action-btn danger-btn offline-del-btn" data-doc-id="${escapeHtml(d.doc_id)}" title="Xóa tài liệu khỏi kho nhớ">Xóa</button>
         </div>
-      `;
-    })
-    .join("");
+      </div>
+      <div class="ablation-desc">H1:${st.h1_count ?? 0} • H2:${st.h2_count ?? 0} • PARA:${st.para_count ?? 0} • TABLE:${st.table_count ?? 0} • ${d.tokens_ingested ?? 0} tok (2-pass)</div>
+    `;
+    card.querySelector(".offline-del-btn")?.addEventListener("click", async () => {
+      const res = await fetch(`/api/offline/documents/${encodeURIComponent(d.doc_id)}`, { method: "DELETE" });
+      if (res.ok) {
+        const data = await res.json();
+        renderOfflineDocs(data.documents, data.checkpoint, data.total_blocks);
+        showToast(`Đã xóa "${d.file_name || d.title}" khỏi Memory Bank`);
+      }
+    });
+    offlineDocList.appendChild(card);
+  });
+}
+
+function updateOfflineRouteInspector(meta) {
+  if (!offlineRouteInspector || !meta) return;
+  const first = (meta.routed_documents || [])[0];
+  if (!first) return;
+  offlineRouteInspector.classList.remove("hidden");
+  const score = Number(meta.best_cos ?? first.cosine_similarity ?? 0);
+  const cLow = Number(meta.cos_low ?? first.cos_low ?? 0);
+  const cMid = Number(meta.cos_mid ?? first.cos_mid ?? 0);
+  const modeLbl = meta.router_mode === "pure_struct_hope" ? "Pure StructHOPE" : "Hybrid 384-d";
+  if (offlineRouteDoc) offlineRouteDoc.textContent = first.source_file_name || first.title || first.file_name;
+  if (offlineRouteSec) {
+    offlineRouteSec.textContent = meta.router_mode === "pure_struct_hope"
+      ? `[${modeLbl}] Mục: ${first.section_title || "Full Document"} • s_low=${cLow.toFixed(3)} • s_mid=${cMid.toFixed(3)}`
+      : `[${modeLbl}] Mục: ${first.section_title || "Full Document"} • cos_384d=${score.toFixed(3)}`;
+  }
+  if (offlineRouteBadge) {
+    offlineRouteBadge.textContent = meta.refused ? `OOD Từ chối (${score.toFixed(3)})` : `score ${score.toFixed(3)}`;
+    offlineRouteBadge.className = `kpi-status-badge ${meta.refused ? "warn" : "ok"}`;
+  }
+  if (offlineRouteBar) {
+    const pct = Math.max(0, Math.min(100, Math.round(((score + 0.2) / 0.8) * 100)));
+    offlineRouteBar.style.width = `${pct}%`;
+  }
 }
 
 async function fetchOfflineDocuments() {
@@ -1526,9 +1578,33 @@ async function fetchOfflineDocuments() {
       if (offlineCkptBadge) offlineCkptBadge.textContent = data.detail || "Chưa sẵn sàng";
       return;
     }
-    renderOfflineDocs(data.documents, data.checkpoint);
+    renderOfflineDocs(data.documents, data.checkpoint, data.total_blocks);
   } catch (err) {
     if (offlineCkptBadge) offlineCkptBadge.textContent = `Lỗi kết nối: ${err.message}`;
+  }
+}
+
+async function pollOfflineJob(jobId) {
+  while (true) {
+    const res = await fetch(`/api/offline/jobs/${encodeURIComponent(jobId)}`);
+    const job = await res.json();
+    if (offlineProgressWrap) offlineProgressWrap.classList.remove("hidden");
+    if (offlineProgressStage) offlineProgressStage.textContent = `${job.stage || "Đang xử lý"} — ${job.file_name || ""}`;
+    if (offlineProgressPct) offlineProgressPct.textContent = `${job.progress_pct ?? 0}%`;
+    if (offlineProgressFill) offlineProgressFill.style.width = `${job.progress_pct ?? 0}%`;
+    if (offlineProgressDetail) offlineProgressDetail.textContent = job.detail || "";
+    if (job.status === "done") {
+      renderOfflineDocs(job.documents, job.checkpoint, job.total_blocks);
+      showToast(`Đã nạp xong "${job.file_name}" (${job.document?.section_blocks ?? 1} khối .mem.pt)`);
+      setTimeout(() => offlineProgressWrap?.classList.add("hidden"), 2500);
+      return;
+    }
+    if (job.status === "error") {
+      showToast(`Lỗi nạp tài liệu: ${job.detail}`);
+      setTimeout(() => offlineProgressWrap?.classList.add("hidden"), 3000);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 450));
   }
 }
 
@@ -1538,14 +1614,13 @@ if (offlineUploadBtn && offlineFileInput) {
     for (const file of offlineFileInput.files || []) {
       const fd = new FormData();
       fd.append("file", file);
-      showToast(`Đang nạp 2-Pass "${file.name}" vào .mem.pt...`);
       try {
-        const res = await fetch("/api/offline/upload", { method: "POST", body: fd });
+        const res = await fetch("/api/offline/upload?async_mode=true", { method: "POST", body: fd });
         const data = await res.json();
-        if (!res.ok) showToast(`Lỗi: ${data.detail || res.status}`);
-        else {
-          renderOfflineDocs(data.documents, data.checkpoint);
-          showToast(`Đã lưu .mem.pt cho "${file.name}"`);
+        if (!res.ok) {
+          showToast(`Lỗi: ${data.detail || res.status}`);
+        } else if (data.job_id) {
+          await pollOfflineJob(data.job_id);
         }
       } catch (err) {
         showToast(`Lỗi mạng: ${err.message}`);
@@ -1560,6 +1635,15 @@ if (offlineTaskToggle) {
     btn.addEventListener("click", () => {
       offlineState.task = btn.getAttribute("data-task") || "QA";
       offlineTaskToggle.querySelectorAll(".scale-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
+}
+
+if (offlineRouterToggle) {
+  offlineRouterToggle.querySelectorAll(".scale-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      offlineState.routerMode = btn.getAttribute("data-router") || "hybrid_384d";
+      offlineRouterToggle.querySelectorAll(".scale-btn").forEach((b) => b.classList.toggle("active", b === btn));
     });
   });
 }
@@ -1585,29 +1669,85 @@ if (offlineChatForm) {
     }
     offlineState.busy = true;
     if (offlineSendBtn) offlineSendBtn.disabled = true;
-    const label = offlineState.task === "SUM" ? (q || "[Tóm tắt cấu trúc tài liệu]") : q;
+    const label = offlineState.task === "SUM" ? (q || "[Tóm tắt phân cấp toàn tài liệu]") : q;
     if (offlineMessages.querySelector(".self-study-empty")) offlineMessages.innerHTML = "";
     offlineMessages.innerHTML += `<div class="msg-row user"><div class="user-bubble">${escapeHtml(label)}</div></div>`;
     if (offlinePromptInput) offlinePromptInput.value = "";
+
+    const replyBox = document.createElement("div");
+    replyBox.className = "ablation-item";
+    const routeBar = document.createElement("div");
+    routeBar.className = "offline-route-bar";
+    routeBar.textContent = "Đang định tuyến Multi-Scale (s_low + s_mid) & Beam Search...";
+    const mdBox = document.createElement("div");
+    mdBox.className = "md-content";
+    mdBox.innerHTML = `<div class="typing-dots"><span></span><span></span><span></span></div>`;
+    replyBox.appendChild(routeBar);
+    replyBox.appendChild(mdBox);
+    offlineMessages.appendChild(replyBox);
+    offlineMessages.scrollTop = offlineMessages.scrollHeight;
+
+    let accText = "";
     try {
-      const res = await fetch("/api/offline/chat", {
+      const res = await fetch("/api/offline/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q, task: offlineState.task, top_k: offlineState.topK }),
+        body: JSON.stringify({
+          query: q,
+          task: offlineState.task,
+          top_k: offlineState.topK,
+          router_mode: offlineState.routerMode,
+          num_beams: 1,
+        }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-      const routedStr = (data.routed_documents || [])
-        .map((d) => `${d.file_name || d.title} (cos=${d.cosine_similarity})`)
-        .join(" → ");
-      offlineMessages.innerHTML += `
-        <div class="ablation-item">
-          <div class="offline-route-bar">Macro Router (Top-${offlineState.topK}): ${escapeHtml(routedStr)} • conf=${data.avg_confidence} • ${data.latency_ms}ms</div>
-          <div class="md-content">${renderMarkdown(data.answer || "(Trống)")}</div>
-        </div>
-      `;
-      offlineMessages.scrollTop = offlineMessages.scrollHeight;
+      if (!res.ok) {
+        const errD = await res.json().catch(() => ({}));
+        throw new Error(errD.detail || `HTTP ${res.status}`);
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const events = buf.split(/\r?\n\r?\n/);
+        buf = events.pop() || "";
+        for (const rawEvt of events) {
+          const evt = rawEvt.trim();
+          if (!evt.startsWith("data:")) continue;
+          const payload = JSON.parse(evt.slice(5).trim());
+          if (payload.type === "error") {
+            throw new Error(payload.detail || "Lỗi suy luận");
+          } else if (payload.type === "meta") {
+            updateOfflineRouteInspector(payload);
+            const routedStr = (payload.routed_documents || [])
+              .slice(0, 2)
+              .map((d) => `${d.file_name || d.title} (score=${d.cosine_similarity ?? "—"})`)
+              .join(" → ");
+            const rMs = payload.route_ms != null ? `route ${payload.route_ms}ms • ` : "";
+            const tps = payload.tokens_per_sec ? ` • ${payload.tokens_per_sec} tok/s` : "";
+            const modeTag = payload.router_mode === "pure_struct_hope" ? "Pure StructHOPE" : "Hybrid 384-d + StructHOPE";
+            routeBar.textContent = `${modeTag}: ${routedStr} • ${rMs}${payload.latency_ms}ms${tps}`;
+            if (payload.evidence_snippet && payload.evidence_snippet.text) {
+              const ev = payload.evidence_snippet;
+              const det = document.createElement("details");
+              det.className = "ablation-desc";
+              det.style.marginTop = "6px";
+              det.innerHTML = `<summary style="cursor:pointer;color:var(--accent);">Xem chứng cứ nguồn (${escapeHtml(ev.doc_name)} — ${escapeHtml(ev.section_title)})</summary><div style="margin-top:5px;white-space:pre-wrap;">${escapeHtml(ev.text)}</div>`;
+              replyBox.appendChild(det);
+            }
+          } else if (payload.type === "delta") {
+            accText += payload.content;
+            mdBox.innerHTML = renderMarkdown(accText);
+            offlineMessages.scrollTop = offlineMessages.scrollHeight;
+          }
+        }
+      }
+      if (!accText) mdBox.innerHTML = renderMarkdown("(Trống)");
     } catch (err) {
+      routeBar.textContent = "Lỗi Offline Engine";
+      mdBox.innerHTML = renderMarkdown(`\`${err.message}\``);
       showToast(`Lỗi Offline Engine: ${err.message}`);
     } finally {
       offlineState.busy = false;
@@ -1625,3 +1765,4 @@ loadSessions();
 fetchHealthAndDocs();
 fetchBenchmarkCompare();
 setupBenchmarkAutoRefresh();
+setActiveView("offline");
