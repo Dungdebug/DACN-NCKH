@@ -95,9 +95,15 @@ def test_multiscale_router_ood_guard_beam_search_and_persistent_bank(tmp_path: P
     assert routed_hyb and routed_hyb[0]["router_mode"] == "hybrid_384d"
     assert "Continuum Memory System" in routed_hyb[0]["section_title"]
 
-    # OOD Guard (< threshold) returns immediate refusal
+    # OOD Guard (< threshold) returns immediate refusal and hides evidence_snippet
     out_ood, _ = bank.query_bank("Vietnamese beef pho cooking recipe", task="QA", router_mode="hybrid_384d")
     assert out_ood["refused"] is True and "Insufficient information" in out_ood["answer"]
+    assert out_ood.get("evidence_snippet") is None
+
+    # Auto-detect summary intent in QA mode (with optional filename targeting)
+    out_auto_sum, picked_auto = bank.query_bank("Hãy tóm tắt file hope_paper.md giúp tôi", task="QA", router_mode="hybrid_384d")
+    assert out_auto_sum.get("auto_routed_task") == "SUM" and "### " in out_auto_sum["answer"]
+    assert picked_auto and all(p["source_file_name"] == "hope_paper.md" for p in picked_auto)
 
     # Grounded QA + Context Re-Injection + evidence_snippet + key_evidence
     out_qa, _ = bank.query_bank("What is Continuum Memory System?", task="QA", router_mode="hybrid_384d", max_new_tokens=16)
