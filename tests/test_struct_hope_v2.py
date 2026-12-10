@@ -100,10 +100,14 @@ def test_multiscale_router_ood_guard_beam_search_and_persistent_bank(tmp_path: P
     assert out_ood["refused"] is True and "Insufficient information" in out_ood["answer"]
     assert out_ood.get("evidence_snippet") is None
 
-    # Auto-detect summary intent in QA mode (with optional filename targeting)
+    # Auto-detect summary intent in QA mode AND explicit SUM mode filename targeting
     out_auto_sum, picked_auto = bank.query_bank("Hãy tóm tắt file hope_paper.md giúp tôi", task="QA", router_mode="hybrid_384d")
     assert out_auto_sum.get("auto_routed_task") == "SUM" and "### " in out_auto_sum["answer"]
     assert picked_auto and all(p["source_file_name"] == "hope_paper.md" for p in picked_auto)
+
+    out_explicit_sum, picked_exp = bank.query_bank("tóm tắt hope_paper.md", task="SUM", router_mode="hybrid_384d")
+    assert "### " in out_explicit_sum["answer"]
+    assert picked_exp and all(p["source_file_name"] == "hope_paper.md" for p in picked_exp)
 
     # Grounded QA + Context Re-Injection + evidence_snippet + key_evidence
     out_qa, _ = bank.query_bank("What is Continuum Memory System?", task="QA", router_mode="hybrid_384d", max_new_tokens=16)

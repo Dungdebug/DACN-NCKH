@@ -15,6 +15,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -289,7 +290,8 @@ def _is_math_or_symbol_unicode(ch: str) -> bool:
 
 
 def _latin_alpha_ratio(text: str) -> float:
-    non_ws = [ch for ch in text if not ch.isspace()]
+    norm = unicodedata.normalize("NFC", text or "")
+    non_ws = [ch for ch in norm if not ch.isspace()]
     if not non_ws:
         return 0.0
     return sum(1 for ch in non_ws if _is_latin_letter(ch)) / float(len(non_ws))
@@ -1593,13 +1595,14 @@ class DocumentMemoryBank:
         task_u = (task or "QA").strip().upper()
         auto_routed_sum = False
         eff_allowed = allowed_doc_ids
+        if eff_allowed is None and (query or "").strip():
+            mentioned = _match_mentioned_doc_ids(query, self._doc_cache)
+            if mentioned:
+                eff_allowed = mentioned
+
         if task_u == "QA" and _has_summary_intent(query):
             task_u = "SUM"
             auto_routed_sum = True
-            if eff_allowed is None:
-                mentioned = _match_mentioned_doc_ids(query, self._doc_cache)
-                if mentioned:
-                    eff_allowed = mentioned
 
         if task_u == "SUM":
             res_sum, picked_sum = self.summarize_hierarchical(
@@ -1616,7 +1619,7 @@ class DocumentMemoryBank:
         routed, route_ms = self.route_with_timing(
             route_q,
             top_k=top_k,
-            allowed_doc_ids=allowed_doc_ids,
+            allowed_doc_ids=eff_allowed,
             router_mode=mode,
         )
         if not routed:
