@@ -15,7 +15,11 @@ from src.struct_hope.docx_inference import (
     DocumentMemoryBank,
     StructHopeDocEngine,
     _clean_decoded_answer,
+    _is_boilerplate_heading,
+    _is_boilerplate_sentence,
     _is_valid_pdf_heading,
+    _mmr_select,
+    _textrank_scores,
     parse_document_to_structured_stream,
     split_stream_into_section_blocks,
 )
@@ -218,3 +222,63 @@ def test_reference_exclusion_and_mean_centered_router(tmp_path: Path):
     in_score = float(torch.mv(centered, q_in_c).max().item())
     ood_score = float(torch.mv(centered, q_ood_c).max().item())
     assert in_score > 0.90 and ood_score < 0.05, f"Expected sharp separation: in={in_score}, ood={ood_score}"
+
+
+def test_cpu_portability_boilerplate_filter_and_textrank_mmr(tmp_path: Path):
+    tok = StructBPETokenizer.load(TOK_PATH)
+    torch.manual_seed(21)
+    model = _tiny_model(tok).eval()
+    # Explicitly test CPU float32 execution (no CUDA required)
+    engine = StructHopeDocEngine(model=model, tokenizer=tok, device=torch.device("cpu"), chunk_size=256)
+    assert engine.use_amp is False and engine.device_label == "CPU (float32)"
+
+    # Boilerplate heading & sentence filters (including NFD Vietnamese)
+    for h in ["LỜI CAM ĐOAN", "LỜI CẢM ƠN", "MỤC LỤC", "DANH MỤC HÌNH ẢNH", "TÀI LIỆU THAM KHẢO", "Overview"]:
+        assert _is_boilerplate_heading(h) is True, f"Should filter boilerplate heading: {h}"
+    assert _is_boilerplate_heading("CHƯƠNG 1: TỔNG QUAN VÀ CƠ SỞ LÝ THUYẾT") is False
+    assert _is_boilerplate_heading("CHƯƠNG 2: PHÂN TÍCH VÀ THIẾT KẾ HỆ THỐNG") is False
+
+    assert _is_boilerplate_sentence("BỘ GIÁO DỤC VÀ ĐÀO TẠO TRƯỜNG ĐẠI HỌC CÔNG NGHỆ TP.HCM MSSV 2380601732.") is True
+    assert _is_boilerplate_sentence("Hệ thống quản lý chi tiêu cá nhân hỗ trợ ghi nhận giao dịch thu chi theo danh mục.") is False
+
+    # Build Vietnamese report with front-matter boilerplate + 2 real chapters
+    vn_doc = tmp_path / "vn_report.md"
+    vn_doc.write_text(
+        "# BÁO CÁO ĐỒ ÁN\n\n"
+        "## LỜI CAM ĐOAN\nChúng em xin cam đoan báo cáo này do nhóm sinh viên 2380601732 thực hiện.\n\n"
+        "## MỤC LỤC\nChương 1 Tổng quan. Chương 2 Thiết kế.\n\n"
+        "## CHƯƠNG 1: TỔNG QUAN ĐỀ TÀI\n"
+        "Ứng dụng quản lý chi tiêu cá nhân giúp người dùng theo dõi dòng tiền hàng ngày một cách khoa học. "
+        "Hệ thống giải quyết bài toán kiểm soát ngân sách tháng và cảnh báo khi chi tiêu vượt hạn mức đặt ra. "
+        "Phạm vi nghiên cứu tập trung vào nền tảng di động đa thiết bị kết hợp đồng bộ dữ liệu an toàn. "
+        "Mục tiêu chính là cung cấp báo cáo trực quan theo biểu đồ và tối ưu trải nghiệm nhập liệu nhanh chóng.\n\n"
+        "## CHƯƠNG 2: PHÂN TÍCH VÀ THIẾT KẾ\n"
+        "Chức năng đăng nhập xác thực người dùng bằng mã hóa mật khẩu an toàn trước khi truy cập dữ liệu ví. "
+        "Quy trình ghi nhận giao dịch cho phép chọn loại thu hoặc chi, nhập số tiền, chọn danh mục và ghi chú chi tiết. "
+        "Hệ thống tự động cập nhật số dư ví và tổng hợp thống kê theo ngày, tuần, tháng ngay sau khi lưu giao dịch. "
+        "Kiến trúc cơ sở dữ liệu tách rõ bảng người dùng, bảng danh mục, bảng ví tiền và bảng lịch sử giao dịch.\n",
+        encoding="utf-8",
+    )
+    bank = DocumentMemoryBank(tmp_path / "vn_bank", engine)
+    bank.add_document(vn_doc, consolidation_passes=1, max_block_tokens=160, overlap_tokens=24)
+
+    # Auto-detect short overview query ("nội dung") -> Full-Document Chapter Summary without boilerplate or cut words
+    out_sum, _ = bank.query_bank("nội dung", task="QA", router_mode="hybrid_384d")
+    assert out_sum.get("auto_routed_task") == "SUM"
+    ans = out_sum["answer"]
+    assert "Tổng quan cấu trúc tài liệu" in ans
+    assert "CHƯƠNG 1" in ans and "CHƯƠNG 2" in ans
+    assert "LỜI CAM ĐOAN" not in ans and "2380601732" not in ans
+    assert "..." not in ans  # No mid-sentence hard truncation
+
+    # Targeted chapter summary ("tóm tắt chương 1") must summarize ONLY Chương 1, not Chương 2
+    out_ch1, _ = bank.query_bank("tóm tắt chương 1", task="QA", router_mode="hybrid_384d")
+    assert out_ch1.get("auto_routed_task") == "SUM"
+    assert "CHƯƠNG 1" in out_ch1["answer"] and "CHƯƠNG 2" not in out_ch1["answer"]
+
+    # Pure NumPy TextRank + MMR sanity check
+    import numpy as np
+    e = np.eye(4, dtype=np.float32)
+    tr = _textrank_scores(e)
+    sel = _mmr_select(e, np.array([0.9, 0.8, 0.7, 0.6], dtype=np.float32), k=3)
+    assert len(tr) == 4 and sel == [0, 1, 2]

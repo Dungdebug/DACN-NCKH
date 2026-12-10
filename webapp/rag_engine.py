@@ -991,6 +991,7 @@ class DocumentRAGEngine:
         mode: str = "hybrid_sa_cms",
         top_k: int = 5,
         active_doc_ids: Optional[List[str]] = None,
+        allow_online: bool = False,
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
         norm_mode = (mode or "hybrid_sa_cms").strip().lower()
@@ -1008,22 +1009,33 @@ class DocumentRAGEngine:
             full_chunks = [ch for ch in self.chunks if ch.doc_id in allowed_ids]
             full_text = "\n\n".join(f"[{ch.section}]\n{ch.text}" for ch in full_chunks)[:12000]
             q_tokens = set(expand_query_tokens(query))
-            has_content_match = bool(q_tokens) and any(
-                any(t in ch.token_counts for t in q_tokens) for ch in full_chunks
+            min_hits = 2 if len(q_tokens) >= 2 else 1
+            best_chunk_hits = max(
+                (sum(1 for t in q_tokens if t in ch.token_counts) for ch in full_chunks),
+                default=0,
             )
-            citations = self.retrieve(query=query, top_k=min(3, top_k), active_doc_ids=active_doc_ids)
+            has_content_match = bool(q_tokens) and best_chunk_hits >= min_hits
+            citations = self.retrieve(query=query, top_k=min(3, top_k), active_doc_ids=active_doc_ids) if has_content_match else []
             refused_fc = False
             if not full_chunks:
                 answer = "Không có tài liệu nào đang bật để nạp vào Full Context."
                 refused_fc = True
             elif not has_content_match:
-                refused_fc = True
-                citations = []
-                answer = (
-                    "### Từ chối trả lời (Không tìm thấy từ khóa liên quan trong Full Context)\n\n"
-                    "Không có câu hoặc đoạn nào trong toàn văn các tài liệu đang bật khớp với nội dung câu hỏi này.\n\n"
-                    "> *Chế độ Full Context đã bật kiểm tra từ khóa nội dung để tránh đổ nhầm đoạn mở đầu tài liệu.*"
-                )
+                web_res = None
+                if allow_online and len(q_tokens) >= 2:
+                    from src.struct_hope.docx_inference import fetch_online_wikipedia_summary
+
+                    web_res = fetch_online_wikipedia_summary(query, max_sentences=5)
+                if web_res is not None:
+                    answer = web_res["answer"]
+                    refused_fc = False
+                else:
+                    refused_fc = True
+                    answer = (
+                        "### Từ chối trả lời (Không tìm thấy nội dung liên quan trong tài liệu)\n\n"
+                        "Không có đoạn nào trong các tài liệu đang bật khớp đủ ngữ cảnh cho câu hỏi này.\n\n"
+                        "> *Chế độ Full Context đã chặn việc đổ nhầm đoạn mở đầu tài liệu khác.*"
+                    )
             else:
                 extracted = self._extract_best_sentences(full_text, q_tokens, max_items=5)
                 bullets = "\n".join(f"- {s}" for s in extracted) if extracted else full_text[:600]
@@ -1034,7 +1046,7 @@ class DocumentRAGEngine:
                 )
             gates = self._compute_gate_activations(query, citations, mode="full_context")
             telemetry = {
-                "engine": "Full Context Window (RQ3 Baseline)",
+                "engine": "Full Context Window (Online Web Fallback)" if (not has_content_match and not refused_fc) else "Full Context Window (RQ3 Baseline)",
                 "mode": "full_context",
                 "refused": refused_fc,
                 "context_chars": len(full_text),
@@ -1100,13 +1112,39 @@ class DocumentRAGEngine:
         # --- RQ3 Mode 3: Hybrid SA-CMS + RAG (or legacy hope_smollm) ---
         citations = self.retrieve(query=query, top_k=top_k, active_doc_ids=active_doc_ids)
         # Strict Refusal Guard for Hybrid SA-CMS + RAG when evidence is absent or too weak
+        q_tok_set = set(expand_query_tokens(query))
+        min_tok_hits = 2 if len(q_tok_set) >= 2 else 1
+        top_chunk_hits = 0
+        if citations:
+            top_cid = citations[0]["chunk_id"]
+            top_ch = next((c for c in self.chunks if c.chunk_id == top_cid), None)
+            if top_ch is not None:
+                top_chunk_hits = sum(1 for t in q_tok_set if t in top_ch.token_counts)
+
         top_score = citations[0]["score"] if citations else 0.0
         top_bm25 = citations[0].get("bm25_score", top_score) if citations else 0.0
         top_vec = citations[0].get("vector_score", 0.0) if citations else 0.0
         if norm_mode == "hybrid_sa_cms" and (
-            not citations or top_bm25 <= 0.0 or (top_bm25 < 2.0 and top_vec < 0.22)
+            not citations or top_bm25 <= 0.0 or top_chunk_hits < min_tok_hits or (top_bm25 < 2.0 and top_vec < 0.22)
         ):
             gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
+            web_res = None
+            if allow_online and len(q_tok_set) >= 2:
+                from src.struct_hope.docx_inference import fetch_online_wikipedia_summary
+
+                web_res = fetch_online_wikipedia_summary(query, max_sentences=5)
+            if web_res is not None:
+                return {
+                    "answer": web_res["answer"],
+                    "citations": [],
+                    "telemetry": {
+                        "engine": "Hybrid SA-CMS + RAG (Online Web Fallback)",
+                        "mode": "hybrid_sa_cms",
+                        "refused": False,
+                        "latency_sec": round(time.perf_counter() - t0, 3),
+                    },
+                    "gate_activations": gates,
+                }
             refusal = (
                 "### Từ chối trả lời (Không đủ chứng cứ trong tài liệu)\n\n"
                 "Không tìm thấy đoạn chứng cứ có độ tin cậy đủ cao trong các tài liệu đang bật để trả lời câu hỏi này "
