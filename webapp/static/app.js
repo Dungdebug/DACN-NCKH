@@ -1505,10 +1505,13 @@ const offlineMessages = $("offlineMessages");
 const offlineChatForm = $("offlineChatForm");
 const offlinePromptInput = $("offlinePromptInput");
 const offlineSendBtn = $("offlineSendBtn");
-const offlineState = { task: "QA", routerMode: "hybrid_384d", topK: 1, docs: [], busy: false };
+const offlineState = { task: "QA", routerMode: "hybrid_384d", topK: 1, selectedDocId: null, docs: [], busy: false };
 
 function renderOfflineDocs(docs, ckpt, totalBlocks) {
   offlineState.docs = docs || [];
+  if (offlineState.selectedDocId && !offlineState.docs.some((d) => d.doc_id === offlineState.selectedDocId)) {
+    offlineState.selectedDocId = null;
+  }
   if (offlineCkptBadge && ckpt) offlineCkptBadge.textContent = `100% Offline • ${ckpt}`;
   const blkLabel = totalBlocks ? ` (${totalBlocks} khối)` : "";
   if (offlineDocCount) offlineDocCount.textContent = `${offlineState.docs.length} tệp${blkLabel}`;
@@ -1518,22 +1521,52 @@ function renderOfflineDocs(docs, ckpt, totalBlocks) {
     return;
   }
   offlineDocList.innerHTML = "";
+
+  // "All documents" scope selector
+  const allCard = document.createElement("div");
+  const isAll = !offlineState.selectedDocId;
+  allCard.className = "ablation-item";
+  allCard.style.cursor = "pointer";
+  if (isAll) allCard.style.borderColor = "var(--accent)";
+  allCard.innerHTML = `
+    <div class="ablation-top">
+      <span class="ablation-name">Tất cả tài liệu (${offlineState.docs.length} tệp)</span>
+      <span class="kpi-status-badge ${isAll ? "live" : ""}">${isAll ? "Đang chọn" : "Click chọn"}</span>
+    </div>
+  `;
+  allCard.addEventListener("click", () => {
+    offlineState.selectedDocId = null;
+    renderOfflineDocs(offlineState.docs, null, totalBlocks);
+    showToast("Phạm vi truy vấn: Tất cả tài liệu trong Memory Bank");
+  });
+  offlineDocList.appendChild(allCard);
+
   offlineState.docs.forEach((d) => {
     const st = d.stats || {};
     const mb = ((d.memory_bytes || 0) / (1024 * 1024)).toFixed(2);
+    const isSel = offlineState.selectedDocId === d.doc_id;
     const card = document.createElement("div");
     card.className = "ablation-item";
+    card.style.cursor = "pointer";
+    if (isSel) card.style.borderColor = "var(--accent)";
     card.innerHTML = `
       <div class="ablation-top">
         <span class="ablation-name">${escapeHtml(d.file_name || d.title)}</span>
         <div class="offline-doc-actions">
+          ${isSel ? `<span class="kpi-status-badge live">Đang chọn</span>` : ""}
           <span class="kpi-status-badge ok">${d.section_blocks ?? 1} khối • ${mb} MB</span>
           <button type="button" class="mini-action-btn danger-btn offline-del-btn" data-doc-id="${escapeHtml(d.doc_id)}" title="Xóa tài liệu khỏi kho nhớ">Xóa</button>
         </div>
       </div>
       <div class="ablation-desc">H1:${st.h1_count ?? 0} • H2:${st.h2_count ?? 0} • PARA:${st.para_count ?? 0} • TABLE:${st.table_count ?? 0} • ${d.tokens_ingested ?? 0} tok (2-pass)</div>
     `;
-    card.querySelector(".offline-del-btn")?.addEventListener("click", async () => {
+    card.addEventListener("click", () => {
+      offlineState.selectedDocId = isSel ? null : d.doc_id;
+      renderOfflineDocs(offlineState.docs, null, totalBlocks);
+      showToast(offlineState.selectedDocId ? `Chỉ truy vấn trên: ${d.file_name || d.title}` : "Phạm vi truy vấn: Tất cả tài liệu");
+    });
+    card.querySelector(".offline-del-btn")?.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
       const res = await fetch(`/api/offline/documents/${encodeURIComponent(d.doc_id)}`, { method: "DELETE" });
       if (res.ok) {
         const data = await res.json();
@@ -1697,6 +1730,7 @@ if (offlineChatForm) {
           task: offlineState.task,
           top_k: offlineState.topK,
           router_mode: offlineState.routerMode,
+          allowed_doc_ids: offlineState.selectedDocId ? [offlineState.selectedDocId] : null,
           num_beams: 1,
         }),
       });
@@ -1729,7 +1763,7 @@ if (offlineChatForm) {
             const tps = payload.tokens_per_sec ? ` • ${payload.tokens_per_sec} tok/s` : "";
             const modeTag = payload.router_mode === "pure_struct_hope" ? "Pure StructHOPE" : "Hybrid 384-d + StructHOPE";
             routeBar.textContent = `${modeTag}: ${routedStr} • ${rMs}${payload.latency_ms}ms${tps}`;
-            if (payload.evidence_snippet && payload.evidence_snippet.text) {
+            if (!payload.refused && payload.evidence_snippet && payload.evidence_snippet.text) {
               const ev = payload.evidence_snippet;
               const det = document.createElement("details");
               det.className = "ablation-desc";

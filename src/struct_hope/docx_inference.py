@@ -47,6 +47,31 @@ _CONTENT_STOPWORDS = frozenset({
 })
 
 
+_SUMMARY_INTENT_RE = re.compile(
+    r"(?:tóm\s*tắt|tom\s*tat|summarize|summarise|summary|tổng\s*kết|tong\s*ket|"
+    r"nội\s*dung\s*chính|noi\s*dung\s*chinh|nói\s*về\s*gì|noi\s*ve\s*gi)",
+    re.I,
+)
+
+
+def _has_summary_intent(query: str) -> bool:
+    return bool(_SUMMARY_INTENT_RE.search(query or ""))
+
+
+def _match_mentioned_doc_ids(query: str, doc_cache: Dict[str, Dict[str, Any]]) -> List[str]:
+    q_low = (query or "").lower()
+    if not q_low:
+        return []
+    matched: List[str] = []
+    for pid, payload in doc_cache.items():
+        fname = str(payload.get("file_name") or "").strip().lower()
+        title = str(payload.get("title") or "").strip().lower()
+        stem = Path(fname).stem.lower() if fname else ""
+        if (fname and fname in q_low) or (stem and len(stem) >= 4 and stem in q_low) or (title and len(title) >= 4 and title in q_low):
+            matched.append(pid)
+    return matched
+
+
 def _embed_384d_content(text: str) -> torch.Tensor:
     """Stopword-filtered, repetition-capped 384-d CPU embedding (0 MB VRAM) via webapp.vector_store.embed_text_local."""
     cleaned = re.sub(r"\[/?(?:DOC|H1|H2|PARA|TABLE|TASK:[A-Z]*|Q|A)\]\s*", " ", text or "")
@@ -1566,13 +1591,26 @@ class DocumentMemoryBank:
     ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
         mode = (router_mode or "hybrid_384d").strip().lower()
         task_u = (task or "QA").strip().upper()
+        auto_routed_sum = False
+        eff_allowed = allowed_doc_ids
+        if task_u == "QA" and _has_summary_intent(query):
+            task_u = "SUM"
+            auto_routed_sum = True
+            if eff_allowed is None:
+                mentioned = _match_mentioned_doc_ids(query, self._doc_cache)
+                if mentioned:
+                    eff_allowed = mentioned
+
         if task_u == "SUM":
-            return self.summarize_hierarchical(
-                allowed_doc_ids=allowed_doc_ids,
+            res_sum, picked_sum = self.summarize_hierarchical(
+                allowed_doc_ids=eff_allowed,
                 max_sections=5,
                 tokens_per_section=64,
                 router_mode=mode,
             )
+            if auto_routed_sum:
+                res_sum["auto_routed_task"] = "SUM"
+            return res_sum, picked_sum
 
         route_q = query.strip()
         routed, route_ms = self.route_with_timing(
@@ -1616,7 +1654,7 @@ class DocumentMemoryBank:
                     "cos_mid": routed[0].get("cos_mid", 0.0),
                     "z_margin": round(z_margin, 3),
                     "route_ms": route_ms,
-                    "evidence_snippet": evidence,
+                    "evidence_snippet": None,
                     "key_evidence": [],
                     "refused": True,
                     "latency_ms": route_ms,
