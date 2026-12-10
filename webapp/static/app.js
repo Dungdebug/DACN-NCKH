@@ -616,6 +616,11 @@ function renderMarkdown(md) {
       pLines.push(lines[i].trim());
       i++;
     }
+    if (pLines.length === 0 && i < lines.length) {
+      // Safeguard: always consume unmatched delimiter lines (e.g. partial '###' or single '|') so loop never hangs
+      pLines.push(lines[i].trim());
+      i++;
+    }
     out.push(`<p>${renderInlineMarkdown(pLines.join(" "))}</p>`);
   }
 
@@ -1668,6 +1673,7 @@ if (offlineTaskToggle) {
     btn.addEventListener("click", () => {
       offlineState.task = btn.getAttribute("data-task") || "QA";
       offlineTaskToggle.querySelectorAll(".scale-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      if (offlineSendBtn && !offlineState.busy) offlineSendBtn.disabled = false;
     });
   });
 }
@@ -1741,6 +1747,37 @@ if (offlineChatForm) {
       const reader = res.body.getReader();
       const decoder = new TextDecoder("utf-8");
       let buf = "";
+      const handleSseChunk = (rawEvt) => {
+        const evt = rawEvt.trim();
+        if (!evt.startsWith("data:")) return;
+        const payload = JSON.parse(evt.slice(5).trim());
+        if (payload.type === "error") {
+          throw new Error(payload.detail || "Lỗi suy luận");
+        } else if (payload.type === "meta") {
+          updateOfflineRouteInspector(payload);
+          const routedStr = (payload.routed_documents || [])
+            .slice(0, 2)
+            .map((d) => `${d.file_name || d.title} (score=${d.cosine_similarity ?? "—"})`)
+            .join(" → ");
+          const rMs = payload.route_ms != null ? `route ${payload.route_ms}ms • ` : "";
+          const tps = payload.tokens_per_sec ? ` • ${payload.tokens_per_sec} tok/s` : "";
+          const modeTag = payload.router_mode === "pure_struct_hope" ? "Pure StructHOPE" : "Hybrid 384-d + StructHOPE";
+          routeBar.textContent = `${modeTag}: ${routedStr} • ${rMs}${payload.latency_ms}ms${tps}`;
+          if (!payload.refused && payload.evidence_snippet && payload.evidence_snippet.text) {
+            const ev = payload.evidence_snippet;
+            const det = document.createElement("details");
+            det.className = "ablation-desc";
+            det.style.marginTop = "6px";
+            det.innerHTML = `<summary style="cursor:pointer;color:var(--accent);">Xem chứng cứ nguồn (${escapeHtml(ev.doc_name)} — ${escapeHtml(ev.section_title)})</summary><div style="margin-top:5px;white-space:pre-wrap;">${escapeHtml(ev.text)}</div>`;
+            replyBox.appendChild(det);
+          }
+        } else if (payload.type === "delta") {
+          accText += payload.content;
+          mdBox.innerHTML = renderMarkdown(accText);
+          offlineMessages.scrollTop = offlineMessages.scrollHeight;
+        }
+      };
+
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
@@ -1748,36 +1785,10 @@ if (offlineChatForm) {
         const events = buf.split(/\r?\n\r?\n/);
         buf = events.pop() || "";
         for (const rawEvt of events) {
-          const evt = rawEvt.trim();
-          if (!evt.startsWith("data:")) continue;
-          const payload = JSON.parse(evt.slice(5).trim());
-          if (payload.type === "error") {
-            throw new Error(payload.detail || "Lỗi suy luận");
-          } else if (payload.type === "meta") {
-            updateOfflineRouteInspector(payload);
-            const routedStr = (payload.routed_documents || [])
-              .slice(0, 2)
-              .map((d) => `${d.file_name || d.title} (score=${d.cosine_similarity ?? "—"})`)
-              .join(" → ");
-            const rMs = payload.route_ms != null ? `route ${payload.route_ms}ms • ` : "";
-            const tps = payload.tokens_per_sec ? ` • ${payload.tokens_per_sec} tok/s` : "";
-            const modeTag = payload.router_mode === "pure_struct_hope" ? "Pure StructHOPE" : "Hybrid 384-d + StructHOPE";
-            routeBar.textContent = `${modeTag}: ${routedStr} • ${rMs}${payload.latency_ms}ms${tps}`;
-            if (!payload.refused && payload.evidence_snippet && payload.evidence_snippet.text) {
-              const ev = payload.evidence_snippet;
-              const det = document.createElement("details");
-              det.className = "ablation-desc";
-              det.style.marginTop = "6px";
-              det.innerHTML = `<summary style="cursor:pointer;color:var(--accent);">Xem chứng cứ nguồn (${escapeHtml(ev.doc_name)} — ${escapeHtml(ev.section_title)})</summary><div style="margin-top:5px;white-space:pre-wrap;">${escapeHtml(ev.text)}</div>`;
-              replyBox.appendChild(det);
-            }
-          } else if (payload.type === "delta") {
-            accText += payload.content;
-            mdBox.innerHTML = renderMarkdown(accText);
-            offlineMessages.scrollTop = offlineMessages.scrollHeight;
-          }
+          handleSseChunk(rawEvt);
         }
       }
+      if (buf.trim()) handleSseChunk(buf);
       if (!accText) mdBox.innerHTML = renderMarkdown("(Trống)");
     } catch (err) {
       routeBar.textContent = "Lỗi Offline Engine";

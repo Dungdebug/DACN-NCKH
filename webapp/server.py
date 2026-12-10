@@ -798,10 +798,10 @@ async def offline_chat_stream(req: OfflineChatRequest):
         yield f"data: {meta_payload}\n\n"
 
         text = out.get("answer") or ""
-        step = 10
+        step = 64
         for i in range(0, len(text), step):
             yield f"data: {json.dumps({'type': 'delta', 'content': text[i : i + step]}, ensure_ascii=False)}\n\n"
-            await asyncio.sleep(0.014)
+            await asyncio.sleep(0.006)
 
         yield f"data: {json.dumps({'type': 'done', 'latency_ms': out.get('latency_ms', 0.0)}, ensure_ascii=False)}\n\n"
 
