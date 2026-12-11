@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 import asyncio
 import json
+import time
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,7 +26,6 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from nested_learning.configs import detect_hardware_info
 from webapp.rag_engine import DocumentRAGEngine
 from webapp.storage import SQLiteStorageL0
 
@@ -43,7 +43,42 @@ app.add_middleware(
 
 engine = DocumentRAGEngine(workspace_root=WORKSPACE_ROOT)
 storage_l0 = SQLiteStorageL0(WORKSPACE_ROOT / "webapp" / "data" / "storage_l0.sqlite3")
-HW_INFO = detect_hardware_info()
+_HEAVY_SEM = asyncio.Semaphore(2)
+_HW_INFO_CACHE: Optional[Dict[str, Any]] = None
+_NET_CACHE_VAL: bool = True
+_NET_CACHE_TS: float = 0.0
+
+
+def _get_hw_info() -> Dict[str, Any]:
+    """Fast hardware detection without importing PyTorch at server startup."""
+    global _HW_INFO_CACHE
+    if _HW_INFO_CACHE is not None:
+        return _HW_INFO_CACHE
+    import subprocess
+    info: Dict[str, Any] = {
+        "cuda_available": False,
+        "device_name": "CPU",
+        "vram_gb": 0.0,
+        "recommended_preset": "small_gpu",
+    }
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            text=True,
+        ).strip()
+        if out:
+            first_line = out.splitlines()[0]
+            parts = [p.strip() for p in first_line.split(",")]
+            if len(parts) >= 2:
+                info["cuda_available"] = True
+                info["device_name"] = parts[0]
+                info["vram_gb"] = round(float(parts[1]) / 1024.0, 2)
+    except Exception:
+        pass
+    _HW_INFO_CACHE = info
+    return info
 
 
 def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
@@ -80,6 +115,7 @@ class ChatRequest(BaseModel):
     allow_online: bool = True
     conversation_id: str = "default"
     snapshot_id: Optional[str] = None
+    ui_context: Optional[Dict[str, Any]] = None
 
 
 class ToggleDocRequest(BaseModel):
@@ -91,12 +127,39 @@ def serve_index():
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@app.get("/api/network/status")
+def network_status() -> Dict[str, Any]:
+    """Verifies real Internet connectivity (TCP/HTTP probe, not just Wi-Fi link)."""
+    online = _check_internet_connectivity(force=True)
+    return {"online": online, "mode": "online" if online else "offline", "checked_at": round(time.time(), 2)}
+
+
+def _check_internet_connectivity(timeout_sec: float = 1.5, force: bool = False) -> bool:
+    global _NET_CACHE_VAL, _NET_CACHE_TS
+    now = time.time()
+    if not force and (now - _NET_CACHE_TS) < 8.0:
+        return _NET_CACHE_VAL
+    import socket
+    ok = False
+    for host, port in (("1.1.1.1", 443), ("8.8.8.8", 53)):
+        try:
+            with socket.create_connection((host, port), timeout=timeout_sec):
+                ok = True
+                break
+        except OSError:
+            continue
+    _NET_CACHE_VAL = ok
+    _NET_CACHE_TS = now
+    return ok
+
+
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
     docs = engine.list_documents()
+    hw = _get_hw_info()
     return {
         "status": "ok",
-        "hardware": HW_INFO,
+        "hardware": hw,
         "total_documents": len(docs),
         "enabled_documents": sum(1 for d in docs if d["enabled"]),
         "total_chunks": len(engine.chunks),
@@ -126,7 +189,7 @@ def health() -> Dict[str, Any]:
             {
                 "id": "hope_smollm",
                 "name": "SmolLM2-135M + HOPE-CMS",
-                "badge": f"GPU ({HW_INFO['device_name'].replace('NVIDIA GeForce ', '')})" if HW_INFO["cuda_available"] else "CPU",
+                "badge": f"GPU ({hw['device_name'].replace('NVIDIA GeForce ', '')})" if hw["cuda_available"] else "CPU",
                 "description": "Thích nghi bộ nhớ CMS trực tuyến (Eq. 71) trực tiếp trên ngữ cảnh truy xuất rồi sinh câu trả lời.",
             },
         ],
@@ -147,21 +210,27 @@ async def upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
     if not file.filename:
         raise HTTPException(status_code=400, detail="Tên tệp không hợp lệ.")
     ext = Path(file.filename).suffix.lower()
-    if ext not in (".pdf", ".txt", ".md", ".json", ".csv"):
+    if ext not in (".pdf", ".docx", ".txt", ".md", ".json", ".csv"):
         raise HTTPException(
             status_code=400,
-            detail=f"Định dạng '{ext}' chưa hỗ trợ. Vui lòng chọn .pdf, .md, .txt, .json hoặc .csv.",
+            detail=f"Định dạng '{ext}' chưa hỗ trợ. Vui lòng chọn .pdf, .docx, .md, .txt, .json hoặc .csv.",
         )
     content = await file.read()
     if len(content) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Tệp vượt quá giới hạn 25 MB.")
     try:
-        rec = engine.upload_document(file.filename, content)
+        async with _HEAVY_SEM:
+            rec = await asyncio.wait_for(
+                asyncio.to_thread(engine.upload_document, file.filename, content),
+                timeout=120.0,
+            )
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="Quá thời gian xử lý tài liệu (120s).")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Không thể đọc tệp: {exc}")
-    return {"document": rec.to_dict(), "total_chunks": len(engine.chunks)}
+    return {"document": rec.to_dict(), "warnings": rec.warnings, "total_chunks": len(engine.chunks)}
 
 
 @app.patch("/api/documents/{doc_id}")
@@ -307,20 +376,70 @@ def search_evidence(q: str, top_k: int = 5) -> Dict[str, Any]:
     return {"backend": engine.vector_store.backend, "hits": hits}
 
 
+def _persist_context_memory(
+    uid: Optional[int],
+    conversation_id: str,
+    query: str,
+    res: Dict[str, Any],
+    active_doc_ids: Optional[List[str]],
+) -> None:
+    from webapp.cms_memory import QueryUnderstanding
+
+    qa = QueryUnderstanding.analyze(query)
+    ents = list(qa.get("entities") or [])
+    for e in QueryUnderstanding.extract_entities(str(res.get("answer", ""))[:600]):
+        if e not in ents:
+            ents.append(e)
+    cits = res.get("citations") or []
+    topic = (cits[0].get("section") if cits else "") or qa.get("raw_query", "")[:80]
+    storage_l0.upsert_conversation_state(
+        conversation_id=conversation_id,
+        active_topic=topic,
+        entities=ents,
+        last_intent=qa.get("intent", "lookup"),
+        user_id=uid,
+    )
+    prev_uctx = storage_l0.get_user_context(user_id=uid, conversation_id=conversation_id)
+    topics = list(prev_uctx.get("interested_topics") or [])
+    if topic and topic not in topics:
+        topics.append(topic)
+    terms = list(prev_uctx.get("working_terms") or [])
+    for t in (qa.get("tokens") or [])[:5]:
+        if t not in terms:
+            terms.append(t)
+    storage_l0.upsert_user_context(
+        active_goal=qa.get("intent", "lookup"),
+        interested_topics=topics,
+        working_terms=terms,
+        active_doc_ids=active_doc_ids or [],
+        user_id=uid,
+        conversation_id=conversation_id,
+    )
+
+
 @app.post("/api/chat")
 def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     q = req.query.strip()
     if not q:
         raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
     uid = _resolve_user_id(authorization)
+    history = storage_l0.list_chat_history(user_id=uid, conversation_id=req.conversation_id, limit=8)
+    conv_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid)
+    user_ctx = storage_l0.get_user_context(user_id=uid, conversation_id=req.conversation_id)
     storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid, snapshot_id=req.snapshot_id)
+    effective_online = bool(req.allow_online) and _check_internet_connectivity()
     res = engine.answer_question(
         query=q,
         mode=req.mode,
         top_k=req.top_k,
         active_doc_ids=req.active_doc_ids,
-        allow_online=req.allow_online,
+        allow_online=effective_online,
+        history=history,
+        conv_state=conv_state,
+        user_ctx=user_ctx,
+        ui_context=req.ui_context,
     )
+    _persist_context_memory(uid, req.conversation_id, q, res, req.active_doc_ids)
     storage_l0.append_chat(
         "assistant",
         res["answer"],
@@ -339,19 +458,32 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
     if not q:
         raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
     uid = _resolve_user_id(authorization)
+    history = storage_l0.list_chat_history(user_id=uid, conversation_id=req.conversation_id, limit=8)
+    conv_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid)
+    user_ctx = storage_l0.get_user_context(user_id=uid, conversation_id=req.conversation_id)
     storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid, snapshot_id=req.snapshot_id)
 
     async def event_generator():
         try:
-            # Run retrieval/inference off the event loop so server stays responsive
-            result = await asyncio.to_thread(
-                engine.answer_question,
-                q,
-                req.mode,
-                req.top_k,
-                req.active_doc_ids,
-                req.allow_online,
-            )
+            # Run retrieval/inference off the event loop with concurrency & timeout guard
+            effective_online = bool(req.allow_online) and _check_internet_connectivity()
+            async with _HEAVY_SEM:
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        engine.answer_question,
+                        q,
+                        req.mode,
+                        req.top_k,
+                        req.active_doc_ids,
+                        effective_online,
+                        history,
+                        conv_state,
+                        user_ctx,
+                        req.ui_context,
+                    ),
+                    timeout=120.0,
+                )
+            _persist_context_memory(uid, req.conversation_id, q, result, req.active_doc_ids)
             storage_l0.append_chat(
                 "assistant",
                 result["answer"],
@@ -365,13 +497,14 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
             yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
             return
 
-        # First emit metadata (citations, gate activations & telemetry)
+        # First emit metadata (citations, gate activations, context fusion & telemetry)
         meta_payload = json.dumps(
             {
                 "type": "meta",
                 "citations": result["citations"],
                 "telemetry": result["telemetry"],
                 "gate_activations": result.get("gate_activations"),
+                "context_fusion": result.get("context_fusion"),
             },
             ensure_ascii=False,
         )
@@ -538,7 +671,7 @@ def benchmark_compare() -> Dict[str, Any]:
                 eval_summary = None
 
     return {
-        "hardware": HW_INFO,
+        "hardware": _get_hw_info(),
         "vram_cap_mb": 3072,
         "baseline": baseline,
         "struct_hope": struct,
@@ -550,273 +683,6 @@ def benchmark_compare() -> Dict[str, Any]:
         "milestones": milestones,
         "eval_summary": eval_summary,
     }
-
-
-# ==========================================================================
-# Offline StructHOPE (.mem.pt) Memory-Bank & Macro-Router Endpoints (Pha 4)
-# ==========================================================================
-_OFFLINE_ENGINE = None
-_OFFLINE_BANK = None
-_OFFLINE_CKPT_LABEL = ""
-
-
-def _get_offline_bank():
-    global _OFFLINE_ENGINE, _OFFLINE_BANK, _OFFLINE_CKPT_LABEL
-    if _OFFLINE_BANK is not None:
-        return _OFFLINE_ENGINE, _OFFLINE_BANK, _OFFLINE_CKPT_LABEL
-
-    from src.struct_hope.docx_inference import DocumentMemoryBank, StructHopeDocEngine
-
-    tok_path = WORKSPACE_ROOT / "data" / "struct_hope_bin" / "bpe_8k_struct.json"
-    ckpt_candidates = [
-        ("StructHOPE-SFT", WORKSPACE_ROOT / "checkpoints" / "struct_hope_sft" / "best.pt"),
-        ("StructHOPE-100M", WORKSPACE_ROOT / "checkpoints" / "struct_hope" / "best.pt"),
-        ("BaselineHOPE-100M", WORKSPACE_ROOT / "checkpoints" / "baseline_hope" / "best.pt"),
-    ]
-    chosen_label, chosen_ckpt = "", None
-    for lbl, p in ckpt_candidates:
-        if p.exists():
-            chosen_label, chosen_ckpt = lbl, p
-            break
-    if chosen_ckpt is None or not tok_path.exists():
-        raise HTTPException(status_code=503, detail="Chưa tìm thấy checkpoint StructHOPE hoặc tokenizer bpe_8k_struct.json.")
-
-    _OFFLINE_ENGINE = StructHopeDocEngine.from_checkpoint(chosen_ckpt, tok_path)
-    _OFFLINE_BANK = DocumentMemoryBank(WORKSPACE_ROOT / "webapp" / "data" / "mem_bank", _OFFLINE_ENGINE)
-    _OFFLINE_CKPT_LABEL = f"{chosen_label} ({chosen_ckpt.name}) • {_OFFLINE_ENGINE.device_label}"
-    return _OFFLINE_ENGINE, _OFFLINE_BANK, _OFFLINE_CKPT_LABEL
-
-
-class OfflineChatRequest(BaseModel):
-    query: str
-    task: str = "QA"  # "QA" | "SUM"
-    top_k: int = 1    # 1 (Top-1 .bank.pt) | 2 (Sequential Top-2 consolidation)
-    router_mode: str = "hybrid_384d"  # "hybrid_384d" | "pure_struct_hope"
-    allow_online: bool = False  # Optional Online Wikipedia + MMR fallback when OOD (0% LLM API)
-    allowed_doc_ids: Optional[List[str]] = None
-    confidence_threshold: float = 0.0
-    num_beams: int = 1
-
-
-_OFFLINE_JOBS: Dict[str, Dict[str, Any]] = {}
-
-
-@app.get("/api/offline/documents")
-def offline_list_documents() -> Dict[str, Any]:
-    try:
-        _, bank, ckpt_label = _get_offline_bank()
-    except HTTPException as exc:
-        return {"ready": False, "detail": exc.detail, "checkpoint": "", "documents": [], "total_blocks": 0}
-    return {
-        "ready": True,
-        "checkpoint": ckpt_label,
-        "device": _OFFLINE_ENGINE.device_label if _OFFLINE_ENGINE is not None else "CPU",
-        "documents": bank.list_grouped_documents(),
-        "total_blocks": len(bank.list_documents()),
-    }
-
-
-@app.delete("/api/offline/documents/{doc_id}")
-def offline_delete_document(doc_id: str) -> Dict[str, Any]:
-    _, bank, ckpt_label = _get_offline_bank()
-    removed = bank.delete_document(doc_id)
-    if removed == 0:
-        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu trong Memory Bank.")
-    return {
-        "deleted": doc_id,
-        "removed_blocks": removed,
-        "checkpoint": ckpt_label,
-        "documents": bank.list_grouped_documents(),
-        "total_blocks": len(bank.list_documents()),
-    }
-
-
-@app.get("/api/offline/jobs/{job_id}")
-def offline_get_job(job_id: str) -> Dict[str, Any]:
-    job = _OFFLINE_JOBS.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình nạp tài liệu.")
-    return job
-
-
-@app.post("/api/offline/upload")
-async def offline_upload_document(file: UploadFile = File(...), async_mode: bool = True) -> Dict[str, Any]:
-    if not file.filename:
-        raise HTTPException(status_code=400, detail="Tên tệp không hợp lệ.")
-    ext = Path(file.filename).suffix.lower()
-    if ext not in (".docx", ".pdf", ".txt", ".md"):
-        raise HTTPException(status_code=400, detail=f"Định dạng '{ext}' chưa hỗ trợ. Chọn .docx, .pdf, .txt hoặc .md.")
-    content = await file.read()
-    if len(content) > 25 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Tệp vượt quá giới hạn 25 MB.")
-
-    _, bank, ckpt_label = _get_offline_bank()
-    save_dir = WORKSPACE_ROOT / "webapp" / "uploads" / "offline_docs"
-    save_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = Path(file.filename).name
-    dest = save_dir / safe_name
-    dest.write_bytes(content)
-
-    if not async_mode:
-        try:
-            entry = await asyncio.to_thread(bank.add_document, dest, None, 2)
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Không thể nạp tài liệu vào .mem.pt: {exc}")
-        return {
-            "status": "done",
-            "document": entry,
-            "checkpoint": ckpt_label,
-            "documents": bank.list_grouped_documents(),
-            "total_blocks": len(bank.list_documents()),
-        }
-
-    import uuid as _uuid
-
-    job_id = _uuid.uuid4().hex[:12]
-    _OFFLINE_JOBS[job_id] = {
-        "job_id": job_id,
-        "file_name": safe_name,
-        "status": "running",
-        "stage": "Parsing",
-        "progress_pct": 5,
-        "detail": f"Đang khởi tạo nạp {safe_name}...",
-        "document": None,
-        "documents": None,
-        "checkpoint": ckpt_label,
-    }
-
-    def _progress_cb(stage: str, pct: int, detail: str) -> None:
-        _OFFLINE_JOBS[job_id].update({"stage": stage, "progress_pct": int(pct), "detail": detail})
-
-    async def _worker() -> None:
-        try:
-            entry = await asyncio.to_thread(bank.add_document, dest, None, 2, 512, 64, 16, _progress_cb)
-            _OFFLINE_JOBS[job_id].update({
-                "status": "done",
-                "stage": "Ready",
-                "progress_pct": 100,
-                "detail": f"Hoàn tất {entry['section_blocks']} khối .bank.pt ({entry['tokens_ingested']:,} tok • {entry['ingest_ms']:.0f}ms).",
-                "document": entry,
-                "documents": bank.list_grouped_documents(),
-                "total_blocks": len(bank.list_documents()),
-            })
-        except Exception as exc:
-            _OFFLINE_JOBS[job_id].update({"status": "error", "stage": "Error", "detail": str(exc)})
-
-    asyncio.create_task(_worker())
-    return _OFFLINE_JOBS[job_id]
-
-
-@app.post("/api/offline/chat")
-async def offline_chat(req: OfflineChatRequest) -> Dict[str, Any]:
-    _, bank, ckpt_label = _get_offline_bank()
-    task = (req.task or "QA").strip().upper()
-    q = (req.query or "").strip()
-    if task == "QA" and not q:
-        raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
-
-    def _run():
-        return bank.query_bank(
-            query=q,
-            task=task,
-            top_k=req.top_k,
-            allowed_doc_ids=req.allowed_doc_ids,
-            confidence_threshold=req.confidence_threshold,
-            min_cos_threshold=None,
-            max_new_tokens=96 if task == "QA" else 64,
-            num_beams=1,
-            router_mode=req.router_mode,
-            allow_online=req.allow_online,
-        )
-
-    try:
-        out, routed = await asyncio.to_thread(_run)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-    return {
-        "answer": out["answer"],
-        "task": task,
-        "router_mode": out.get("router_mode", req.router_mode),
-        "checkpoint": ckpt_label,
-        "routed_documents": routed,
-        "best_cos": out.get("best_cos", 0.0),
-        "cos_low": out.get("cos_low", 0.0),
-        "cos_mid": out.get("cos_mid", 0.0),
-        "route_ms": out.get("route_ms", 0.0),
-        "evidence_snippet": out.get("evidence_snippet"),
-        "key_evidence": out.get("key_evidence", []),
-        "model_raw_answer": out.get("model_raw_answer", ""),
-        "avg_confidence": out.get("avg_confidence", 0.0),
-        "refused": out.get("refused", False),
-        "latency_ms": out.get("latency_ms", 0.0),
-        "tokens_per_sec": out.get("tokens_per_sec", 0.0),
-    }
-
-
-@app.post("/api/offline/chat/stream")
-async def offline_chat_stream(req: OfflineChatRequest):
-    _, bank, ckpt_label = _get_offline_bank()
-    task = (req.task or "QA").strip().upper()
-    q = (req.query or "").strip()
-    if task == "QA" and not q:
-        raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
-
-    async def event_gen():
-        try:
-            out, routed = await asyncio.to_thread(
-                bank.query_bank,
-                q,
-                task,
-                req.top_k,
-                req.allowed_doc_ids,
-                req.confidence_threshold,
-                None,
-                96 if task == "QA" else 64,
-                1,
-                req.router_mode,
-                req.allow_online,
-            )
-        except ValueError as exc:
-            yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
-            return
-
-        meta_payload = json.dumps(
-            {
-                "type": "meta",
-                "task": task,
-                "router_mode": out.get("router_mode", req.router_mode),
-                "checkpoint": ckpt_label,
-                "routed_documents": routed,
-                "best_cos": out.get("best_cos", 0.0),
-                "cos_low": out.get("cos_low", 0.0),
-                "cos_mid": out.get("cos_mid", 0.0),
-                "route_ms": out.get("route_ms", 0.0),
-                "evidence_snippet": out.get("evidence_snippet"),
-                "key_evidence": out.get("key_evidence", []),
-                "model_raw_answer": out.get("model_raw_answer", ""),
-                "avg_confidence": out.get("avg_confidence", 0.0),
-                "refused": out.get("refused", False),
-                "latency_ms": out.get("latency_ms", 0.0),
-                "tokens_per_sec": out.get("tokens_per_sec", 0.0),
-            },
-            ensure_ascii=False,
-        )
-        yield f"data: {meta_payload}\n\n"
-
-        text = out.get("answer") or ""
-        step = 160
-        for i in range(0, len(text), step):
-            yield f"data: {json.dumps({'type': 'delta', 'content': text[i : i + step]}, ensure_ascii=False)}\n\n"
-            await asyncio.sleep(0.004)
-
-        yield f"data: {json.dumps({'type': 'done', 'latency_ms': out.get('latency_ms', 0.0)}, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(
-        event_gen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
-    )
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

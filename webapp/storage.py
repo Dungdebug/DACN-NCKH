@@ -77,6 +77,23 @@ class SQLiteStorageL0:
                 );
                 CREATE INDEX IF NOT EXISTS idx_snap_doc_ver
                     ON memory_snapshots(doc_id, version DESC);
+                CREATE TABLE IF NOT EXISTS conversation_state (
+                    user_key TEXT NOT NULL,
+                    conversation_id TEXT NOT NULL,
+                    active_topic TEXT NOT NULL DEFAULT '',
+                    entities_json TEXT NOT NULL DEFAULT '[]',
+                    last_intent TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (user_key, conversation_id)
+                );
+                CREATE TABLE IF NOT EXISTS user_context_memory (
+                    user_key TEXT PRIMARY KEY,
+                    active_goal TEXT NOT NULL DEFAULT '',
+                    interested_topics_json TEXT NOT NULL DEFAULT '[]',
+                    working_terms_json TEXT NOT NULL DEFAULT '[]',
+                    active_doc_ids_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at REAL NOT NULL
+                );
                 """
             )
 
@@ -195,6 +212,8 @@ class SQLiteStorageL0:
         if user_id is not None:
             clauses.append("user_id = ?")
             params.append(int(user_id))
+        else:
+            clauses.append("user_id IS NULL")
         if conversation_id:
             clauses.append("conversation_id = ?")
             params.append(conversation_id)
@@ -228,6 +247,8 @@ class SQLiteStorageL0:
         if user_id is not None:
             clauses.append("user_id = ?")
             params.append(int(user_id))
+        else:
+            clauses.append("user_id IS NULL")
         if conversation_id:
             clauses.append("conversation_id = ?")
             params.append(conversation_id)
@@ -292,6 +313,8 @@ class SQLiteStorageL0:
         if user_id is not None:
             clauses.append("user_id = ?")
             params.append(int(user_id))
+        else:
+            clauses.append("user_id IS NULL")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(max(1, min(int(limit), 200)))
         with self._connect() as conn:
@@ -305,6 +328,119 @@ class SQLiteStorageL0:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM memory_snapshots WHERE snapshot_id = ?", (snapshot_id,))
             return cur.rowcount > 0
+
+    @staticmethod
+    def _user_key(user_id: Optional[int], conversation_id: Optional[str] = None) -> str:
+        if user_id is not None:
+            return f"uid:{int(user_id)}"
+        return f"anon:{conversation_id or 'default'}"
+
+    def get_conversation_state(
+        self,
+        conversation_id: str,
+        user_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        ukey = self._user_key(user_id, conversation_id)
+        cid = conversation_id or "default"
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT active_topic, entities_json, last_intent, updated_at FROM conversation_state WHERE user_key = ? AND conversation_id = ?",
+                (ukey, cid),
+            ).fetchone()
+        if row is None:
+            return {"active_topic": "", "entities": [], "last_intent": "", "updated_at": 0.0}
+        return {
+            "active_topic": row["active_topic"],
+            "entities": json.loads(row["entities_json"] or "[]"),
+            "last_intent": row["last_intent"],
+            "updated_at": float(row["updated_at"]),
+        }
+
+    def upsert_conversation_state(
+        self,
+        conversation_id: str,
+        active_topic: str,
+        entities: List[str],
+        last_intent: str = "",
+        user_id: Optional[int] = None,
+    ) -> None:
+        ukey = self._user_key(user_id, conversation_id)
+        cid = conversation_id or "default"
+        now = time.time()
+        ent_json = json.dumps(list(dict.fromkeys(entities))[-16:], ensure_ascii=False)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO conversation_state (user_key, conversation_id, active_topic, entities_json, last_intent, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_key, conversation_id) DO UPDATE SET
+                    active_topic = excluded.active_topic,
+                    entities_json = excluded.entities_json,
+                    last_intent = excluded.last_intent,
+                    updated_at = excluded.updated_at
+                """,
+                (ukey, cid, active_topic[:200], ent_json, last_intent[:40], now),
+            )
+
+    def get_user_context(
+        self,
+        user_id: Optional[int] = None,
+        conversation_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        ukey = self._user_key(user_id, conversation_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT active_goal, interested_topics_json, working_terms_json, active_doc_ids_json, updated_at FROM user_context_memory WHERE user_key = ?",
+                (ukey,),
+            ).fetchone()
+        if row is None:
+            return {
+                "active_goal": "",
+                "interested_topics": [],
+                "working_terms": [],
+                "active_doc_ids": [],
+                "updated_at": 0.0,
+            }
+        return {
+            "active_goal": row["active_goal"],
+            "interested_topics": json.loads(row["interested_topics_json"] or "[]"),
+            "working_terms": json.loads(row["working_terms_json"] or "[]"),
+            "active_doc_ids": json.loads(row["active_doc_ids_json"] or "[]"),
+            "updated_at": float(row["updated_at"]),
+        }
+
+    def upsert_user_context(
+        self,
+        active_goal: str = "",
+        interested_topics: Optional[List[str]] = None,
+        working_terms: Optional[List[str]] = None,
+        active_doc_ids: Optional[List[str]] = None,
+        user_id: Optional[int] = None,
+        conversation_id: Optional[str] = None,
+    ) -> None:
+        ukey = self._user_key(user_id, conversation_id)
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_context_memory (user_key, active_goal, interested_topics_json, working_terms_json, active_doc_ids_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_key) DO UPDATE SET
+                    active_goal = excluded.active_goal,
+                    interested_topics_json = excluded.interested_topics_json,
+                    working_terms_json = excluded.working_terms_json,
+                    active_doc_ids_json = excluded.active_doc_ids_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    ukey,
+                    (active_goal or "")[:160],
+                    json.dumps(list(dict.fromkeys(interested_topics or []))[-10:], ensure_ascii=False),
+                    json.dumps(list(dict.fromkeys(working_terms or []))[-20:], ensure_ascii=False),
+                    json.dumps(list(dict.fromkeys(active_doc_ids or []))[:30], ensure_ascii=False),
+                    now,
+                ),
+            )
 
     def get_stats(self) -> Dict[str, Any]:
         with self._connect() as conn:

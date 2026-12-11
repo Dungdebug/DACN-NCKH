@@ -173,16 +173,14 @@
               <span>So sánh Baseline vs Cải tiến</span>
               <span id="benchTabPulse" class="tab-live-dot hidden" title="StructHOPE đang huấn luyện live"></span>
             </button>
-            <button type="button" class="view-tab-btn" role="tab" data-view="offline" aria-selected="false">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/>
-              </svg>
-              <span>StructHOPE Offline (.mem.pt)</span>
-            </button>
           </div>
         </div>
 
         <div class="topbar-right">
+          <span id="networkStatusBadge" class="network-badge online" title="Trạng thái kết nối Internet thực tế">
+            <i class="net-dot"></i>
+            <span id="networkStatusLabel">Online</span>
+          </span>
           <button id="toggleInspectorBtn" class="topbar-pill-btn" title="Đóng / mở bảng quan sát SA-CMS" type="button">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="18" y1="20" x2="18" y2="10"/>
@@ -279,16 +277,21 @@
 
       <!-- Floating Bottom Composer -->
       <div class="composer-wrap">
-        <!-- RQ3 Quick 3-Mode Switcher -->
+        <!-- RQ3 Quick 3-Mode Switcher + Web Search Toggle -->
         <div id="rq3ModeSwitcher" class="rq3-mode-switcher" role="tablist" aria-label="Chế độ thực nghiệm RQ3">
           <button type="button" class="rq3-mode-btn" role="tab" data-mode="full_context" title="Nhét toàn văn vào cửa sổ ngữ cảnh">Full Context</button>
           <button type="button" class="rq3-mode-btn" role="tab" data-mode="pure_sa_cms" title="Tắt hoàn toàn RAG, chỉ dùng trí nhớ tham số Adapter">Pure SA-CMS Memory</button>
           <button type="button" class="rq3-mode-btn active" role="tab" data-mode="hybrid_sa_cms" title="Kết hợp trí nhớ tham số + trích dẫn Mức 0 + từ chối khi thiếu chứng cứ">Hybrid SA-CMS + RAG</button>
+          <span class="rq3-divider" aria-hidden="true"></span>
+          <button id="webSearchToggleBtn" type="button" class="web-toggle-btn active" aria-pressed="true" title="Tra Web khi câu hỏi nằm ngoài tài liệu">
+            <span class="web-toggle-dot"></span>
+            <span id="webSearchToggleLabel">Tra Web: Bật</span>
+          </button>
         </div>
 
         <form id="chatForm" class="composer-pill">
-          <input id="fileInput" type="file" accept=".pdf,.md,.txt,.json,.csv" multiple hidden />
-          <button id="attachBtn" type="button" class="composer-icon-btn" title="Đính kèm tài liệu (.pdf, .md, .txt, .json, .csv)" aria-label="Đính kèm tài liệu">
+          <input id="fileInput" type="file" accept=".pdf,.docx,.md,.txt,.json,.csv" multiple hidden />
+          <button id="attachBtn" type="button" class="composer-icon-btn" title="Đính kèm tài liệu (.pdf, .docx, .md, .txt, .json, .csv)" aria-label="Đính kèm tài liệu">
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
             </svg>
@@ -475,88 +478,7 @@
         </div>
       </section>
 
-      <!-- Phase 4: 100% Offline StructHOPE (.mem.pt) Document Reader & Macro Router -->
-      <section id="offlineView" class="benchmark-view hidden" aria-label="StructHOPE Offline Document Reader">
-        <div class="bench-container">
-          <div class="bench-header">
-            <div>
-              <div class="bench-eyebrow">
-                <span id="offlineCkptBadge" class="bench-live-pill">100% Offline • Đang kiểm tra checkpoint...</span>
-              </div>
-              <h2 class="bench-title">StructHOPE Offline — Đọc hiểu Tài liệu qua Bộ nhớ .mem.pt</h2>
-              <p class="bench-sub">Nạp .docx / .pdf / .txt / .md qua 2-Pass Consolidation (eta 1.0× → 0.5×), định tuyến Macro Router bằng Cosine Similarity (trạng thái f_low) và sinh chữ Grounded Decoding 100% không gọi API ngoài.</p>
-            </div>
-            <div class="bench-controls">
-              <input id="offlineFileInput" type="file" accept=".docx,.pdf,.txt,.md" multiple hidden />
-              <button id="offlineUploadBtn" class="topbar-pill-btn primary-pill" type="button">
-                <span>+ Nạp tài liệu (.docx/.pdf/.txt/.md)</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="offline-grid">
-            <section class="bench-card">
-              <div class="bench-card-head">
-                <div>
-                  <h3 class="bench-card-title">Kho Bộ nhớ Tài liệu (.mem.pt)</h3>
-                  <p class="bench-card-sub">Fine-Grained 512–768 tok/khối • Tự nạp lại khi khởi động</p>
-                </div>
-                <span id="offlineDocCount" class="gate-m0-badge">0 tệp</span>
-              </div>
-              <div id="offlineProgressWrap" class="offline-progress-wrap hidden">
-                <div class="kpi-top">
-                  <span id="offlineProgressStage" class="kpi-label">Parsing...</span>
-                  <span id="offlineProgressPct" class="kpi-status-badge live">0%</span>
-                </div>
-                <div class="kpi-progress-track"><div id="offlineProgressFill" class="kpi-progress-fill struct" style="width: 0%"></div></div>
-                <div id="offlineProgressDetail" class="ablation-desc">Đang chuẩn bị...</div>
-              </div>
-              <div id="offlineDocList" class="ablation-list">
-                <div class="self-study-empty">Chưa nạp tài liệu nào vào Memory Bank. Bấm "+ Nạp tài liệu" để bắt đầu.</div>
-              </div>
-            </section>
-
-            <section class="bench-card offline-chat-card">
-              <div class="bench-card-head" style="flex-wrap:wrap;gap:8px;">
-                <div class="scale-toggle" id="offlineTaskToggle" role="group" aria-label="Chọn tác vụ">
-                  <button type="button" class="scale-btn active" data-task="QA">Hỏi đáp (QA)</button>
-                  <button type="button" class="scale-btn" data-task="SUM">Tóm tắt Trích xuất (SUM)</button>
-                </div>
-                <div class="scale-toggle" id="offlineRouterToggle" role="group" aria-label="Chế độ định tuyến Offline">
-                  <button type="button" class="scale-btn active" data-router="hybrid_384d">Hybrid Grounded (384-d + StructHOPE)</button>
-                  <button type="button" class="scale-btn" data-router="pure_struct_hope">Pure StructHOPE (s_low/s_mid)</button>
-                </div>
-                <div class="scale-toggle" id="offlineOnlineToggle" role="group" aria-label="Nguồn tra cứu">
-                  <button type="button" class="scale-btn" data-online="false">Chỉ Offline</button>
-                  <button type="button" class="scale-btn active" data-online="true">Online + Offline (Tra Web khi ngoài file)</button>
-                </div>
-                <div class="scale-toggle" id="offlineTopKToggle" role="group" aria-label="Chiến lược Macro Router">
-                  <button type="button" class="scale-btn active" data-topk="1">Top-1 (.bank.pt)</button>
-                  <button type="button" class="scale-btn" data-topk="2">Top-2 (Tuần tự 0.5×)</button>
-                </div>
-              </div>
-              <div id="offlineRouteInspector" class="offline-route-inspector hidden">
-                <div class="kpi-top">
-                  <span id="offlineRouteDoc" class="ablation-name">Chưa định tuyến</span>
-                  <span id="offlineRouteBadge" class="kpi-status-badge">score —</span>
-                </div>
-                <div id="offlineRouteSec" class="ablation-desc">—</div>
-                <div class="kpi-progress-track"><div id="offlineRouteBar" class="kpi-progress-fill struct" style="width: 0%"></div></div>
-              </div>
-              <div id="offlineMessages" class="offline-messages">
-                <div class="self-study-empty">Nạp ít nhất 1 tài liệu bên trái rồi đặt câu hỏi hoặc bấm Gửi để tóm tắt bằng StructHOPE Offline (SSE Streaming + Beam Search).</div>
-              </div>
-              <form id="offlineChatForm" class="composer-pill">
-                <input id="offlinePromptInput" type="text" placeholder="Nhập câu hỏi (hoặc để trống ở chế độ Tóm tắt)..." autocomplete="off" />
-                <button id="offlineSendBtn" type="submit" class="send-btn" title="Chạy StructHOPE Offline">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
-                </button>
-              </form>
-            </section>
-          </div>
-        </div>
-      </section>
-    </main>
+          </main>
 
     <!-- Right Collapsible SA-CMS Observability Panel -->
     <aside id="inspectorPanel" class="inspector-panel" aria-label="Bảng quan sát SA-CMS">
