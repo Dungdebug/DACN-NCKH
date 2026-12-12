@@ -1,0 +1,615 @@
+"""
+Decoupled Multi-Timescale Continuum Memory System (SA-CMS) for Webapp.
+
+Maintains SA-CMS as the core memory architecture, keeping Document Memory
+and Conversation/User Context Memory linked yet strictly separated:
+  - Level 1 (Segment Memory): chunk references + metadata + 384-d vector index
+  - Level 2 (Section Memory): section_id, parent_section_id, summary, key_concepts, segment_ids
+  - Level 3 (Document Memory): overview, main_topics, objectives_scope, conclusions, section_relations
+  - Conversation & User Context Memory: entity tracking, pronoun resolution, ambiguity check
+  - Context Fusion: structured fusion of Current Query + Conversation + User + Document Context
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import re
+import threading
+import time
+import unicodedata
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+import numpy as np
+
+from webapp.vector_store import embed_text_local
+
+
+def _strip_accents(text: str) -> str:
+    s = (text or "").replace("đ", "d").replace("Đ", "D")
+    s = "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+    return s
+
+
+def _tokenize_simple(text: str) -> List[str]:
+    norm = _strip_accents(text.lower())
+    return [t for t in re.findall(r"[a-z0-9]+", norm) if len(t) >= 2]
+
+
+_STOP_ENTITIES = frozenset({
+    "Chuong", "Phan", "Muc", "Bang", "Hinh", "Table", "Figure", "Section",
+    "Chapter", "Tom", "Chi", "Noi", "Phuong", "Tai", "Lieu", "He", "Thong",
+    "Trong", "Theo", "Giua", "Voi", "Cua", "Nhu", "The", "Nao", "La", "Gi",
+})
+
+_PRONOUN_CUES_VI_EN = (
+    "phuong phap nay", "cach nay", "mo hinh nay", "thuat toan nay", "he thong nay",
+    "phan nay", "phan do", "phan tren", "muc do", "muc nay", "cai do", "cai nay",
+    "no ", "chung ", "chi tiet hon", "noi ro hon", "giai thich them", "con ",
+    "uu diem", "nhuoc diem", "han che", "this method", "this model", "that section",
+    "above", "its ", "it ", "they ", "explain more", "more detail",
+)
+
+
+@dataclass
+class SectionMemoryNode:
+    """Level-2 memory node representing one document section (with parent-child hierarchy)."""
+
+    doc_id: str
+    doc_name: str
+    section_id: str
+    parent_section_id: Optional[str]
+    section: str
+    summary: str
+    vector: np.ndarray
+    key_concepts: List[str] = field(default_factory=list)
+    segment_ids: List[str] = field(default_factory=list)
+    updated_at: float = field(default_factory=time.time)
+
+
+@dataclass
+class DocumentMemoryNode:
+    """Level-3 memory node representing an entire document."""
+
+    doc_id: str
+    doc_name: str
+    summary: str
+    key_terms: List[str]
+    num_sections: int
+    main_topics: List[str] = field(default_factory=list)
+    objectives_scope: str = ""
+    conclusions: str = ""
+    section_relations: List[str] = field(default_factory=list)
+    section_ids: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+    last_accessed: float = field(default_factory=time.time)
+
+
+class QueryUnderstanding:
+    """Lightweight NLP query analyzer: intent, entities, keywords, pronoun/follow-up detection."""
+
+    @staticmethod
+    def extract_entities(text: str) -> List[str]:
+        if not text:
+            return []
+        entities: List[str] = []
+        # Match acronyms / technical names (HOPE, SA-CMS, SmolLM2-135M, BM25, Titans, React, Spring Boot)
+        for m in re.finditer(r"\b(?:[A-Z][A-Za-z0-9\-]{1,24}|[A-Z]{2,}[0-9\-]*)\b", text):
+            cand = m.group(0).strip(".,:;!?()")
+            if len(cand) >= 2 and cand not in _STOP_ENTITIES and not cand.isdigit():
+                if cand not in entities:
+                    entities.append(cand)
+        # Match explicit Vietnamese/English quoted terms
+        for m in re.finditer(r"[\"']([^\"']{2,40})[\"']", text):
+            q_term = m.group(1).strip()
+            if q_term and q_term not in entities:
+                entities.append(q_term)
+        return entities[:10]
+
+    @classmethod
+    def analyze(cls, query: str) -> Dict[str, Any]:
+        q = (query or "").strip()
+        norm_q = _strip_accents(q.lower())
+        tokens = _tokenize_simple(q)
+        entities = cls.extract_entities(q)
+
+        is_compare = any(kw in norm_q for kw in ("so sanh", "khac nhau", "giong nhau", "compare", "vs", "versus", "hon gi"))
+        is_overview = any(kw in norm_q for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "overview", "summarize", "summary"))
+        is_section_list = any(
+            kw in norm_q
+            for kw in (
+                "cac luong", "cac buoc", "cac chuc nang", "cac thanh phan", "gom nhung gi",
+                "liet ke", "muc ", "phan ", "list all", "what are the",
+            )
+        )
+        is_detail = any(kw in norm_q for kw in ("bao nhieu", "chi tiet", "cong thuc", "bang", "hinh", "table", "figure", "eq", "trang"))
+
+        if is_compare:
+            intent = "compare"
+            cms_weight_mode = "overview_compare"
+        elif is_overview and any(kw in norm_q for kw in ("chuong", "chapter", "tai lieu", "toan bo", "tong quan")):
+            intent = "overview"
+            cms_weight_mode = "overview_compare"
+        elif is_overview or is_section_list:
+            intent = "section_list"
+            cms_weight_mode = "section_list"
+        elif is_detail:
+            intent = "detail"
+            cms_weight_mode = "detail"
+        else:
+            intent = "lookup"
+            cms_weight_mode = "detail"
+
+        has_pronoun_ref = any(cue in norm_q for cue in _PRONOUN_CUES_VI_EN)
+        is_short_followup = len(tokens) <= 5 or has_pronoun_ref
+
+        return {
+            "raw_query": q,
+            "norm_query": norm_q,
+            "intent": intent,
+            "cms_weight_mode": cms_weight_mode,
+            "tokens": tokens,
+            "entities": entities,
+            "has_pronoun_ref": has_pronoun_ref,
+            "is_followup": is_short_followup,
+            "is_compare": is_compare,
+            "is_overview": is_overview,
+            "is_section_list": is_section_list,
+        }
+
+
+def compute_dynamic_weights(cms_weight_mode: str) -> Dict[str, float]:
+    """
+    Dynamic SA-CMS weighting across Level 1 (Segment), Level 2 (Section), Level 3 (Document):
+      - detail:           L1=0.70, L2=0.25, L3=0.05
+      - section_list:     L1=0.22, L2=0.70, L3=0.08
+      - overview_compare: L1=0.10, L2=0.48, L3=0.42
+    """
+    if cms_weight_mode == "section_list":
+        return {"w1": 0.22, "w2": 0.70, "w3": 0.08, "mode": "section_list"}
+    if cms_weight_mode == "overview_compare":
+        return {"w1": 0.10, "w2": 0.48, "w3": 0.42, "mode": "overview_compare"}
+    return {"w1": 0.70, "w2": 0.25, "w3": 0.05, "mode": "detail"}
+
+
+class ContextResolver:
+    """
+    Resolves pronouns and implicit references using ConversationMemory + UserContextMemory.
+    If reference is genuinely ambiguous (e.g. >= 2 competing entities in previous turn),
+    flags `clarification_needed` instead of guessing.
+    """
+
+    @classmethod
+    def resolve(
+        cls,
+        query: str,
+        history: Optional[Sequence[Dict[str, Any]]] = None,
+        conv_state: Optional[Dict[str, Any]] = None,
+        user_ctx: Optional[Dict[str, Any]] = None,
+        ui_context: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        qa = QueryUnderstanding.analyze(query)
+        q = qa["raw_query"]
+
+        # UI Context awareness: if user highlighted text or is viewing a specific section
+        ui_selected = str((ui_context or {}).get("selected_text") or "").strip()
+        ui_section = str((ui_context or {}).get("active_section") or "").strip()
+        if qa["has_pronoun_ref"] and (ui_selected or ui_section):
+            ui_anchor = ui_selected[:120] if ui_selected else ui_section
+            return {
+                "resolved_query": f"{q} ({ui_anchor})",
+                "was_contextualized": True,
+                "clarification_needed": False,
+                "clarification_question": "",
+                "resolved_entity": ui_section or ui_selected[:40],
+                "analysis": qa,
+            }
+        if not qa["is_followup"] or (qa["entities"] and not qa["has_pronoun_ref"]):
+            return {
+                "resolved_query": q,
+                "was_contextualized": False,
+                "clarification_needed": False,
+                "clarification_question": "",
+                "resolved_entity": qa["entities"][0] if qa["entities"] else "",
+                "analysis": qa,
+            }
+
+        # Collect recent entities from conv_state and recent history (user + assistant)
+        candidates: List[str] = []
+        if conv_state:
+            for e in conv_state.get("entities") or []:
+                if e not in candidates:
+                    candidates.append(e)
+
+        prev_user_queries: List[str] = []
+        if history:
+            for m in reversed(list(history)[-6:]):
+                content = str(m.get("content", "")).strip()
+                if not content or content == q:
+                    continue
+                if m.get("role") == "user":
+                    prev_user_queries.append(content)
+                for e in QueryUnderstanding.extract_entities(content):
+                    if e not in candidates:
+                        candidates.append(e)
+
+        # Ambiguity check: user uses singular demonstrative ("phương pháp này", "cái này", "nó")
+        # right after a turn comparing >= 2 distinct entities (and hasn't named one yet)
+        singular_demo = any(
+            cue in qa["norm_query"]
+            for cue in ("phuong phap nay", "mo hinh nay", "thuat toan nay", "cach nay", "cai nay", "this method", "this model")
+        )
+        if singular_demo and not qa["entities"] and prev_user_queries:
+            last_u_ents = QueryUnderstanding.extract_entities(prev_user_queries[0])
+            last_u_norm = _strip_accents(prev_user_queries[0].lower())
+            if len(last_u_ents) >= 2 and ("so sanh" in last_u_norm or "vs" in last_u_norm or "compare" in last_u_norm):
+                opts = ", ".join(f"**{e}**" for e in last_u_ents[:3])
+                return {
+                    "resolved_query": q,
+                    "was_contextualized": False,
+                    "clarification_needed": True,
+                    "clarification_question": (
+                        f"Trong lượt trước bạn có nhắc đến {opts}. "
+                        f"Bạn muốn hỏi về đối tượng nào trong số đó để mình tra cứu chính xác?"
+                    ),
+                    "resolved_entity": "",
+                    "analysis": qa,
+                }
+
+        # Resolve using top candidate entity or active topic / previous user query keywords
+        anchor_parts: List[str] = []
+        resolved_entity = ""
+        if candidates and not qa["entities"]:
+            resolved_entity = candidates[0]
+            anchor_parts.append(resolved_entity)
+        elif conv_state and conv_state.get("active_topic"):
+            anchor_parts.append(str(conv_state["active_topic"]))
+
+        if not anchor_parts and prev_user_queries:
+            q_tok_set = set(qa["tokens"])
+            prev_toks = [t for t in _tokenize_simple(prev_user_queries[0]) if t not in q_tok_set]
+            if prev_toks:
+                anchor_parts.append(" ".join(prev_toks[:6]))
+
+        if not anchor_parts and user_ctx and user_ctx.get("working_terms"):
+            anchor_parts.append(" ".join(user_ctx["working_terms"][:4]))
+
+        if not anchor_parts:
+            return {
+                "resolved_query": q,
+                "was_contextualized": False,
+                "clarification_needed": False,
+                "clarification_question": "",
+                "resolved_entity": "",
+                "analysis": qa,
+            }
+
+        anchor = " ".join(anchor_parts).strip()
+        return {
+            "resolved_query": f"{q} ({anchor})",
+            "was_contextualized": True,
+            "clarification_needed": False,
+            "clarification_question": "",
+            "resolved_entity": resolved_entity,
+            "analysis": qa,
+        }
+
+
+class ContextFusion:
+    """
+    Combines Current Query + Conversation Context + User Context + Document Context
+    with explicit source attribution and token-budget control.
+    """
+
+    @staticmethod
+    def fuse(
+        current_query: str,
+        resolution: Dict[str, Any],
+        conv_state: Optional[Dict[str, Any]],
+        user_ctx: Optional[Dict[str, Any]],
+        citations: Sequence[Dict[str, Any]],
+        max_doc_chars: int = 4500,
+    ) -> Dict[str, Any]:
+        doc_items: List[Dict[str, Any]] = []
+        used_chars = 0
+        for c in citations:
+            txt = str(c.get("text", ""))
+            if used_chars + len(txt) > max_doc_chars and doc_items:
+                break
+            used_chars += len(txt)
+            doc_items.append({
+                "index": c.get("index"),
+                "doc_id": c.get("doc_id"),
+                "doc_name": c.get("doc_name"),
+                "section_id": c.get("section_id", ""),
+                "parent_section_id": c.get("parent_section_id", ""),
+                "section": c.get("section"),
+                "page_number": c.get("page_number"),
+                "segment_id": c.get("chunk_id"),
+                "score": c.get("score"),
+            })
+
+        return {
+            "current_query": current_query,
+            "resolved_query": resolution.get("resolved_query", current_query),
+            "intent": resolution.get("analysis", {}).get("intent", "lookup"),
+            "was_contextualized": bool(resolution.get("was_contextualized", False)),
+            "resolved_entity": resolution.get("resolved_entity", ""),
+            "conversation_context": {
+                "active_topic": (conv_state or {}).get("active_topic", ""),
+                "entities": (conv_state or {}).get("entities", [])[:6],
+            },
+            "user_context": {
+                "active_goal": (user_ctx or {}).get("active_goal", ""),
+                "working_terms": (user_ctx or {}).get("working_terms", [])[:8],
+            },
+            "document_context": doc_items,
+            "token_budget_est": max(1, (used_chars + len(current_query)) // 4),
+        }
+
+
+class MultiTimescaleMemory:
+    """
+    Thread-safe hierarchical memory manager (Levels 0-3) with zero GPU overhead.
+    """
+
+    def __init__(self, max_cached_docs: int = 64) -> None:
+        self._lock = threading.RLock()
+        self.max_cached_docs = max(8, int(max_cached_docs))
+        # Keyed by (doc_id, section) -> SectionMemoryNode
+        self._sections: Dict[Tuple[str, str], SectionMemoryNode] = {}
+        # Keyed by doc_id -> DocumentMemoryNode
+        self._documents: Dict[str, DocumentMemoryNode] = {}
+
+    @property
+    def lock(self) -> threading.RLock:
+        return self._lock
+
+    # Backward-compatible wrapper
+    @staticmethod
+    def contextualize_query(
+        query: str,
+        history: Optional[Sequence[Dict[str, Any]]] = None,
+        max_turns: int = 3,
+    ) -> Tuple[str, bool]:
+        res = ContextResolver.resolve(query=query, history=history)
+        return res["resolved_query"], bool(res["was_contextualized"])
+
+    # ------------------------------------------------------------------
+    # Level 2 & Level 3: Hierarchical Section & Document Indexing
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _extract_section_summary(texts: Sequence[str], max_sents: int = 2) -> str:
+        """Extracts representative sentences from a section using keyword centrality."""
+        candidates: List[str] = []
+        for t in texts:
+            for ln in t.splitlines():
+                s = ln.strip()
+                if not s or s.startswith("#") or s.startswith("|") or s.startswith("```"):
+                    continue
+                s = re.sub(r"^[-*•]\s+", "", s)
+                if len(s) > 25:
+                    candidates.append(s)
+        if not candidates:
+            joined = " ".join(t.strip() for t in texts if t.strip())
+            return joined[:280].replace("\n", " ")
+
+        tf: Dict[str, int] = {}
+        sent_tokens: List[List[str]] = []
+        for c in candidates[:30]:
+            toks = _tokenize_simple(c)
+            sent_tokens.append(toks)
+            for tok in toks:
+                tf[tok] = tf.get(tok, 0) + 1
+
+        scored: List[Tuple[float, int, str]] = []
+        for idx, (c, toks) in enumerate(zip(candidates[:30], sent_tokens)):
+            if not toks:
+                continue
+            score = sum(tf.get(tok, 0) for tok in set(toks)) / (len(toks) ** 0.5)
+            if idx == 0:
+                score *= 1.15
+            scored.append((score, idx, c))
+
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        chosen = sorted(scored[:max_sents], key=lambda x: x[1])
+        return " ".join(c[2] for c in chosen)[:360]
+
+    def index_document(
+        self,
+        doc_id: str,
+        doc_name: str,
+        chunks: Sequence[Any],
+        warnings: Optional[List[str]] = None,
+    ) -> None:
+        """Builds Level-2 (Section) and Level-3 (Document) memory nodes for one document."""
+        with self._lock:
+            self.remove_document(doc_id)
+            if not chunks:
+                return
+
+            sec_groups: Dict[str, List[Any]] = {}
+            all_term_counts: Dict[str, int] = {}
+            for ch in chunks:
+                sec = getattr(ch, "section", "Tổng quan") or "Tổng quan"
+                sec_groups.setdefault(sec, []).append(ch)
+                for tok in _tokenize_simple(getattr(ch, "text", "")):
+                    all_term_counts[tok] = all_term_counts.get(tok, 0) + 1
+
+            sec_summaries: List[str] = []
+            sec_ids: List[str] = []
+            sec_relations: List[str] = []
+            objectives_scope = ""
+            conclusions = ""
+
+            for sec_idx, (sec, ch_list) in enumerate(sec_groups.items()):
+                summary = self._extract_section_summary([c.text for c in ch_list], max_sents=2)
+                sec_summaries.append(f"{sec}: {summary}")
+                sec_id = getattr(ch_list[0], "section_id", f"{doc_id}::sec_{sec_idx}")
+                parent_sec_id = getattr(ch_list[0], "parent_section_id", None)
+                sec_ids.append(sec_id)
+                if parent_sec_id:
+                    sec_relations.append(f"{parent_sec_id} -> {sec_id}")
+
+                sec_terms: Dict[str, int] = {}
+                for c in ch_list:
+                    for tok in _tokenize_simple(getattr(c, "text", "")):
+                        sec_terms[tok] = sec_terms.get(tok, 0) + 1
+                key_concepts = [k for k, _ in sorted(sec_terms.items(), key=lambda x: -x[1])[:8]]
+
+                norm_sec = _strip_accents(sec.lower())
+                if not objectives_scope and any(k in norm_sec for k in ("muc tieu", "tong quan", "gioi thieu", "abstract", "introduction", "scope")):
+                    objectives_scope = summary
+                if any(k in norm_sec for k in ("ket luan", "conclusion", "discussion", "tong ket")):
+                    conclusions = summary
+
+                vec = embed_text_local(f"{sec}. {summary}", dim=384)
+                self._sections[(doc_id, sec)] = SectionMemoryNode(
+                    doc_id=doc_id,
+                    doc_name=doc_name,
+                    section_id=sec_id,
+                    parent_section_id=parent_sec_id,
+                    section=sec,
+                    summary=summary,
+                    vector=vec,
+                    key_concepts=key_concepts,
+                    segment_ids=[c.chunk_id for c in ch_list],
+                )
+
+            top_terms = [
+                k for k, _ in sorted(all_term_counts.items(), key=lambda x: -x[1])[:12]
+            ]
+            doc_summary = " | ".join(sec_summaries[:4])[:500]
+            self._documents[doc_id] = DocumentMemoryNode(
+                doc_id=doc_id,
+                doc_name=doc_name,
+                summary=doc_summary,
+                key_terms=top_terms,
+                num_sections=len(sec_groups),
+                main_topics=list(sec_groups.keys())[:8],
+                objectives_scope=objectives_scope or (sec_summaries[0] if sec_summaries else ""),
+                conclusions=conclusions or (sec_summaries[-1] if sec_summaries else ""),
+                section_relations=sec_relations[:20],
+                section_ids=sec_ids,
+                warnings=list(warnings or []),
+            )
+            self._evict_if_needed()
+
+    def remove_document(self, doc_id: str) -> None:
+        with self._lock:
+            drop_keys = [k for k in self._sections if k[0] == doc_id]
+            for k in drop_keys:
+                self._sections.pop(k, None)
+            self._documents.pop(doc_id, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._sections.clear()
+            self._documents.clear()
+
+    def _evict_if_needed(self) -> None:
+        if len(self._documents) <= self.max_cached_docs:
+            return
+        by_age = sorted(self._documents.values(), key=lambda d: d.last_accessed)
+        excess = len(self._documents) - self.max_cached_docs
+        for d in by_age[:excess]:
+            if not d.doc_id.startswith("builtin_"):
+                self.remove_document(d.doc_id)
+
+    # ------------------------------------------------------------------
+    # Bottom-Up Multi-Timescale Routing: Đoạn (L1) -> Mục (L2) -> Tài liệu (L3)
+    # ------------------------------------------------------------------
+    def route_bottom_up(
+        self,
+        query: str,
+        chunk_candidates: Sequence[Tuple[float, Any]],
+        allowed_doc_ids: Set[str],
+        weights: Optional[Dict[str, float]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Bottom-up CMS routing matching the research report:
+          1. Đoạn (L1): raw candidate scores from BM25 + Vector
+          2. Mục (L2): aggregate L1 chunk signals into SectionMemoryNodes
+          3. Tài liệu (L3): aggregate L2 section signals into DocumentMemoryNodes
+        """
+        w = weights or {"w1": 0.70, "w2": 0.25, "w3": 0.05, "mode": "detail"}
+        q_vec = embed_text_local(query, dim=384)
+        q_toks = set(_tokenize_simple(query))
+
+        sec_l1_agg: Dict[Tuple[str, str], float] = {}
+        for sc, ch in chunk_candidates:
+            key = (ch.doc_id, ch.section)
+            prev = sec_l1_agg.get(key, 0.0)
+            sec_l1_agg[key] = max(prev, sc) + 0.25 * min(prev, sc)
+
+        sec_scores: Dict[Tuple[str, str], float] = {}
+        with self._lock:
+            for key, l1_sc in sec_l1_agg.items():
+                node = self._sections.get(key)
+                if node is None or node.doc_id not in allowed_doc_ids:
+                    continue
+                cos = max(0.0, float(np.dot(q_vec, node.vector)))
+                sec_toks = set(_tokenize_simple(node.section))
+                title_overlap = (len(q_toks & sec_toks) / max(1, len(q_toks))) if (q_toks and sec_toks) else 0.0
+                concept_overlap = (
+                    len(q_toks & set(node.key_concepts)) / max(1, len(q_toks))
+                    if (q_toks and node.key_concepts)
+                    else 0.0
+                )
+                sec_scores[key] = round(l1_sc * (1.0 + 0.45 * cos + 0.30 * title_overlap + 0.20 * concept_overlap), 4)
+
+            doc_l2_agg: Dict[str, float] = {}
+            for (did, _), s_sc in sec_scores.items():
+                prev = doc_l2_agg.get(did, 0.0)
+                doc_l2_agg[did] = max(prev, s_sc) + 0.20 * min(prev, s_sc)
+
+            doc_scores: Dict[str, float] = {}
+            for did, l2_sc in doc_l2_agg.items():
+                d_node = self._documents.get(did)
+                if d_node is None:
+                    continue
+                d_node.last_accessed = time.time()
+                key_overlap = (
+                    len(q_toks & set(d_node.key_terms)) / max(1, len(q_toks))
+                    if q_toks and d_node.key_terms
+                    else 0.0
+                )
+                doc_scores[did] = round(l2_sc * (1.0 + 0.25 * key_overlap), 4)
+
+        max_sec = max(sec_scores.values()) if sec_scores else 1.0
+        max_doc = max(doc_scores.values()) if doc_scores else 1.0
+        sec_norm = {k: round(v / max(max_sec, 1e-6), 4) for k, v in sec_scores.items()}
+        doc_norm = {k: round(v / max(max_doc, 1e-6), 4) for k, v in doc_scores.items()}
+        return {
+            "routing_path": "Đoạn → Mục → Tài liệu",
+            "weights": w,
+            "section_boost": sec_norm,
+            "document_boost": doc_norm,
+        }
+
+    def get_section_summaries(self, doc_id: str, section_prefix: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Returns Level-2 SectionMemoryNode summaries (used when Subtree Expansion exceeds Token Budget)."""
+        out: List[Dict[str, Any]] = []
+        with self._lock:
+            for (did, sec), node in self._sections.items():
+                if did != doc_id:
+                    continue
+                if section_prefix and section_prefix.lower() not in sec.lower():
+                    continue
+                out.append({
+                    "doc_id": did,
+                    "doc_name": node.doc_name,
+                    "section_id": node.section_id,
+                    "parent_section_id": node.parent_section_id,
+                    "section": node.section,
+                    "summary": node.summary,
+                    "key_concepts": list(node.key_concepts),
+                    "segment_count": len(node.segment_ids),
+                })
+        return out
+
+    def get_stats(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "level2_sections": len(self._sections),
+                "level3_documents": len(self._documents),
+            }

@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400">
+<rect width="1200" height="400" fill="#ffffff"/>
+<style>text{font-family:Segoe UI,Arial,sans-serif;fill:#1e293b;} .t{font-size:13px;font-weight:700;} .s{font-size:10px;fill:#475569;}</style>
+<text x="20" y="26" class="t">RQ1: B1–B5 vs SA-CMS (Fact Acc &amp; True Refusal %)</text>
+<text x="430" y="26" class="t">RQ2/RQ4: LongHealth Accuracy @ 5 / 10 / 20 Docs</text>
+<text x="835" y="26" class="t">RQ3: Component Ablation (NLL Gain ×1000)</text>
+<rect x="30" y="312.0" width="16" height="18.0" fill="#2563eb" rx="2"/>
+<rect x="48" y="328.0" width="16" height="2.0" fill="#10b981" rx="2"/>
+<text x="47" y="346" text-anchor="middle" class="s">B1</text>
+<rect x="80" y="113.3" width="16" height="216.7" fill="#2563eb" rx="2"/>
+<rect x="98" y="328.0" width="16" height="2.0" fill="#10b981" rx="2"/>
+<text x="97" y="346" text-anchor="middle" class="s">B2</text>
+<rect x="130" y="91.7" width="16" height="238.3" fill="#2563eb" rx="2"/>
+<rect x="148" y="70.0" width="16" height="260.0" fill="#10b981" rx="2"/>
+<text x="147" y="346" text-anchor="middle" class="s">B3</text>
+<rect x="180" y="91.7" width="16" height="238.3" fill="#2563eb" rx="2"/>
+<rect x="198" y="70.0" width="16" height="260.0" fill="#10b981" rx="2"/>
+<text x="197" y="346" text-anchor="middle" class="s">B4</text>
+<rect x="230" y="91.7" width="16" height="238.3" fill="#2563eb" rx="2"/>
+<rect x="248" y="70.0" width="16" height="260.0" fill="#10b981" rx="2"/>
+<text x="247" y="346" text-anchor="middle" class="s">B5</text>
+<rect x="280" y="163.9" width="16" height="166.1" fill="#2563eb" rx="2"/>
+<rect x="298" y="70.0" width="16" height="260.0" fill="#10b981" rx="2"/>
+<text x="297" y="346" text-anchor="middle" class="s">SA-M</text>
+<rect x="330" y="91.7" width="16" height="238.3" fill="#2563eb" rx="2"/>
+<rect x="348" y="70.0" width="16" height="260.0" fill="#10b981" rx="2"/>
+<text x="347" y="346" text-anchor="middle" class="s">SA-H</text>
+<rect x="30" y="362" width="10" height="10" fill="#2563eb"/><text x="45" y="371" class="s">Fact Acc (%)</text>
+<rect x="130" y="362" width="10" height="10" fill="#10b981"/><text x="145" y="371" class="s">True Refusal (%)</text>
+<line x1="440" y1="330" x2="770" y2="330" stroke="#cbd5e1"/>
+<line x1="440" y1="70" x2="440" y2="330" stroke="#cbd5e1"/>
+<text x="460" y="348" text-anchor="middle" class="s">5 docs</text>
+<text x="590" y="348" text-anchor="middle" class="s">10 docs</text>
+<text x="740" y="348" text-anchor="middle" class="s">20 docs</text>
+<circle cx="460" cy="205.0" r="4" fill="#ef4444"/>
+<text x="466" y="201.0" class="s">50%</text>
+<circle cx="590" cy="267.5" r="4" fill="#ef4444"/>
+<text x="596" y="263.5" class="s">25%</text>
+<circle cx="740" cy="298.8" r="4" fill="#ef4444"/>
+<text x="746" y="294.8" class="s">12%</text>
+<polyline fill="none" stroke="#ef4444" stroke-width="2.5" points="460,205.0 590,267.5 740,298.8"/>
+<rect x="445" y="362" width="10" height="10" fill="#ef4444"/><text x="459" y="371" class="s">B1 (Window-3)</text>
+<circle cx="460" cy="205.0" r="4" fill="#f59e0b"/>
+<text x="466" y="201.0" class="s">50%</text>
+<circle cx="590" cy="217.5" r="4" fill="#f59e0b"/>
+<text x="596" y="213.5" class="s">45%</text>
+<circle cx="740" cy="230.0" r="4" fill="#f59e0b"/>
+<text x="746" y="226.0" class="s">40%</text>
+<polyline fill="none" stroke="#f59e0b" stroke-width="2.5" points="460,205.0 590,217.5 740,230.0"/>
+<rect x="557" y="362" width="10" height="10" fill="#f59e0b"/><text x="571" y="371" class="s">B3 (Fixed CMS)</text>
+<circle cx="460" cy="130.0" r="4" fill="#2563eb"/>
+<text x="466" y="126.0" class="s">80%</text>
+<circle cx="590" cy="142.5" r="4" fill="#2563eb"/>
+<text x="596" y="138.5" class="s">75%</text>
+<circle cx="740" cy="155.0" r="4" fill="#2563eb"/>
+<text x="746" y="151.0" class="s">70%</text>
+<polyline fill="none" stroke="#2563eb" stroke-width="2.5" points="460,130.0 590,142.5 740,155.0"/>
+<rect x="669" y="362" width="10" height="10" fill="#2563eb"/><text x="683" y="371" class="s">SA-CMS Hybrid</text>
+<text x="835" y="71" class="s">Full SA-CMS (L=3, Gated,</text>
+<rect x="985" y="58" width="85.0" height="18" fill="#6366f1" rx="3"/>
+<text x="1075.0" y="71" class="s">1.40</text>
+<text x="835" y="105" class="s">w/o Structure Boundaries</text>
+<rect x="985" y="92" width="109.3" height="18" fill="#6366f1" rx="3"/>
+<text x="1099.3" y="105" class="s">1.80</text>
+<text x="835" y="139" class="s">L=1 (Paragraph only)</text>
+<rect x="985" y="126" width="2.0" height="18" fill="#6366f1" rx="3"/>
+<text x="992.0" y="139" class="s">0.00</text>
+<text x="835" y="173" class="s">L=2 (Paragraph + Section</text>
+<rect x="985" y="160" width="72.9" height="18" fill="#6366f1" rx="3"/>
+<text x="1062.9" y="173" class="s">1.20</text>
+<text x="835" y="207" class="s">w/o Self-Study QA</text>
+<rect x="985" y="194" width="72.9" height="18" fill="#6366f1" rx="3"/>
+<text x="1062.9" y="207" class="s">1.20</text>
+<text x="835" y="241" class="s">w/o Context Gate (Plain </text>
+<rect x="985" y="228" width="170.0" height="18" fill="#6366f1" rx="3"/>
+<text x="1160.0" y="241" class="s">2.80</text>
+<text x="835" y="275" class="s">Low Rank r=(2,4,8)</text>
+<rect x="985" y="262" width="72.9" height="18" fill="#6366f1" rx="3"/>
+<text x="1062.9" y="275" class="s">1.20</text>
+<text x="835" y="309" class="s">High Rank r=(8,16,32)</text>
+<rect x="985" y="296" width="151.8" height="18" fill="#6366f1" rx="3"/>
+<text x="1141.8" y="309" class="s">2.50</text>
+</svg>

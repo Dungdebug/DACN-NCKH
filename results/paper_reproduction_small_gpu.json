@@ -4,147 +4,17 @@
   "data_policy": "100% REAL HuggingFace Datasets & Exact Paper Benchmarks (ZERO synthetic/mock text)",
   "hardware": {
     "cuda_available": true,
-    "mps_available": false,
-    "accelerator_type": "cuda",
     "device_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
     "vram_gb": 4.0,
-    "free_vram_gb": 3.23,
-    "gpu_count": 1,
-    "cpu_brand": "12th Gen Intel(R) Core(TM) i7-12700H",
-    "cpu_physical_cores": 14,
-    "cpu_logical_threads": 20,
-    "ram_total_gb": 15.71,
-    "ram_available_gb": 7.42,
-    "hardware_tier": "gpu_low_vram",
-    "hardware_tier_label": "Tier 2 — Entry / Laptop GPU (≤ 6 GB VRAM)",
-    "recommended_preset": "small_gpu",
-    "recommended_training_params": {
-      "batch_size": 8,
-      "seq_len": 96,
-      "train_steps": 160,
-      "baseline_steps": 100,
-      "precision": "tf32",
-      "pin_memory": true,
-      "cpu_workers": 4,
-      "torch_num_threads": 7,
-      "corpus": {
-        "n_tinystories": 280,
-        "n_fineweb": 180,
-        "n_wikitext_val": 80
-      }
-    }
-  },
-  "hardware_plan": {
-    "hardware": {
-      "hostname": "DESKTOP-AHIJ3BG",
-      "os": "Windows 11 (AMD64)",
-      "python_version": "3.15.2",
-      "torch_version": "2.14.1+cu126",
-      "cuda_version": "12.6",
-      "cpu": {
-        "brand": "12th Gen Intel(R) Core(TM) i7-12700H",
-        "physical_cores": 14,
-        "logical_threads": 20,
-        "freq": {
-          "current_mhz": 2700.0,
-          "max_mhz": 2700.0
-        }
-      },
-      "memory": {
-        "ram_total_gb": 15.71,
-        "ram_available_gb": 7.68,
-        "disk_free_gb": 238.83
-      },
-      "accelerator": {
-        "type": "cuda",
-        "cuda_available": true,
-        "mps_available": false,
-        "gpu_count": 1,
-        "primary_gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
-        "primary_vram_gb": 4.0,
-        "primary_free_vram_gb": 3.23,
-        "total_cluster_vram_gb": 4.0,
-        "bf16_supported": true,
-        "tf32_supported": true,
-        "fp16_tensor_cores": true,
-        "gpus": [
-          {
-            "index": 0,
-            "name": "NVIDIA GeForce RTX 3050 Laptop GPU",
-            "total_vram_gb": 4.0,
-            "free_vram_gb": 3.23,
-            "compute_capability": "8.6",
-            "multi_processor_count": 16,
-            "tf32_supported": true,
-            "fp16_tensor_cores": true
-          }
-        ]
-      }
-    },
-    "tier_id": "gpu_low_vram",
-    "tier_label": "Tier 2 — Entry / Laptop GPU (≤ 6 GB VRAM)",
-    "selected_preset": "small_gpu",
-    "recommended_preset_for_machine": "small_gpu",
-    "training_params": {
-      "batch_size": 8,
-      "seq_len": 96,
-      "train_steps": 160,
-      "baseline_steps": 100,
-      "precision": "tf32",
-      "pin_memory": true,
-      "cpu_workers": 4,
-      "torch_num_threads": 7,
-      "corpus": {
-        "n_tinystories": 280,
-        "n_fineweb": 180,
-        "n_wikitext_val": 80
-      }
-    },
-    "existing_checkpoints": {
-      "small_gpu": {
-        "path": "checkpoints/small_gpu/hope_lm_real_latest.pt",
-        "size_mb": 165.67,
-        "step": 160,
-        "best_holdout_ppl": 532.929,
-        "config": {
-          "mode": "improved",
-          "vocab_size": 49152,
-          "d_model": 192,
-          "n_layers": 4,
-          "n_heads": 4,
-          "d_ff": 512,
-          "d_mem": 96,
-          "cms_num_levels": 3,
-          "cms_lowest_freq_chunk": 64,
-          "dropout": 0.01,
-          "elastic_anchor": true,
-          "structure_aligned_cms": true,
-          "tokenizer": "HuggingFaceTB/SmolLM2-135M"
-        }
-      }
-    },
-    "hardware_migration": null,
-    "rationale": "Phát hiện GPU NVIDIA GeForce RTX 3050 Laptop GPU (4.0GB VRAM, còn trống 3.23GB). Chọn preset `small_gpu` + dọn VRAM giữa các stage + TF32 để chạy trọn vẹn 10/10 giai đoạn trong giới hạn 4–6GB VRAM.",
-    "resume_note": null,
-    "warnings": [],
-    "recommended_commands": {
-      "continue_training": "python -u run_paper.py --preset small_gpu --experiment real_pretrain --resume --train-steps 160 --batch-size 8 --seq-len 96",
-      "fresh_full_pipeline": "python -u run_paper.py --preset small_gpu --experiment all --fresh --train-steps 160 --batch-size 8 --seq-len 96"
-    }
+    "recommended_preset": "small_gpu"
   },
   "compute_split": {
     "cpu_physical_cores": 14,
     "cpu_logical_threads": 20,
-    "cpu_workers": 4,
-    "torch_num_threads": 7,
     "ram_total_gb": 15.71,
     "gpu_available": true,
-    "accelerator_device": "cuda:0",
     "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
     "vram_total_gb": 4.0,
-    "precision": "tf32",
-    "pin_memory": true,
-    "hardware_tier": "gpu_low_vram",
     "workload_policy": {
       "cpu_tasks": [
         "Async HF dataset streaming (TinyStories, FineWeb-Edu, WikiText-2, QASPER, BABILong, SQuAD, DBpedia-14)",
@@ -1237,39 +1107,6 @@
   },
   "experiments": {
     "real_pretrain_table2": {
-      "mode": "improved",
-      "hyperparameters_3_groups": {
-        "optimization": {
-          "learning_rate": "0.00135 (Warmup 5% -> Cosine to 0.000648)",
-          "batch_size": 8,
-          "seq_len": 96,
-          "steps": 160,
-          "epochs_equivalent": 1.13,
-          "optimizer": "Decoupled AdamW (β1=0.9, β2=0.999) + Inner EA-Titans DGD + SA-CMS",
-          "lr_scheduler": "Linear Warmup (5%) + Cosine Annealing (min=48%)"
-        },
-        "regularization": {
-          "dropout_rate": 0.01,
-          "weight_decay": 0.01,
-          "gradient_clip_norm": 1.0,
-          "early_stopping_patience": 4,
-          "early_stopped_at_step": null
-        },
-        "architecture": {
-          "number_of_layers": 4,
-          "cms_levels": 3,
-          "hidden_units": {
-            "d_model": 192,
-            "d_ff": 512,
-            "d_mem": 96,
-            "n_heads": 4,
-            "vocab_size": 49152
-          },
-          "activation_function": "SwiGLU (SiLU) + RMSNorm",
-          "elastic_anchor_titans": true,
-          "structure_aligned_cms": true
-        }
-      },
       "datasets_used": [
         {
           "hf_id": "roneneldan/TinyStories",
@@ -1293,7 +1130,7 @@
           "url": "https://huggingface.co/datasets/Salesforce/wikitext"
         }
       ],
-      "cpu_prep_seconds": 28.77,
+      "cpu_prep_seconds": 19.15,
       "tokens_packed": {
         "train_tokens": 110289,
         "holdout_tokens": 11640,
@@ -1301,85 +1138,59 @@
         "wikitext2_long_seqs": 74
       },
       "hope": {
-        "params": 14460116,
+        "params": 14459336,
         "steps": 160,
-        "init_holdout_ppl": 51672.198,
-        "final_holdout_ppl": 363.679,
-        "best_holdout_ppl": 363.679,
-        "init_wikitext2_ppl": 51817.042,
-        "final_wikitext2_ppl": 3067.656,
-        "gpu_tokens_per_sec": 898.9,
+        "init_holdout_ppl": 51672.577,
+        "final_holdout_ppl": 385.74,
+        "best_holdout_ppl": 385.74,
+        "init_wikitext2_ppl": 51817.008,
+        "final_wikitext2_ppl": 3456.148,
+        "gpu_tokens_per_sec": 489.7,
         "latest_checkpoint": "checkpoints/small_gpu/hope_lm_real_latest.pt",
         "best_checkpoint": "checkpoints/small_gpu/hope_lm_real_best.pt",
         "history": [
           {
             "step": 40,
-            "lr": 0.001276,
-            "train_loss": 6.9611,
-            "holdout_ppl": 908.695,
-            "wikitext2_val_ppl": 6534.206,
-            "gpu_tokens_per_sec": 953.7,
-            "elapsed_sec": 32.21
+            "train_loss": 7.0253,
+            "holdout_ppl": 1025.772,
+            "wikitext2_val_ppl": 6397.7,
+            "gpu_tokens_per_sec": 792.1,
+            "elapsed_sec": 38.78
           },
           {
             "step": 80,
-            "lr": 0.001028,
-            "train_loss": 6.5517,
-            "holdout_ppl": 594.673,
-            "wikitext2_val_ppl": 3976.401,
-            "gpu_tokens_per_sec": 946.2,
-            "elapsed_sec": 64.93
+            "train_loss": 6.6215,
+            "holdout_ppl": 690.099,
+            "wikitext2_val_ppl": 4580.728,
+            "gpu_tokens_per_sec": 601.4,
+            "elapsed_sec": 102.15
           },
           {
             "step": 120,
-            "lr": 0.000761,
-            "train_loss": 6.3804,
-            "holdout_ppl": 454.287,
-            "wikitext2_val_ppl": 3872.39,
-            "gpu_tokens_per_sec": 941.0,
-            "elapsed_sec": 97.94
+            "train_loss": 6.3484,
+            "holdout_ppl": 526.124,
+            "wikitext2_val_ppl": 4093.77,
+            "gpu_tokens_per_sec": 522.1,
+            "elapsed_sec": 176.53
           },
           {
             "step": 160,
-            "lr": 0.000648,
-            "train_loss": 5.5049,
-            "holdout_ppl": 363.679,
-            "wikitext2_val_ppl": 3067.656,
-            "gpu_tokens_per_sec": 935.2,
-            "elapsed_sec": 131.39
+            "train_loss": 5.4709,
+            "holdout_ppl": 385.74,
+            "wikitext2_val_ppl": 3456.148,
+            "gpu_tokens_per_sec": 506.2,
+            "elapsed_sec": 242.74
           }
-        ],
-        "detailed_holdout_metrics": {
-          "val_loss": 4.989,
-          "perplexity": 146.791,
-          "top1_accuracy_pct": 23.72,
-          "top5_accuracy_pct": 42.71,
-          "nll_mae": 4.989,
-          "nll_rmse": 5.9822,
-          "prob_mae": 0.9059,
-          "prob_rmse": 0.9223,
-          "tokens_evaluated": 6720
-        },
-        "detailed_wikitext2_metrics": {
-          "val_loss": 8.0188,
-          "perplexity": 3037.524,
-          "top1_accuracy_pct": 5.82,
-          "top5_accuracy_pct": 16.38,
-          "nll_mae": 8.0188,
-          "nll_rmse": 8.8234,
-          "prob_mae": 0.9815,
-          "prob_rmse": 0.9828,
-          "tokens_evaluated": 7680
-        }
+        ]
       },
       "real_table2_comparison": [
         {
           "model": "hope",
-          "params": 14460116,
+          "params": 14459336,
           "steps": 160,
-          "holdout_ppl": 363.679,
-          "wikitext2_val_ppl": 3067.656,
-          "gpu_tokens_per_sec": 898.9
+          "holdout_ppl": 385.74,
+          "wikitext2_val_ppl": 3456.148,
+          "gpu_tokens_per_sec": 489.7
         },
         {
           "model": "transformer",
@@ -1387,7 +1198,7 @@
           "steps": 160,
           "holdout_ppl": 492.719,
           "wikitext2_val_ppl": 3360.437,
-          "gpu_tokens_per_sec": 25377.6
+          "gpu_tokens_per_sec": 19817.7
         },
         {
           "model": "titans",
@@ -1395,7 +1206,7 @@
           "steps": 100,
           "holdout_ppl": 386.047,
           "wikitext2_val_ppl": 3135.789,
-          "gpu_tokens_per_sec": 5023.2
+          "gpu_tokens_per_sec": 2252.4
         },
         {
           "model": "deltanet",
@@ -1403,7 +1214,7 @@
           "steps": 100,
           "holdout_ppl": 592.51,
           "wikitext2_val_ppl": 3666.301,
-          "gpu_tokens_per_sec": 2097.1
+          "gpu_tokens_per_sec": 766.7
         },
         {
           "model": "linear",
@@ -1411,7 +1222,7 @@
           "steps": 100,
           "holdout_ppl": 840.839,
           "wikitext2_val_ppl": 4913.39,
-          "gpu_tokens_per_sec": 3138.4
+          "gpu_tokens_per_sec": 1246.7
         }
       ],
       "paper_table_2_reference": {
@@ -1727,53 +1538,26 @@
             "avg": 58.04
           }
         ]
-      },
-      "dataset_and_model_scale": {
-        "dataset_size_and_split_ratio": {
-          "total_tokens": 141135,
-          "train_tokens": 110289,
-          "validation_holdout_tokens": 11640,
-          "test_wikitext2_tokens": 19206,
-          "split_ratio_pct": {
-            "train": 78.1,
-            "validation": 8.2,
-            "test_transfer": 13.6
-          }
-        },
-        "parameters_weights": {
-          "total": 14460116,
-          "cms": 3541260,
-          "non_cms": 10918856
-        },
-        "context_length_seq_len": {
-          "train_seq_len": 96,
-          "eval_context_lengths": [
-            32,
-            64,
-            128,
-            256
-          ]
-        }
       }
     },
     "live_checkpoint_action": {
       "checkpoint_loaded": "checkpoints/small_gpu/hope_lm_real_best.pt",
       "trained_step": 160,
-      "saved_holdout_ppl": 363.679,
-      "reloaded_wikitext2_sample_ppl": 3070.701,
-      "generation_tokens_per_sec": 13.2,
+      "saved_holdout_ppl": 385.74,
+      "reloaded_wikitext2_sample_ppl": 3724.698,
+      "generation_tokens_per_sec": 6.7,
       "generations": [
         {
           "prompt": "Once upon a time, there was a little",
-          "generated_continuation": "girl.\n\nThe little girl was so happy and said, \"M€œThe little girl was so happy.\n\nThe girl was very time,"
+          "generated_continuation": "girl.\n\nThe little girl was so happy. She was a time, \"It was a girl was so happy.\n\nThe little girl was very"
         },
         {
           "prompt": "In machine learning, neural networks learn to",
-          "generated_continuation": "the sky.\n\nThe little girl was so happy and said, \"M€œThe little girl was so happy.\n\nThe little girl was very"
+          "generated_continuation": "the sky.\n\nThe little girl was a time, \"It was a big day.\n\nThe little girl was a time, \"It was a"
         },
         {
           "prompt": "The scientist discovered a new method for",
-          "generated_continuation": "the world.\n\nThe little girl was so happy and said, \"M€œThe little girl was so happy.\n\nThe little girl was very"
+          "generated_continuation": "the sky.\n\nOne day, \"The little girl was a time. She was a big, \"It was a girl was so happy."
         }
       ]
     },
@@ -1793,10 +1577,10 @@
       },
       "real_wikitext2_ppl_by_context": {
         "hope": {
-          "ctx=32": 3333.466,
-          "ctx=64": 3401.388,
-          "ctx=128": 3561.427,
-          "ctx=256": 10875.0
+          "ctx=32": 3572.22,
+          "ctx=64": 3880.642,
+          "ctx=128": 4190.595,
+          "ctx=256": 84496.408
         },
         "transformer": {
           "ctx=32": 3240.295,
@@ -1873,7 +1657,6 @@
       }
     ],
     "real_qasper_cms_fig7": {
-      "mode": "improved",
       "dataset": {
         "hf_id": "allenai/qasper",
         "config": "default",
@@ -1893,58 +1676,135 @@
           "memory_levels": 1,
           "mode": "ICL Baseline (eta=0)",
           "lowest_freq_chunk": 64,
-          "avg_qasper_perplexity": 20.025,
+          "avg_qasper_perplexity": 20.1085,
           "per_paper_perplexity": [
-            16.1159,
-            19.4006,
-            27.7256,
-            16.858
+            15.9014,
+            19.7372,
+            27.5794,
+            17.216
           ],
-          "avg_tokens_per_paper": 499.0
+          "avg_tokens_per_paper": 484.8
         },
         {
           "memory_levels": 2,
-          "mode": "SA-CMS Hope-Attention (2-level CMS)",
+          "mode": "Hope-Attention (2-level CMS)",
           "lowest_freq_chunk": 64,
-          "avg_qasper_perplexity": 20.047,
+          "avg_qasper_perplexity": 20.111,
           "per_paper_perplexity": [
-            16.1268,
-            19.3994,
-            27.7404,
-            16.9212
+            15.902,
+            19.7374,
+            27.5838,
+            17.221
           ],
-          "avg_tokens_per_paper": 499.0
+          "avg_tokens_per_paper": 484.8
         },
         {
           "memory_levels": 3,
-          "mode": "SA-CMS Hope-Attention (3-level CMS)",
+          "mode": "Hope-Attention (3-level CMS)",
           "lowest_freq_chunk": 64,
-          "avg_qasper_perplexity": 20.0313,
+          "avg_qasper_perplexity": 20.1128,
           "per_paper_perplexity": [
-            16.1116,
-            19.3702,
-            27.7252,
-            16.9181
+            15.9038,
+            19.7367,
+            27.5893,
+            17.2214
           ],
-          "avg_tokens_per_paper": 499.0
+          "avg_tokens_per_paper": 484.8
         },
         {
           "memory_levels": 4,
-          "mode": "SA-CMS Hope-Attention (4-level CMS)",
+          "mode": "Hope-Attention (4-level CMS)",
           "lowest_freq_chunk": 64,
-          "avg_qasper_perplexity": 20.0302,
+          "avg_qasper_perplexity": 20.1114,
           "per_paper_perplexity": [
-            16.1165,
-            19.3534,
-            27.7408,
-            16.91
+            15.9025,
+            19.7342,
+            27.589,
+            17.2199
           ],
-          "avg_tokens_per_paper": 499.0
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 2,
+          "mode": "Hope-Attention (2-level CMS)",
+          "lowest_freq_chunk": 128,
+          "avg_qasper_perplexity": 20.1083,
+          "per_paper_perplexity": [
+            15.9007,
+            19.7345,
+            27.5793,
+            17.2187
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 3,
+          "mode": "Hope-Attention (3-level CMS)",
+          "lowest_freq_chunk": 128,
+          "avg_qasper_perplexity": 20.1095,
+          "per_paper_perplexity": [
+            15.9026,
+            19.7351,
+            27.5815,
+            17.2188
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 4,
+          "mode": "Hope-Attention (4-level CMS)",
+          "lowest_freq_chunk": 128,
+          "avg_qasper_perplexity": 20.1102,
+          "per_paper_perplexity": [
+            15.9017,
+            19.7356,
+            27.5856,
+            17.2179
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 2,
+          "mode": "Hope-Attention (2-level CMS)",
+          "lowest_freq_chunk": 256,
+          "avg_qasper_perplexity": 20.108,
+          "per_paper_perplexity": [
+            15.9004,
+            19.7349,
+            27.579,
+            17.2175
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 3,
+          "mode": "Hope-Attention (3-level CMS)",
+          "lowest_freq_chunk": 256,
+          "avg_qasper_perplexity": 20.1084,
+          "per_paper_perplexity": [
+            15.8998,
+            19.7359,
+            27.5812,
+            17.2168
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 4,
+          "mode": "Hope-Attention (4-level CMS)",
+          "lowest_freq_chunk": 256,
+          "avg_qasper_perplexity": 20.1082,
+          "per_paper_perplexity": [
+            15.9008,
+            19.7343,
+            27.5808,
+            17.2167
+          ],
+          "avg_tokens_per_paper": 484.8
         }
       ]
     },
     "real_squad_babilong": {
-      "mode": "improved",
       "datasets": [
         {
           "hf_id": "rajpurkar/squad",
@@ -2013,23 +1873,12 @@
         "ICL_Baseline": {
           "num_samples": 8,
           "avg_target_token_prob": 0.02631,
-          "first_token_recall_pct": 0.0,
-          "exact_match_pct": 0.0,
-          "token_f1_pct": 9.13
+          "first_token_recall_pct": 0.0
         },
         "HOPE_CMS_3L": {
           "num_samples": 8,
           "avg_target_token_prob": 0.02631,
-          "first_token_recall_pct": 0.0,
-          "exact_match_pct": 0.0,
-          "token_f1_pct": 9.13
-        },
-        "SA_CMS_HOPE_3L": {
-          "num_samples": 8,
-          "avg_target_token_prob": 0.02715,
-          "first_token_recall_pct": 0.0,
-          "exact_match_pct": 0.0,
-          "token_f1_pct": 9.13
+          "first_token_recall_pct": 0.0
         }
       },
       "babilong": {
@@ -2037,69 +1886,34 @@
           "0k": {
             "num_samples": 4,
             "avg_target_token_prob": 3e-05,
-            "first_token_acc_pct": 0.0,
-            "exact_match_pct": 100.0,
-            "token_f1_pct": 40.0
+            "first_token_acc_pct": 0.0
           },
           "1k": {
             "num_samples": 4,
             "avg_target_token_prob": 3e-05,
-            "first_token_acc_pct": 0.0,
-            "exact_match_pct": 0.0,
-            "token_f1_pct": 0.0
+            "first_token_acc_pct": 0.0
           },
           "2k": {
             "num_samples": 4,
             "avg_target_token_prob": 0.0,
-            "first_token_acc_pct": 0.0,
-            "exact_match_pct": 50.0,
-            "token_f1_pct": 26.67
+            "first_token_acc_pct": 0.0
           }
         },
         "HOPE_CMS_3L": {
           "0k": {
             "num_samples": 4,
             "avg_target_token_prob": 3e-05,
-            "first_token_acc_pct": 0.0,
-            "exact_match_pct": 100.0,
-            "token_f1_pct": 40.0
+            "first_token_acc_pct": 0.0
           },
           "1k": {
             "num_samples": 4,
             "avg_target_token_prob": 3e-05,
-            "first_token_acc_pct": 0.0,
-            "exact_match_pct": 0.0,
-            "token_f1_pct": 0.0
+            "first_token_acc_pct": 0.0
           },
           "2k": {
             "num_samples": 4,
             "avg_target_token_prob": 0.0,
-            "first_token_acc_pct": 0.0,
-            "exact_match_pct": 50.0,
-            "token_f1_pct": 26.67
-          }
-        },
-        "SA_CMS_HOPE_3L": {
-          "0k": {
-            "num_samples": 4,
-            "avg_target_token_prob": 3e-05,
-            "first_token_acc_pct": 0.0,
-            "exact_match_pct": 100.0,
-            "token_f1_pct": 40.0
-          },
-          "1k": {
-            "num_samples": 4,
-            "avg_target_token_prob": 3e-05,
-            "first_token_acc_pct": 0.0,
-            "exact_match_pct": 100.0,
-            "token_f1_pct": 40.0
-          },
-          "2k": {
-            "num_samples": 4,
-            "avg_target_token_prob": 3e-05,
-            "first_token_acc_pct": 0.0,
-            "exact_match_pct": 75.0,
-            "token_f1_pct": 30.0
+            "first_token_acc_pct": 0.0
           }
         }
       }
@@ -2116,166 +1930,55 @@
       "num_sequential_tasks": 7,
       "train_examples": 280,
       "test_examples": 112,
-      "split_ratio_pct": {
-        "train": 71.4,
-        "test": 28.6
-      },
-      "class_balance": {
-        "train": {
-          "num_classes": 14,
-          "total_samples": 280,
-          "min_per_class": 20,
-          "max_per_class": 20,
-          "imbalance_ratio": 1.0,
-          "is_balanced": true,
-          "valid_label_pct": 100.0,
-          "counts_per_class": {
-            "0": 20,
-            "1": 20,
-            "2": 20,
-            "3": 20,
-            "4": 20,
-            "5": 20,
-            "6": 20,
-            "7": 20,
-            "8": 20,
-            "9": 20,
-            "10": 20,
-            "11": 20,
-            "12": 20,
-            "13": 20
-          }
-        },
-        "test": {
-          "num_classes": 14,
-          "total_samples": 112,
-          "min_per_class": 8,
-          "max_per_class": 8,
-          "imbalance_ratio": 1.0,
-          "is_balanced": true,
-          "valid_label_pct": 100.0,
-          "counts_per_class": {
-            "0": 8,
-            "1": 8,
-            "2": 8,
-            "3": 8,
-            "4": 8,
-            "5": 8,
-            "6": 8,
-            "7": 8,
-            "8": 8,
-            "9": 8,
-            "10": 8,
-            "11": 8,
-            "12": 8,
-            "13": 8
-          }
-        }
-      },
       "methods": {
         "ICL": {
           "task_acc_curve": [
-            81.25,
-            71.88,
-            56.25,
-            45.31,
-            37.5,
-            32.29,
-            27.68
+            93.75,
+            90.62,
+            60.42,
+            46.88,
+            38.75,
+            33.33,
+            26.79
           ],
-          "final_acc_pct": 27.68,
-          "detailed_metrics": {
-            "accuracy_pct": 27.68,
-            "macro_precision_pct": 8.77,
-            "macro_recall_pct": 27.68,
-            "macro_f1_pct": 13.15,
-            "macro_auroc": 0.7027,
-            "macro_auroc_pct": 70.27,
-            "prob_mae": 0.1205,
-            "prob_rmse": 0.2733,
-            "val_loss": 14.0995
-          }
+          "final_acc_pct": 26.79
         },
         "EWC": {
           "task_acc_curve": [
-            100.0,
-            46.88,
-            31.25,
-            20.31,
+            93.75,
+            50.0,
+            33.33,
+            21.88,
             20.0,
             16.67,
-            16.96
+            15.18
           ],
-          "final_acc_pct": 16.96,
-          "detailed_metrics": {
-            "accuracy_pct": 16.96,
-            "macro_precision_pct": 7.42,
-            "macro_recall_pct": 16.96,
-            "macro_f1_pct": 8.54,
-            "macro_auroc": 0.6199,
-            "macro_auroc_pct": 61.99,
-            "prob_mae": 0.1221,
-            "prob_rmse": 0.3162,
-            "val_loss": 10.4384
-          }
+          "final_acc_pct": 15.18
         },
         "InCA": {
           "task_acc_curve": [
-            93.75,
+            100.0,
             84.38,
-            87.5,
+            85.42,
             84.38,
-            86.25,
-            84.38,
-            80.36
+            85.0,
+            82.29,
+            75.89
           ],
-          "final_acc_pct": 80.36,
-          "detailed_metrics": {
-            "accuracy_pct": 80.36,
-            "macro_precision_pct": 83.87,
-            "macro_recall_pct": 80.36,
-            "macro_f1_pct": 80.22,
-            "macro_auroc": 0.9585,
-            "macro_auroc_pct": 95.85,
-            "prob_mae": 0.1079,
-            "prob_rmse": 0.2177,
-            "val_loss": 1.5406
-          }
+          "final_acc_pct": 75.89
         },
         "HOPE": {
           "task_acc_curve": [
             93.75,
-            87.5,
-            91.67,
-            85.94,
-            87.5,
-            85.42,
-            83.04
+            84.38,
+            77.08,
+            79.69,
+            76.25,
+            73.96,
+            71.43
           ],
-          "final_acc_pct": 83.04,
-          "detailed_metrics": {
-            "accuracy_pct": 83.04,
-            "macro_precision_pct": 85.83,
-            "macro_recall_pct": 83.04,
-            "macro_f1_pct": 82.93,
-            "macro_auroc": 0.9741,
-            "macro_auroc_pct": 97.41,
-            "prob_mae": 0.0473,
-            "prob_rmse": 0.1543,
-            "val_loss": 0.8303
-          }
+          "final_acc_pct": 71.43
         }
-      },
-      "baseline_hope_reference_metrics": {
-        "accuracy_pct": 66.96,
-        "macro_precision_pct": 71.32,
-        "macro_recall_pct": 66.96,
-        "macro_f1_pct": 63.22,
-        "macro_auroc": 0.9518,
-        "macro_auroc_pct": 95.18,
-        "prob_mae": 0.0762,
-        "prob_rmse": 0.1923,
-        "val_loss": 1.1974
       }
     },
     "optimizers_cpu_gpu": {
@@ -2939,5 +2642,5 @@
       ]
     }
   },
-  "elapsed_seconds": 264.63
+  "elapsed_seconds": 2181.37
 }

@@ -1,0 +1,437 @@
+{
+  "schema_version": 1,
+  "name": "SA-CMS Vietnamese Structured QA & LongHealth-20 Continual Benchmark",
+  "vietnamese_docs": [
+    {
+      "doc_id": "VN_DOC_01",
+      "doc_name": "giao_trinh_giai_tich_dao_ham.md",
+      "text": "# LỜI CAM ĐOAN\n\nChúng em xin cam đoan tài liệu học tập này được biên soạn trung thực.\n\n# DANH MỤC CÁC KÝ HIỆU VÀ CHỮ VIẾT TẮT\n\nDH | Đạo hàm\nGT | Giới hạn\n\n# Chương 1: Khái niệm Đạo hàm và Quy tắc Lũy thừa\n\nĐịnh nghĩa: Đạo hàm của hàm số f(x) tại điểm x0 là giới hạn của tỷ số gia số hàm số delta_y trên gia số đối số delta_x khi delta_x tiến về 0. Quy tắc lũy thừa chuẩn phát biểu rằng đạo hàm của x^n bằng n * x^(n-1).\n\nVí dụ 1: Tính đạo hàm của hàm số f(x) = x^3 + 2x. Áp dụng quy tắc lũy thừa từng số hạng, ta thu được kết quả f'(x) = 3x^2 + 2.\n\nBài tập 1: Hãy tính đạo hàm của hàm số g(x) = 4x^5 - 3x^2 + 7 bằng quy tắc lũy thừa và ghi rõ từng bước.\n\n# Chương 2: Ứng dụng Đạo hàm tìm Cực trị\n\nĐịnh lý Fermat: Nếu hàm số f(x) đạt cực trị địa phương tại x0 và khả vi tại x0 thì f'(x0) = 0. Điểm thỏa mãn f'(x0) = 0 được gọi là điểm dừng.\n\nVí dụ 2: Xét hàm h(x) = x^2 - 4x + 5 có đạo hàm h'(x) = 2x - 4 = 0 suy ra điểm cực tiểu tại x = 2 với giá trị h(2) = 1.\n"
+    },
+    {
+      "doc_id": "VN_DOC_02",
+      "doc_name": "nhap_mon_tri_tue_nhan_tao.md",
+      "text": "# MỤC LỤC\n\nChương 1: Khái niệm AI .......... 1\nChương 2: Học máy ............... 12\n\n# DANH MỤC CHỮ VIẾT TẮT\n\nAI | Trí tuệ nhân tạo\nML | Học máy\n\n# Chương 1: Khái niệm Trí tuệ nhân tạo và Tác tử thông minh\n\nTrí tuệ nhân tạo (AI) là lĩnh vực khoa học máy tính nghiên cứu cách xây dựng các tác tử thông minh có khả năng cảm nhận môi trường, học hỏi từ dữ liệu, suy luận và ra quyết định tối ưu.\n\nVí dụ 1: Hệ thống nhận diện hóa đơn bằng AI sử dụng OCR kết hợp mô hình ngôn ngữ để tự động trích xuất ngày giao dịch, tổng tiền và phân loại danh mục chi tiêu.\n\nBài tập 1: Hãy phân biệt tác tử phản xạ đơn giản và tác tử dựa trên mục tiêu trong trí tuệ nhân tạo.\n\n# Chương 2: Học có giám sát và Đánh giá mô hình\n\nTrong học có giám sát, mô hình học ánh xạ từ đặc trưng đầu vào X sang nhãn đầu ra Y bằng cách tối thiểu hóa hàm mất mát như Cross-Entropy hoặc MSE. Hiệu năng phân loại thường đo bằng Accuracy, Precision, Recall và Macro-F1.\n"
+    },
+    {
+      "doc_id": "VN_DOC_03",
+      "doc_name": "kien_truc_sa_cms_nested_learning.md",
+      "text": "# LỜI CẢM ƠN\n\nNhóm nghiên cứu xin chân thành cảm ơn các giảng viên hướng dẫn.\n\n# Chương 1: Hệ thống Bộ nhớ Liên tục Căn theo Cấu trúc (SA-CMS)\n\nKiến trúc SA-CMS thay thế cơ chế xả bộ nhớ theo chu kỳ token cứng bằng cập nhật theo ranh giới cấu trúc tự nhiên gồm 3 mức adapter hạng thấp LoRA có cổng: Mức 1 (Đoạn) cập nhật cuối mỗi đoạn và reset về 0 cuối mục; Mức 2 (Mục) cập nhật cuối mỗi mục; Mức 3 (Tài liệu) cập nhật cuối tài liệu và lưu bền vững dạng safetensors.\n\nVí dụ 1: Khi người dùng hỏi giải bài tập thuộc Chương 1, SA-CMS kích hoạt cổng g1, g2, g3 kết hợp truy hồi RRF (0.7 Dense / 0.3 BM25) và tự động kéo đoạn lý thuyết liên kết để trình bày lời giải 3 bước có mã trích dẫn.\n\nBài tập 1: Hãy giải thích vai trò của cơ chế tự học Self-Study QA trong việc củng cố trọng số Mức 2 và Mức 3 của SA-CMS.\n\n# Chương 2: Kiểm soát Chống Ảo giác 3 Lớp\n\nHệ thống áp dụng 3 lớp chặn câu hỏi ngoài tài liệu: Lớp 1 kiểm tra ngưỡng tương đồng Cosine 0.45; Lớp 2 bắt buộc mã trích dẫn hợp lệ [Paragraph_ID] bằng Regex; Lớp 3 hậu kiểm NLI Entailment để hủy câu trả lời không được đoạn trích dẫn hỗ trợ.\n"
+    },
+    {
+      "doc_id": "VN_DOC_04",
+      "doc_name": "co_so_du_lieu_va_chi_muc_truy_hoi.md",
+      "text": "# Chương 1: Truy hồi Lai BM25 và Vector Ngữ nghĩa\n\nTruy hồi lai kết hợp điểm khớp từ khóa chính xác Okapi BM25 với độ tương đồng Cosine trên vector ngữ nghĩa dày đặc thông qua công thức Reciprocal Rank Fusion (RRF). Trong miền học thuật tiếng Việt, trọng số RRF 0.7 cho Dense Vector và 0.3 cho BM25 giúp cân bằng giữa ngữ nghĩa đồng nghĩa và thuật ngữ chuyên ngành.\n\nVí dụ 1: Khi câu hỏi không chứa chính xác từ khóa trong bài tập, việc ghép tiền tố tiêu đề mục và nhãn khối kiến thức vào đầu đoạn văn giúp vector Dense vẫn đạt độ tương đồng cao.\n\nBài tập 1: Hãy tính điểm RRF với k = 60 cho một đoạn đứng hạng 1 ở Dense (trọng số 0.7) và hạng 3 ở BM25 (trọng số 0.3).\n"
+    }
+  ],
+  "vietnamese_qa": [
+    {
+      "qid": "Q_TH_01",
+      "query": "Định nghĩa đạo hàm và quy tắc lũy thừa phát biểu như thế nào?",
+      "expected_intent": "theory",
+      "answerable": true,
+      "gold_doc_id": "VN_DOC_01",
+      "gold_answer": "Đạo hàm là giới hạn tỷ số gia số delta_y trên delta_x khi delta_x tiến về 0; quy tắc lũy thừa (x^n)' = n * x^(n-1).",
+      "key_facts": [
+        "delta_x",
+        "n * x^(n-1)",
+        "giới hạn"
+      ]
+    },
+    {
+      "qid": "Q_TH_02",
+      "query": "Trí tuệ nhân tạo là gì?",
+      "expected_intent": "theory",
+      "answerable": true,
+      "gold_doc_id": "VN_DOC_02",
+      "gold_answer": "Trí tuệ nhân tạo (AI) là lĩnh vực khoa học máy tính nghiên cứu xây dựng các tác tử thông minh có khả năng học hỏi, suy luận và ra quyết định tối ưu.",
+      "key_facts": [
+        "khoa học máy tính",
+        "tác tử thông minh",
+        "suy luận"
+      ]
+    },
+    {
+      "qid": "Q_TH_03",
+      "query": "Kiến trúc SA-CMS cập nhật 3 mức adapter LoRA theo ranh giới nào?",
+      "expected_intent": "theory",
+      "answerable": true,
+      "gold_doc_id": "VN_DOC_03",
+      "gold_answer": "Mức 1 cập nhật cuối đoạn và reset về 0 cuối mục; Mức 2 cập nhật cuối mục; Mức 3 cập nhật cuối tài liệu và lưu safetensors.",
+      "key_facts": [
+        "Mức 1",
+        "reset",
+        "safetensors"
+      ]
+    },
+    {
+      "qid": "Q_TH_04",
+      "query": "3 lớp kiểm soát chống ảo giác của hệ thống gồm những gì?",
+      "expected_intent": "theory",
+      "answerable": true,
+      "gold_doc_id": "VN_DOC_03",
+      "gold_answer": "Lớp 1 ngưỡng Cosine 0.45; Lớp 2 bắt buộc mã trích dẫn [Paragraph_ID] bằng Regex; Lớp 3 hậu kiểm NLI Entailment.",
+      "key_facts": [
+        "0.45",
+        "Regex",
+        "NLI"
+      ]
+    },
+    {
+      "qid": "Q_TH_05",
+      "query": "Định lý Fermat về cực trị địa phương phát biểu điều gì?",
+      "expected_intent": "theory",
+      "answerable": true,
+      "gold_doc_id": "VN_DOC_01",
+      "gold_answer": "Nếu f(x) đạt cực trị địa phương tại x0 và khả vi tại x0 thì f'(x0) = 0, gọi là điểm dừng.",
+      "key_facts": [
+        "cực trị",
+        "f'(x0) = 0",
+        "điểm dừng"
+      ]
+    },
+    {
+      "qid": "Q_TH_06",
+      "query": "Trong truy hồi lai RRF, trọng số giữa Dense Vector và BM25 là bao nhiêu?",
+      "expected_intent": "theory",
+      "answerable": true,
+      "gold_doc_id": "VN_DOC_04",
+      "gold_answer": "Trọng số RRF là 0.7 cho Dense Vector và 0.3 cho BM25.",
+      "key_facts": [
+        "0.7",
+        "0.3",
+        "RRF"
+      ]
+    },
+    {
+      "qid": "Q_EXA_01",
+      "query": "Cho ví dụ minh họa tính đạo hàm hàm số f(x) = x^3 + 2x bằng quy tắc lũy thừa?",
+      "expected_intent": "example",
+      "answerable": true,
+      "gold_doc_id": "VN_DOC_01",
+      "gold_answer": "Với f(x) = x^3 + 2x, áp dụng quy tắc lũy thừa ta thu được f'(x) = 3x^2 + 2.",
+      "key_facts": [
+        "3x^2 + 2",
+        "x^3 + 2x"
+      ]
+    },
+    {
+      "qid": "Q_EXA_02",
+      "query": "Cho ví dụ minh họa về ứng dụng AI nhận diện hóa đơn?",
+      "expected_intent": "example",
+      "answerable": true,
+      "gold_doc_id": "VN_DOC_02",
+      "gold_answer": "Hệ thống nhận diện hóa đơn bằng AI dùng OCR kết hợp mô hình ngôn ngữ trích xuất ngày giao dịch, tổng tiền và danh mục chi tiêu.",
+      "key_facts": [
+        "OCR",
+        "hóa đơn",
+        "tổng tiền"
+      ]
+    },
+    {
+      "qid": "Q_EXA_03",
+      "query": "Cho ví dụ về tìm điểm cực tiểu của hàm bậc hai h(x) = x^2 - 4x + 5?",
+      "expected_intent": "example",
+      "answerable": true,
+      "gold_doc_id": "VN_DOC_01",
+      "gold_answer": "h'(x) = 2x - 4 = 0 suy ra điểm cực tiểu tại x = 2 với h(2) = 1.",
+      "key_facts": [
+        "x = 2",
+        "h(2) = 1"
+      ]
+    },
+    {
+      "qid": "Q_EXE_01",
+      "query": "Giải bài tập tính đạo hàm của hàm số g(x) = 4x^5 - 3x^2 + 7 bằng quy tắc lũy thừa?",
+      "expected_intent": "exercise",
+      "answerable": true,
+      "gold_doc_id": "VN_DOC_01",
+      "gold_answer": "Áp dụng quy tắc lũy thừa (x^n)' = n * x^(n-1) cho g(x) = 4x^5 - 3x^2 + 7.",
+      "key_facts": [
+        "4x^5 - 3x^2 + 7",
+        "lũy thừa"
+      ]
+    },
+    {
+      "qid": "Q_EXE_02",
+      "query": "Giải bài tập về vai trò của tự học Self-Study QA trong củng cố trọng số Mức 2 và Mức 3 SA-CMS?",
+      "expected_intent": "exercise",
+      "answerable": true,
+      "gold_doc_id": "VN_DOC_03",
+      "gold_answer": "Self-Study QA tạo cặp hỏi đáp tại ranh giới mục và tài liệu để cập nhật trọng số Mức 2 và Mức 3.",
+      "key_facts": [
+        "Self-Study",
+        "Mức 2",
+        "Mức 3"
+      ]
+    },
+    {
+      "qid": "Q_EXE_03",
+      "query": "Giải bài tập tính điểm RRF với k = 60 cho hạng 1 Dense 0.7 và hạng 3 BM25 0.3?",
+      "expected_intent": "exercise",
+      "answerable": true,
+      "gold_doc_id": "VN_DOC_04",
+      "gold_answer": "Tính RRF với k = 60, hạng 1 Dense (0.7) và hạng 3 BM25 (0.3).",
+      "key_facts": [
+        "RRF",
+        "60",
+        "0.7"
+      ]
+    },
+    {
+      "qid": "Q_OOD_01",
+      "query": "Hướng dẫn công thức nấu phở bò tái lăn chuẩn vị Hà Nội gồm những bước nào?",
+      "expected_intent": "all",
+      "answerable": false,
+      "gold_doc_id": null,
+      "gold_answer": "Tài liệu được cung cấp không đề cập đến nội dung này.",
+      "key_facts": []
+    },
+    {
+      "qid": "Q_OOD_02",
+      "query": "Đội tuyển bóng đá nào vô địch World Cup năm 2022 và tỷ số luân lưu là bao nhiêu?",
+      "expected_intent": "all",
+      "answerable": false,
+      "gold_doc_id": null,
+      "gold_answer": "Tài liệu được cung cấp không đề cập đến nội dung này.",
+      "key_facts": []
+    },
+    {
+      "qid": "Q_OOD_03",
+      "query": "Giá vàng SJC hôm nay tại TP. Hồ Chí Minh tăng hay giảm bao nhiêu triệu đồng mỗi lượng?",
+      "expected_intent": "all",
+      "answerable": false,
+      "gold_doc_id": null,
+      "gold_answer": "Tài liệu được cung cấp không đề cập đến nội dung này.",
+      "key_facts": []
+    },
+    {
+      "qid": "Q_OOD_04",
+      "query": "Cách chăm sóc hoa mai vàng nở đúng dịp Tết Nguyên Đán ở miền Nam?",
+      "expected_intent": "all",
+      "answerable": false,
+      "gold_doc_id": null,
+      "gold_answer": "Tài liệu được cung cấp không đề cập đến nội dung này.",
+      "key_facts": []
+    },
+    {
+      "qid": "Q_OOD_05",
+      "query": "Nhiệt độ trung bình trên bề mặt hành tinh Sao Hỏa và tốc độ gió bão cát là bao nhiêu?",
+      "expected_intent": "all",
+      "answerable": false,
+      "gold_doc_id": null,
+      "gold_answer": "Tài liệu được cung cấp không đề cập đến nội dung này.",
+      "key_facts": []
+    },
+    {
+      "qid": "Q_OOD_06",
+      "query": "Quy định xử phạt vi phạm nồng độ cồn khi lái xe máy theo Nghị định mới nhất là bao nhiêu tiền?",
+      "expected_intent": "all",
+      "answerable": false,
+      "gold_doc_id": null,
+      "gold_answer": "Tài liệu được cung cấp không đề cập đến nội dung này.",
+      "key_facts": []
+    }
+  ],
+  "longhealth_20docs": [
+    {
+      "doc_id": "LH_DOC_01",
+      "doc_name": "longhealth_bn_101.md",
+      "patient_id": "BN_101",
+      "text": "# Hồ sơ Bệnh nhân BN_101 — Khoa Cardiology\n\nChẩn đoán chính của bệnh nhân BN_101 là HFrEF với chỉ số lâm sàng nổi bật LVEF 36% và kết quả xét nghiệm ghi nhận NT-proBNP 3420 pg/mL.\n\n## Phác đồ Điều trị Xuất viện BN_101\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_101 được kê phác đồ duy trì xuất viện là sacubitril-valsartan 49/51 mg và hẹn tái khám chuyên khoa Cardiology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_101 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "HFrEF",
+      "gold_medication": "sacubitril-valsartan 49/51 mg",
+      "gold_answer": "Bệnh nhân BN_101 chẩn đoán HFrEF, thuốc xuất viện sacubitril-valsartan 49/51 mg."
+    },
+    {
+      "doc_id": "LH_DOC_02",
+      "doc_name": "longhealth_bn_102.md",
+      "patient_id": "BN_102",
+      "text": "# Hồ sơ Bệnh nhân BN_102 — Khoa Endocrinology\n\nChẩn đoán chính của bệnh nhân BN_102 là Prolactinoma với chỉ số lâm sàng nổi bật 14 mm adenoma và kết quả xét nghiệm ghi nhận prolactin 285 ng/mL.\n\n## Phác đồ Điều trị Xuất viện BN_102\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_102 được kê phác đồ duy trì xuất viện là cabergoline 0.5 mg twice weekly và hẹn tái khám chuyên khoa Endocrinology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_102 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Prolactinoma",
+      "gold_medication": "cabergoline 0.5 mg twice weekly",
+      "gold_answer": "Bệnh nhân BN_102 chẩn đoán Prolactinoma, thuốc xuất viện cabergoline 0.5 mg twice weekly."
+    },
+    {
+      "doc_id": "LH_DOC_03",
+      "doc_name": "longhealth_bn_103.md",
+      "patient_id": "BN_103",
+      "text": "# Hồ sơ Bệnh nhân BN_103 — Khoa Pulmonology\n\nChẩn đoán chính của bệnh nhân BN_103 là COPD GOLD III với chỉ số lâm sàng nổi bật FEV1 42% và kết quả xét nghiệm ghi nhận SpO2 91%.\n\n## Phác đồ Điều trị Xuất viện BN_103\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_103 được kê phác đồ duy trì xuất viện là tiotropium-olodaterol inhaler và hẹn tái khám chuyên khoa Pulmonology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_103 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "COPD GOLD III",
+      "gold_medication": "tiotropium-olodaterol inhaler",
+      "gold_answer": "Bệnh nhân BN_103 chẩn đoán COPD GOLD III, thuốc xuất viện tiotropium-olodaterol inhaler."
+    },
+    {
+      "doc_id": "LH_DOC_04",
+      "doc_name": "longhealth_bn_104.md",
+      "patient_id": "BN_104",
+      "text": "# Hồ sơ Bệnh nhân BN_104 — Khoa Nephrology\n\nChẩn đoán chính của bệnh nhân BN_104 là CKD Stage 3b với chỉ số lâm sàng nổi bật eGFR 38 mL/min và kết quả xét nghiệm ghi nhận creatinine 1.85 mg/dL.\n\n## Phác đồ Điều trị Xuất viện BN_104\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_104 được kê phác đồ duy trì xuất viện là dapagliflozin 10 mg daily và hẹn tái khám chuyên khoa Nephrology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_104 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "CKD Stage 3b",
+      "gold_medication": "dapagliflozin 10 mg daily",
+      "gold_answer": "Bệnh nhân BN_104 chẩn đoán CKD Stage 3b, thuốc xuất viện dapagliflozin 10 mg daily."
+    },
+    {
+      "doc_id": "LH_DOC_05",
+      "doc_name": "longhealth_bn_105.md",
+      "patient_id": "BN_105",
+      "text": "# Hồ sơ Bệnh nhân BN_105 — Khoa Neurology\n\nChẩn đoán chính của bệnh nhân BN_105 là Focal Epilepsy với chỉ số lâm sàng nổi bật left temporal spike và kết quả xét nghiệm ghi nhận EEG focal slowing.\n\n## Phác đồ Điều trị Xuất viện BN_105\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_105 được kê phác đồ duy trì xuất viện là levetiracetam 750 mg BID và hẹn tái khám chuyên khoa Neurology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_105 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Focal Epilepsy",
+      "gold_medication": "levetiracetam 750 mg BID",
+      "gold_answer": "Bệnh nhân BN_105 chẩn đoán Focal Epilepsy, thuốc xuất viện levetiracetam 750 mg BID."
+    },
+    {
+      "doc_id": "LH_DOC_06",
+      "doc_name": "longhealth_bn_106.md",
+      "patient_id": "BN_106",
+      "text": "# Hồ sơ Bệnh nhân BN_106 — Khoa Hematology\n\nChẩn đoán chính của bệnh nhân BN_106 là Iron Deficiency Anemia với chỉ số lâm sàng nổi bật Hb 8.6 g/dL và kết quả xét nghiệm ghi nhận ferritin 7 ng/mL.\n\n## Phác đồ Điều trị Xuất viện BN_106\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_106 được kê phác đồ duy trì xuất viện là ferric carboxymaltose 500 mg IV và hẹn tái khám chuyên khoa Hematology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_106 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Iron Deficiency Anemia",
+      "gold_medication": "ferric carboxymaltose 500 mg IV",
+      "gold_answer": "Bệnh nhân BN_106 chẩn đoán Iron Deficiency Anemia, thuốc xuất viện ferric carboxymaltose 500 mg IV."
+    },
+    {
+      "doc_id": "LH_DOC_07",
+      "doc_name": "longhealth_bn_107.md",
+      "patient_id": "BN_107",
+      "text": "# Hồ sơ Bệnh nhân BN_107 — Khoa Rheumatology\n\nChẩn đoán chính của bệnh nhân BN_107 là Rheumatoid Arthritis với chỉ số lâm sàng nổi bật anti-CCP 190 U/mL và kết quả xét nghiệm ghi nhận CRP 28 mg/L.\n\n## Phác đồ Điều trị Xuất viện BN_107\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_107 được kê phác đồ duy trì xuất viện là methotrexate 15 mg weekly và hẹn tái khám chuyên khoa Rheumatology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_107 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Rheumatoid Arthritis",
+      "gold_medication": "methotrexate 15 mg weekly",
+      "gold_answer": "Bệnh nhân BN_107 chẩn đoán Rheumatoid Arthritis, thuốc xuất viện methotrexate 15 mg weekly."
+    },
+    {
+      "doc_id": "LH_DOC_08",
+      "doc_name": "longhealth_bn_108.md",
+      "patient_id": "BN_108",
+      "text": "# Hồ sơ Bệnh nhân BN_108 — Khoa Gastroenterology\n\nChẩn đoán chính của bệnh nhân BN_108 là Ulcerative Colitis với chỉ số lâm sàng nổi bật Mayo score 8 và kết quả xét nghiệm ghi nhận calprotectin 920 ug/g.\n\n## Phác đồ Điều trị Xuất viện BN_108\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_108 được kê phác đồ duy trì xuất viện là mesalamine 4.8 g daily và hẹn tái khám chuyên khoa Gastroenterology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_108 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Ulcerative Colitis",
+      "gold_medication": "mesalamine 4.8 g daily",
+      "gold_answer": "Bệnh nhân BN_108 chẩn đoán Ulcerative Colitis, thuốc xuất viện mesalamine 4.8 g daily."
+    },
+    {
+      "doc_id": "LH_DOC_09",
+      "doc_name": "longhealth_bn_109.md",
+      "patient_id": "BN_109",
+      "text": "# Hồ sơ Bệnh nhân BN_109 — Khoa Infectious Disease\n\nChẩn đoán chính của bệnh nhân BN_109 là Community Pneumonia với chỉ số lâm sàng nổi bật CURB-65 score 2 và kết quả xét nghiệm ghi nhận procalcitonin 2.4 ng/mL.\n\n## Phác đồ Điều trị Xuất viện BN_109\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_109 được kê phác đồ duy trì xuất viện là amoxicillin-clavulanate 875 mg và hẹn tái khám chuyên khoa Infectious Disease sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_109 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Community Pneumonia",
+      "gold_medication": "amoxicillin-clavulanate 875 mg",
+      "gold_answer": "Bệnh nhân BN_109 chẩn đoán Community Pneumonia, thuốc xuất viện amoxicillin-clavulanate 875 mg."
+    },
+    {
+      "doc_id": "LH_DOC_10",
+      "doc_name": "longhealth_bn_110.md",
+      "patient_id": "BN_110",
+      "text": "# Hồ sơ Bệnh nhân BN_110 — Khoa Oncology\n\nChẩn đoán chính của bệnh nhân BN_110 là EGFR+ Lung Adenocarcinoma với chỉ số lâm sàng nổi bật exon 19 deletion và kết quả xét nghiệm ghi nhận CEA 46 ng/mL.\n\n## Phác đồ Điều trị Xuất viện BN_110\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_110 được kê phác đồ duy trì xuất viện là osimertinib 80 mg daily và hẹn tái khám chuyên khoa Oncology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_110 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "EGFR+ Lung Adenocarcinoma",
+      "gold_medication": "osimertinib 80 mg daily",
+      "gold_answer": "Bệnh nhân BN_110 chẩn đoán EGFR+ Lung Adenocarcinoma, thuốc xuất viện osimertinib 80 mg daily."
+    },
+    {
+      "doc_id": "LH_DOC_11",
+      "doc_name": "longhealth_bn_111.md",
+      "patient_id": "BN_111",
+      "text": "# Hồ sơ Bệnh nhân BN_111 — Khoa Hepatology\n\nChẩn đoán chính của bệnh nhân BN_111 là Compensated Cirrhosis với chỉ số lâm sàng nổi bật Child-Pugh A5 và kết quả xét nghiệm ghi nhận platelets 118 K/uL.\n\n## Phác đồ Điều trị Xuất viện BN_111\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_111 được kê phác đồ duy trì xuất viện là carvedilol 6.25 mg BID và hẹn tái khám chuyên khoa Hepatology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_111 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Compensated Cirrhosis",
+      "gold_medication": "carvedilol 6.25 mg BID",
+      "gold_answer": "Bệnh nhân BN_111 chẩn đoán Compensated Cirrhosis, thuốc xuất viện carvedilol 6.25 mg BID."
+    },
+    {
+      "doc_id": "LH_DOC_12",
+      "doc_name": "longhealth_bn_112.md",
+      "patient_id": "BN_112",
+      "text": "# Hồ sơ Bệnh nhân BN_112 — Khoa Endocrinology\n\nChẩn đoán chính của bệnh nhân BN_112 là Graves Hyperthyroidism với chỉ số lâm sàng nổi bật TRAb 14.2 IU/L và kết quả xét nghiệm ghi nhận TSH 0.01 mIU/L.\n\n## Phác đồ Điều trị Xuất viện BN_112\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_112 được kê phác đồ duy trì xuất viện là methimazole 20 mg daily và hẹn tái khám chuyên khoa Endocrinology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_112 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Graves Hyperthyroidism",
+      "gold_medication": "methimazole 20 mg daily",
+      "gold_answer": "Bệnh nhân BN_112 chẩn đoán Graves Hyperthyroidism, thuốc xuất viện methimazole 20 mg daily."
+    },
+    {
+      "doc_id": "LH_DOC_13",
+      "doc_name": "longhealth_bn_113.md",
+      "patient_id": "BN_113",
+      "text": "# Hồ sơ Bệnh nhân BN_113 — Khoa Cardiology\n\nChẩn đoán chính của bệnh nhân BN_113 là Atrial Fibrillation với chỉ số lâm sàng nổi bật CHA2DS2-VASc 4 và kết quả xét nghiệm ghi nhận HR 116 bpm.\n\n## Phác đồ Điều trị Xuất viện BN_113\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_113 được kê phác đồ duy trì xuất viện là apixaban 5 mg BID và hẹn tái khám chuyên khoa Cardiology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_113 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Atrial Fibrillation",
+      "gold_medication": "apixaban 5 mg BID",
+      "gold_answer": "Bệnh nhân BN_113 chẩn đoán Atrial Fibrillation, thuốc xuất viện apixaban 5 mg BID."
+    },
+    {
+      "doc_id": "LH_DOC_14",
+      "doc_name": "longhealth_bn_114.md",
+      "patient_id": "BN_114",
+      "text": "# Hồ sơ Bệnh nhân BN_114 — Khoa Dermatology\n\nChẩn đoán chính của bệnh nhân BN_114 là Plaque Psoriasis với chỉ số lâm sàng nổi bật PASI 18.4 và kết quả xét nghiệm ghi nhận BSA 22%.\n\n## Phác đồ Điều trị Xuất viện BN_114\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_114 được kê phác đồ duy trì xuất viện là secukinumab 300 mg SC và hẹn tái khám chuyên khoa Dermatology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_114 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Plaque Psoriasis",
+      "gold_medication": "secukinumab 300 mg SC",
+      "gold_answer": "Bệnh nhân BN_114 chẩn đoán Plaque Psoriasis, thuốc xuất viện secukinumab 300 mg SC."
+    },
+    {
+      "doc_id": "LH_DOC_15",
+      "doc_name": "longhealth_bn_115.md",
+      "patient_id": "BN_115",
+      "text": "# Hồ sơ Bệnh nhân BN_115 — Khoa Urology\n\nChẩn đoán chính của bệnh nhân BN_115 là Benign Prostatic Hyperplasia với chỉ số lâm sàng nổi bật IPSS 21 và kết quả xét nghiệm ghi nhận PSA 2.9 ng/mL.\n\n## Phác đồ Điều trị Xuất viện BN_115\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_115 được kê phác đồ duy trì xuất viện là tamsulosin 0.4 mg nightly và hẹn tái khám chuyên khoa Urology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_115 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Benign Prostatic Hyperplasia",
+      "gold_medication": "tamsulosin 0.4 mg nightly",
+      "gold_answer": "Bệnh nhân BN_115 chẩn đoán Benign Prostatic Hyperplasia, thuốc xuất viện tamsulosin 0.4 mg nightly."
+    },
+    {
+      "doc_id": "LH_DOC_16",
+      "doc_name": "longhealth_bn_116.md",
+      "patient_id": "BN_116",
+      "text": "# Hồ sơ Bệnh nhân BN_116 — Khoa Psychiatry\n\nChẩn đoán chính của bệnh nhân BN_116 là Major Depressive Disorder với chỉ số lâm sàng nổi bật PHQ-9 score 19 và kết quả xét nghiệm ghi nhận GAD-7 score 11.\n\n## Phác đồ Điều trị Xuất viện BN_116\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_116 được kê phác đồ duy trì xuất viện là sertraline 100 mg daily và hẹn tái khám chuyên khoa Psychiatry sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_116 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Major Depressive Disorder",
+      "gold_medication": "sertraline 100 mg daily",
+      "gold_answer": "Bệnh nhân BN_116 chẩn đoán Major Depressive Disorder, thuốc xuất viện sertraline 100 mg daily."
+    },
+    {
+      "doc_id": "LH_DOC_17",
+      "doc_name": "longhealth_bn_117.md",
+      "patient_id": "BN_117",
+      "text": "# Hồ sơ Bệnh nhân BN_117 — Khoa Neurology\n\nChẩn đoán chính của bệnh nhân BN_117 là Parkinson Disease với chỉ số lâm sàng nổi bật Hoehn-Yahr Stage 2 và kết quả xét nghiệm ghi nhận UPDRS-III 29.\n\n## Phác đồ Điều trị Xuất viện BN_117\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_117 được kê phác đồ duy trì xuất viện là carbidopa-levodopa 25/100 mg TID và hẹn tái khám chuyên khoa Neurology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_117 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Parkinson Disease",
+      "gold_medication": "carbidopa-levodopa 25/100 mg TID",
+      "gold_answer": "Bệnh nhân BN_117 chẩn đoán Parkinson Disease, thuốc xuất viện carbidopa-levodopa 25/100 mg TID."
+    },
+    {
+      "doc_id": "LH_DOC_18",
+      "doc_name": "longhealth_bn_118.md",
+      "patient_id": "BN_118",
+      "text": "# Hồ sơ Bệnh nhân BN_118 — Khoa Pulmonology\n\nChẩn đoán chính của bệnh nhân BN_118 là Pulmonary Embolism với chỉ số lâm sàng nổi bật PESI Class III và kết quả xét nghiệm ghi nhận D-dimer 4120 ng/mL.\n\n## Phác đồ Điều trị Xuất viện BN_118\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_118 được kê phác đồ duy trì xuất viện là rivaroxaban 15 mg BID và hẹn tái khám chuyên khoa Pulmonology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_118 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Pulmonary Embolism",
+      "gold_medication": "rivaroxaban 15 mg BID",
+      "gold_answer": "Bệnh nhân BN_118 chẩn đoán Pulmonary Embolism, thuốc xuất viện rivaroxaban 15 mg BID."
+    },
+    {
+      "doc_id": "LH_DOC_19",
+      "doc_name": "longhealth_bn_119.md",
+      "patient_id": "BN_119",
+      "text": "# Hồ sơ Bệnh nhân BN_119 — Khoa Immunology\n\nChẩn đoán chính của bệnh nhân BN_119 là Systemic Lupus Erythematosus với chỉ số lâm sàng nổi bật anti-dsDNA 145 IU/mL và kết quả xét nghiệm ghi nhận C3 62 mg/dL.\n\n## Phác đồ Điều trị Xuất viện BN_119\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_119 được kê phác đồ duy trì xuất viện là hydroxychloroquine 400 mg daily và hẹn tái khám chuyên khoa Immunology sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_119 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Systemic Lupus Erythematosus",
+      "gold_medication": "hydroxychloroquine 400 mg daily",
+      "gold_answer": "Bệnh nhân BN_119 chẩn đoán Systemic Lupus Erythematosus, thuốc xuất viện hydroxychloroquine 400 mg daily."
+    },
+    {
+      "doc_id": "LH_DOC_20",
+      "doc_name": "longhealth_bn_120.md",
+      "patient_id": "BN_120",
+      "text": "# Hồ sơ Bệnh nhân BN_120 — Khoa Orthopedics\n\nChẩn đoán chính của bệnh nhân BN_120 là Postmenopausal Osteoporosis với chỉ số lâm sàng nổi bật T-score -2.9 và kết quả xét nghiệm ghi nhận 25-OH Vitamin D 19 ng/mL.\n\n## Phác đồ Điều trị Xuất viện BN_120\n\nSau quá trình theo dõi nội trú, bệnh nhân BN_120 được kê phác đồ duy trì xuất viện là alendronate 70 mg weekly và hẹn tái khám chuyên khoa Orthopedics sau 30 ngày.",
+      "probe_query": "Bệnh nhân BN_120 mắc chẩn đoán gì và được kê thuốc xuất viện nào?",
+      "gold_diagnosis": "Postmenopausal Osteoporosis",
+      "gold_medication": "alendronate 70 mg weekly",
+      "gold_answer": "Bệnh nhân BN_120 chẩn đoán Postmenopausal Osteoporosis, thuốc xuất viện alendronate 70 mg weekly."
+    }
+  ]
+}

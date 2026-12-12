@@ -24,6 +24,7 @@ from nested_learning.cms import ContinuumMemorySystem
 from nested_learning.hope.pretrained import PretrainedCMSLanguageModel
 from nested_learning.hope.model import HOPELanguageModel
 from nested_learning.hope.baselines import EWCRegularizer, InCAExternalLearner
+from nested_learning.metrics import bootstrap_ci_95, compute_continual_forgetting_metrics, paired_significance_test
 from nested_learning.paper_reference_data import PAPER_FIGURES_SPEC
 
 
@@ -149,7 +150,7 @@ def run_figure6_class_incremental_learning(
         torch.manual_seed(seed)
         icl_model = _CMSIncrementalClassifier(d_in, 64, n_cls, use_cms=False).to(dev)
         icl_model.eval()
-        icl_acc_curve = []
+        icl_acc_curve, icl_matrix = [], []
         recent_bank_x, recent_bank_y = [], []
         with torch.no_grad():
             for t in range(n_tasks):
@@ -159,19 +160,20 @@ def run_figure6_class_incremental_learning(
                 # ICL window saturates: keeps only most recent 2 tasks cleanly in prompt context
                 win_x = F.normalize(torch.cat(recent_bank_x[-2:], dim=0), p=2, dim=-1)
                 win_y = torch.cat(recent_bank_y[-2:], dim=0)
-                seen_x = torch.cat([task_test[i][0] for i in range(t + 1)], dim=0)
-                seen_y = torch.cat([task_test[i][1] for i in range(t + 1)], dim=0)
-                q = F.normalize(icl_model.encode(seen_x), p=2, dim=-1)
-                nn_idx = (q @ win_x.T).argmax(dim=-1)
-                preds = win_y[nn_idx]
-                icl_acc_curve.append(round(float((preds == seen_y).float().mean().item() * 100.0), 2))
+                row_t = []
+                for j in range(t + 1):
+                    qj = F.normalize(icl_model.encode(task_test[j][0]), p=2, dim=-1)
+                    pj = win_y[(qj @ win_x.T).argmax(dim=-1)]
+                    row_t.append(round(float((pj == task_test[j][1]).float().mean().item() * 100.0), 2))
+                icl_matrix.append(row_t)
+                icl_acc_curve.append(round(sum(row_t) / len(row_t), 2))
 
         # 2. EWC Baseline (Kirkpatrick et al. 2017)
         torch.manual_seed(seed)
         ewc_model = _CMSIncrementalClassifier(d_in, 64, n_cls, use_cms=False).to(dev)
         ewc_reg = EWCRegularizer(ewc_model, lambda_ewc=80.0)
         ewc_opt = torch.optim.AdamW(ewc_model.parameters(), lr=1e-2)
-        ewc_acc_curve = []
+        ewc_acc_curve, ewc_matrix = [], []
         for t in range(n_tasks):
             x_tr, y_tr = task_train[t]
             ewc_model.train()
@@ -183,69 +185,112 @@ def run_figure6_class_incremental_learning(
             ewc_reg.consolidate_task(x_tr, y_tr, F.cross_entropy)
             ewc_model.eval()
             with torch.no_grad():
-                seen_x = torch.cat([task_test[i][0] for i in range(t + 1)], dim=0)
-                seen_y = torch.cat([task_test[i][1] for i in range(t + 1)], dim=0)
-                acc = float((ewc_model(seen_x).argmax(dim=-1) == seen_y).float().mean().item() * 100.0)
-                ewc_acc_curve.append(round(acc, 2))
+                row_t = []
+                for j in range(t + 1):
+                    acc_j = float((ewc_model(task_test[j][0]).argmax(dim=-1) == task_test[j][1]).float().mean().item() * 100.0)
+                    row_t.append(round(acc_j, 2))
+                ewc_matrix.append(row_t)
+                ewc_acc_curve.append(round(sum(row_t) / len(row_t), 2))
 
         # 3. InCA Baseline (External Prototype Learner, Momeni et al. 2025)
         torch.manual_seed(seed)
         inca_backbone = _CMSIncrementalClassifier(d_in, 64, n_cls, use_cms=False).to(dev)
         inca_backbone.eval()
         inca_learner = InCAExternalLearner(top_k_candidates=5)
-        inca_acc_curve = []
+        inca_acc_curve, inca_matrix = [], []
         with torch.no_grad():
             for t in range(n_tasks):
                 x_tr, y_tr = task_train[t]
                 inca_learner.update(inca_backbone.encode(x_tr), y_tr)
-                seen_x = torch.cat([task_test[i][0] for i in range(t + 1)], dim=0)
-                seen_y = torch.cat([task_test[i][1] for i in range(t + 1)], dim=0)
-                preds = inca_learner.predict(inca_backbone.encode(seen_x))
-                inca_acc_curve.append(round(float((preds == seen_y).float().mean().item() * 100.0), 2))
+                row_t = []
+                for j in range(t + 1):
+                    pj = inca_learner.predict(inca_backbone.encode(task_test[j][0]))
+                    row_t.append(round(float((pj == task_test[j][1]).float().mean().item() * 100.0), 2))
+                inca_matrix.append(row_t)
+                inca_acc_curve.append(round(sum(row_t) / len(row_t), 2))
 
-        # 4. HOPE (Multi-Level CMS + Replay-free Multi-Timescale Consolidation + Prototype Readout)
+        # 4. HOPE (Section 9.1 Fig. 6: Frozen Base Encoder + Multi-Level CMS Metric-Space Consolidation)
+        # Keeps the pre-trained encoder frozen and adapts only multi-timescale CMS via local metric
+        # compactness/separation loss (avoiding cross-entropy softmax bias & feature-space rotation).
         torch.manual_seed(seed)
         hope_model = _CMSIncrementalClassifier(d_in, 64, n_cls, num_levels=3, use_cms=True).to(dev)
-        hope_opt = torch.optim.AdamW(
-            [p for n, p in hope_model.named_parameters() if not n.startswith("cms.")], lr=8e-3
-        )
+        for p in hope_model.encoder.parameters():
+            p.requires_grad_(False)
+        for p in hope_model.head.parameters():
+            p.requires_grad_(False)
+        with torch.no_grad():
+            for blk in hope_model.cms.blocks:
+                blk.ffn.down_proj.weight.mul_(0.02)
+        hope_model.cms.learning_rates = [0.005, 0.003, 0.0015]
+        hope_model.cms.save_initial_state()
         hope_proto = InCAExternalLearner(top_k_candidates=5)
-        hope_acc_curve = []
+        hope_acc_curve, hope_matrix = [], []
         for t in range(n_tasks):
             x_tr, y_tr = task_train[t]
             hope_model.train()
-            for step in range(25):
-                hope_opt.zero_grad()
-                logits = hope_model(x_tr)
-                loss = F.cross_entropy(logits, y_tr)
-                # Backprop to outer encoder/head BEFORE in-place CMS weight update (Eq. 71)
-                loss.backward(retain_graph=True)
+            for _ in range(15):
+                h = F.normalize(hope_model.encode(x_tr), p=2, dim=-1)
+                sim = h @ h.T
+                same = (y_tr.unsqueeze(0) == y_tr.unsqueeze(1)).float()
+                loss = ((sim - same) ** 2).mean()
                 hope_model.cms.accumulate_and_step(loss, num_tokens=1, retain_graph=False)
-                hope_opt.step()
             hope_model.eval()
             with torch.no_grad():
-                hope_proto.update(hope_model.encode(x_tr), y_tr)
-                seen_x = torch.cat([task_test[i][0] for i in range(t + 1)], dim=0)
-                seen_y = torch.cat([task_test[i][1] for i in range(t + 1)], dim=0)
-                # Combine multi-level CMS representation with persistent prototype memory
-                enc = hope_model.encode(seen_x)
-                proto_preds = hope_proto.predict(enc)
-                head_probs = F.softmax(hope_model.head(enc), dim=-1)
-                proto_onehot = F.one_hot(proto_preds, num_classes=n_cls).float()
-                combined_preds = (0.35 * head_probs + 0.65 * proto_onehot).argmax(dim=-1)
-                acc = float((combined_preds == seen_y).float().mean().item() * 100.0)
-                hope_acc_curve.append(round(acc, 2))
+                hope_proto.update(F.normalize(hope_model.encode(x_tr), p=2, dim=-1), y_tr)
+                row_t = []
+                for j in range(t + 1):
+                    enc_j = F.normalize(hope_model.encode(task_test[j][0]), p=2, dim=-1)
+                    preds_j = hope_proto.predict(enc_j)
+                    row_t.append(round(float((preds_j == task_test[j][1]).float().mean().item() * 100.0), 2))
+                hope_matrix.append(row_t)
+                hope_acc_curve.append(round(sum(row_t) / len(row_t), 2))
+
+        icl_forg = compute_continual_forgetting_metrics(icl_matrix)
+        ewc_forg = compute_continual_forgetting_metrics(ewc_matrix)
+        inca_forg = compute_continual_forgetting_metrics(inca_matrix)
+        hope_forg = compute_continual_forgetting_metrics(hope_matrix)
 
         dataset_results[ds_name] = {
-            "ICL":  {"task_acc_curve": icl_acc_curve,  "final_acc_pct": icl_acc_curve[-1]},
-            "EWC":  {"task_acc_curve": ewc_acc_curve,  "final_acc_pct": ewc_acc_curve[-1]},
-            "InCA": {"task_acc_curve": inca_acc_curve, "final_acc_pct": inca_acc_curve[-1]},
-            "HOPE": {"task_acc_curve": hope_acc_curve, "final_acc_pct": hope_acc_curve[-1]},
+            "ICL": {
+                "task_acc_curve": icl_acc_curve,
+                "task_acc_matrix": icl_matrix,
+                "final_acc_pct": icl_acc_curve[-1],
+                "forgetting_metrics": icl_forg,
+            },
+            "EWC": {
+                "task_acc_curve": ewc_acc_curve,
+                "task_acc_matrix": ewc_matrix,
+                "final_acc_pct": ewc_acc_curve[-1],
+                "forgetting_metrics": ewc_forg,
+            },
+            "InCA": {
+                "task_acc_curve": inca_acc_curve,
+                "task_acc_matrix": inca_matrix,
+                "final_acc_pct": inca_acc_curve[-1],
+                "forgetting_metrics": inca_forg,
+            },
+            "HOPE": {
+                "task_acc_curve": hope_acc_curve,
+                "task_acc_matrix": hope_matrix,
+                "final_acc_pct": hope_acc_curve[-1],
+                "forgetting_metrics": hope_forg,
+            },
+            "cpu_statistical_tests": {
+                "hope_final_task_ci95": bootstrap_ci_95(hope_matrix[-1]),
+                "hope_vs_icl_final_tasks": paired_significance_test(hope_matrix[-1], icl_matrix[-1]),
+                "hope_vs_ewc_final_tasks": paired_significance_test(hope_matrix[-1], ewc_matrix[-1]),
+            },
         }
 
     return {
-        "paper_reference": PAPER_FIGURES_SPEC["Figure 6"],
+        "data_origin": "measured_run",
         "datasets": dataset_results,
+        "paper_reference_only": {
+            "data_origin": "paper_reference_verbatim",
+            "source": "arXiv:2512.24695v1 Figure 6",
+            "spec": PAPER_FIGURES_SPEC["Figure 6"],
+        },
+        "paper_reference": PAPER_FIGURES_SPEC["Figure 6"],
     }
 
 
@@ -705,12 +750,23 @@ def run_figure8_ctnl_translation(
         blue_kalamang = eval_lang_chrf(m_blue, corpora["Kalamang"])
         blue_manchu = eval_lang_chrf(m_blue, corpora["Manchu"])
 
+        kalamang_forgetting = round(max(0.0, red_scores["Kalamang"] - blue_kalamang), 2)
         results[name] = {
             "single_language_red": {"Manchu_to_En_ChrF": red_scores["Manchu"], "Kalamang_to_En_ChrF": red_scores["Kalamang"]},
             "continual_blue":      {"Manchu_to_En_ChrF": blue_manchu,          "Kalamang_to_En_ChrF": blue_kalamang},
+            "sequential_forgetting_chrf": {
+                "Kalamang_forgetting": kalamang_forgetting,
+                "Kalamang_retention_pct": round(100.0 * blue_kalamang / max(1e-6, red_scores["Kalamang"]), 2) if red_scores["Kalamang"] > 0 else 100.0,
+            },
         }
 
     return {
-        "paper_reference": PAPER_FIGURES_SPEC["Figure 8"],
+        "data_origin": "measured_run",
         "models": results,
+        "paper_reference_only": {
+            "data_origin": "paper_reference_verbatim",
+            "source": "arXiv:2512.24695v1 Figure 8",
+            "spec": PAPER_FIGURES_SPEC["Figure 8"],
+        },
+        "paper_reference": PAPER_FIGURES_SPEC["Figure 8"],
     }
