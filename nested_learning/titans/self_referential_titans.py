@@ -322,12 +322,12 @@ class DeepSelfReferentialTitans(nn.Module):
             m1_new = grad_w1
             m2_new = grad_w2
 
-        if self.elastic_anchor:
-            # Soft momentum norm clamp prevents cumulative drift across long contexts (ctx=256+)
-            m1_norm = m1_new.norm(dim=(-2, -1), keepdim=True) + 1e-6
-            m2_norm = m2_new.norm(dim=(-2, -1), keepdim=True) + 1e-6
-            m1_new = m1_new * torch.clamp(2.5 / m1_norm, max=1.0)
-            m2_new = m2_new * torch.clamp(2.5 / m2_norm, max=1.0)
+        # Soft momentum norm clamp prevents cumulative drift across long contexts (ctx=256+)
+        mom_cap = 2.5 if self.elastic_anchor else 3.5
+        m1_norm = m1_new.norm(dim=(-2, -1), keepdim=True) + 1e-6
+        m2_norm = m2_new.norm(dim=(-2, -1), keepdim=True) + 1e-6
+        m1_new = m1_new * torch.clamp(mom_cap / m1_norm, max=1.0)
+        m2_new = m2_new * torch.clamp(mom_cap / m2_norm, max=1.0)
 
         # DGD state-dependent input outer-product decay W (alpha I - eta' x x^T) (Eq. 88 & 90)
         anchor_w1 = (1.0 - alpha_bar) * w1_init if (self.elastic_anchor and w1_init is not None) else 0.0
@@ -351,8 +351,9 @@ class DeepSelfReferentialTitans(nn.Module):
             max_w1_norm = 3.5 * w1_init.norm(dim=(-2, -1), keepdim=True) + 1.5
             max_w2_norm = 3.5 * w2_init.norm(dim=(-2, -1), keepdim=True) + 1.5
         else:
-            max_w1_norm = 5.0 * (D ** 0.5)
-            max_w2_norm = 5.0 * (D ** 0.5)
+            bound = min(2.0 * (D ** 0.5), 12.0)
+            max_w1_norm = bound
+            max_w2_norm = bound
         w1_norm = w1_new.norm(dim=(-2, -1), keepdim=True) + 1e-6
         w2_norm = w2_new.norm(dim=(-2, -1), keepdim=True) + 1e-6
         w1_new = w1_new * torch.clamp(max_w1_norm / w1_norm, max=1.0)

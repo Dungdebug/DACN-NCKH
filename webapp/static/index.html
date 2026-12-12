@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=13" />
 </head>
 <body>
   <!-- Drag & Drop Upload Overlay -->
@@ -21,7 +21,7 @@
         </svg>
       </div>
       <p class="drop-title">Thả tài liệu vào đây để nạp vào bộ nhớ</p>
-      <p class="drop-sub">Hỗ trợ PDF, Markdown (.md), TXT, JSON, CSV (tối đa 25 MB)</p>
+      <p class="drop-sub">Hỗ trợ PDF, Word (.docx, .doc), TXT, Markdown (.md), JSON, CSV (tối đa 25 MB)</p>
     </div>
   </div>
 
@@ -215,7 +215,7 @@
           </div>
           <h1 class="hero-title">Tra cứu tài liệu với bộ nhớ phân cấp</h1>
           <p class="hero-subtitle">
-            Hỏi đáp có trích dẫn trực tiếp trên bài báo Nested Learning, bảng số liệu Table 1–6, báo cáo thực nghiệm GPU và các tệp PDF/Markdown bạn tải lên.
+            Hỏi đáp có trích dẫn trực tiếp trên bài báo Nested Learning, bảng số liệu Table 1–6, báo cáo thực nghiệm GPU và các tệp PDF, Word (.docx/.doc), TXT, Markdown bạn tải lên.
           </p>
 
           <div class="suggestion-grid">
@@ -277,11 +277,12 @@
 
       <!-- Floating Bottom Composer -->
       <div class="composer-wrap">
-        <!-- RQ3 Quick 3-Mode Switcher + Web Search Toggle -->
-        <div id="rq3ModeSwitcher" class="rq3-mode-switcher" role="tablist" aria-label="Chế độ thực nghiệm RQ3">
-          <button type="button" class="rq3-mode-btn" role="tab" data-mode="full_context" title="Nhét toàn văn vào cửa sổ ngữ cảnh">Full Context</button>
+        <!-- RQ3 Quick Mode Switcher + Web Search Toggle -->
+        <div id="rq3ModeSwitcher" class="rq3-mode-switcher" role="tablist" aria-label="Chế độ hỏi đáp SA-CMS">
+          <button type="button" class="rq3-mode-btn active" role="tab" data-mode="sa_cms_qwen" title="Luồng chuẩn sa_cms_qwen: Intent Router + 3 mức Gated LoRA (.safetensors) + 3 lớp kiểm soát trích dẫn & NLI">SA-CMS (Qwen2.5)</button>
+          <button type="button" class="rq3-mode-btn" role="tab" data-mode="hybrid_sa_cms" title="Kết hợp trí nhớ tham số + trích dẫn Mức 0 + từ chối khi thiếu chứng cứ">Hybrid SA-CMS + RAG</button>
           <button type="button" class="rq3-mode-btn" role="tab" data-mode="pure_sa_cms" title="Tắt hoàn toàn RAG, chỉ dùng trí nhớ tham số Adapter">Pure SA-CMS Memory</button>
-          <button type="button" class="rq3-mode-btn active" role="tab" data-mode="hybrid_sa_cms" title="Kết hợp trí nhớ tham số + trích dẫn Mức 0 + từ chối khi thiếu chứng cứ">Hybrid SA-CMS + RAG</button>
+          <button type="button" class="rq3-mode-btn" role="tab" data-mode="full_context" title="Nhét toàn văn vào cửa sổ ngữ cảnh">Full Context</button>
           <span class="rq3-divider" aria-hidden="true"></span>
           <button id="webSearchToggleBtn" type="button" class="web-toggle-btn active" aria-pressed="true" title="Tra Web khi câu hỏi nằm ngoài tài liệu">
             <span class="web-toggle-dot"></span>
@@ -290,8 +291,9 @@
         </div>
 
         <form id="chatForm" class="composer-pill">
-          <input id="fileInput" type="file" accept=".pdf,.docx,.md,.txt,.json,.csv" multiple hidden />
-          <button id="attachBtn" type="button" class="composer-icon-btn" title="Đính kèm tài liệu (.pdf, .docx, .md, .txt, .json, .csv)" aria-label="Đính kèm tài liệu">
+          <input id="fileInput" type="file" accept=".pdf,.docx,.doc,.md,.txt,.json,.csv" multiple hidden />
+          <input id="versionFileInput" type="file" accept=".pdf,.docx,.doc,.md,.txt,.json,.csv" hidden />
+          <button id="attachBtn" type="button" class="composer-icon-btn" title="Đính kèm tài liệu (.pdf, .docx, .doc, .txt, .md, .json, .csv)" aria-label="Đính kèm tài liệu">
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
             </svg>
@@ -539,17 +541,35 @@
       <!-- 3. Self-Study QA Log (Mức 2 & Mức 3) -->
       <section class="inspector-card inspector-qa-card">
         <div class="inspector-card-title">
-          <span>Self-Study QA Log (Mức 2 &amp; 3)</span>
+          <span>Self-Study QA (Mức 2 &amp; 3)</span>
           <span id="selfStudySecCount" class="gate-m0-badge">0 mục</span>
         </div>
-        <select id="selfStudyDocSelect" class="self-study-select" aria-label="Chọn tài liệu để xem câu hỏi tự sinh"></select>
+        <div class="self-study-controls">
+          <select id="selfStudyDocSelect" class="self-study-select" aria-label="Chọn tài liệu để xem câu hỏi tự sinh"></select>
+          <button id="consolidateSelfStudyBtn" class="mini-action-btn primary" type="button" title="Nạp các cặp câu hỏi tự sinh đạt chuẩn vào bộ nhớ SA-CMS để củng cố tri thức">
+            Củng cố bộ nhớ
+          </button>
+        </div>
         <div id="selfStudyList" class="self-study-list">
           <div class="self-study-empty">Chọn tài liệu để xem các câu hỏi tự sinh cho Mức 2 &amp; Mức 3.</div>
+        </div>
+      </section>
+
+      <!-- 4. Memory Snapshot Backup & Restore -->
+      <section class="inspector-card inspector-snap-card">
+        <div class="inspector-card-title">
+          <span>Sao lưu &amp; Khôi phục bộ nhớ</span>
+          <button id="backupMemoryBtn" class="mini-action-btn primary" type="button" title="Sao lưu toàn bộ trạng thái bộ nhớ SA-CMS hiện tại">
+            Sao lưu
+          </button>
+        </div>
+        <div id="snapshotList" class="snapshot-list">
+          <div class="self-study-empty">Chưa có bản sao lưu bộ nhớ nào.</div>
         </div>
       </section>
     </aside>
   </div>
 
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=15"></script>
 </body>
 </html>

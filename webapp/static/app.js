@@ -12,7 +12,7 @@ const state = {
   documents: [],
   hasHiddenBuiltins: false,
   modes: [],
-  activeMode: localStorage.getItem(STORAGE_MODE_KEY) || "hybrid_sa_cms",
+  activeMode: localStorage.getItem(STORAGE_MODE_KEY) || "sa_cms_qwen",
   isStreaming: false,
   abortController: null,
   lastGates: null,
@@ -85,6 +85,11 @@ const gateInsightText = $("gateInsightText");
 const selfStudyDocSelect = $("selfStudyDocSelect");
 const selfStudyList = $("selfStudyList");
 const selfStudySecCount = $("selfStudySecCount");
+const consolidateSelfStudyBtn = $("consolidateSelfStudyBtn");
+const versionFileInput = $("versionFileInput");
+const backupMemoryBtn = $("backupMemoryBtn");
+const snapshotList = $("snapshotList");
+let pendingVersionDocId = null;
 const networkStatusBadge = $("networkStatusBadge");
 const networkStatusLabel = $("networkStatusLabel");
 const webSearchToggleBtn = $("webSearchToggleBtn");
@@ -226,9 +231,10 @@ function showToast(msg) {
 function openCitationModal(cit) {
   const isWeb = cit.source_type === "web";
   modalDocName.textContent = `[${cit.index}] ${isWeb ? "🌐 " : "📄 "}${cit.doc_name}`;
+  const chunkTag = cit.chunk_id ? ` • Mã đoạn: ${cit.chunk_id}` : "";
   modalSection.textContent = isWeb
     ? `${cit.section} • Nguồn Web${cit.url ? " • " + cit.url : ""}`
-    : `${cit.section}${cit.page_number ? " • Trang " + cit.page_number : ""} • Độ khớp ${cit.relevance_pct}%`;
+    : `${cit.section}${cit.page_number ? " • Trang " + cit.page_number : ""}${chunkTag} • Độ khớp ${cit.relevance_pct}%`;
   modalContent.textContent = cit.text;
   citationModal.classList.remove("hidden");
 }
@@ -476,10 +482,33 @@ function renderDocuments() {
 
     const meta = document.createElement("div");
     meta.className = "doc-meta";
+    const verTag = `v${doc.version || 1}`;
+    const ssTag = doc.self_study_consolidated ? ` • Tự học: ${doc.self_study_qa_count || 0} QA` : "";
     meta.innerHTML = `
       <div class="doc-name" title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</div>
-      <div class="doc-sub">${doc.num_chunks} đoạn • ${doc.category === "uploaded" ? "Tải lên" : "Sẵn có"}</div>
+      <div class="doc-sub">${verTag} • ${doc.num_chunks} đoạn • ${doc.category === "uploaded" ? "Tải lên" : "Sẵn có"}${ssTag}</div>
     `;
+
+    const actionsWrap = document.createElement("div");
+    actionsWrap.className = "doc-item-actions";
+
+    if (doc.category === "uploaded") {
+      const upd = document.createElement("button");
+      upd.type = "button";
+      upd.className = "doc-upd-btn";
+      upd.title = `Cập nhật phiên bản mới cho "${doc.name}" (tự động sao lưu bản cũ)`;
+      upd.innerHTML = `
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polyline points="23 4 23 10 17 10"/>
+          <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+        </svg>
+      `;
+      upd.addEventListener("click", () => {
+        pendingVersionDocId = doc.doc_id;
+        if (versionFileInput) versionFileInput.click();
+      });
+      actionsWrap.appendChild(upd);
+    }
 
     const del = document.createElement("button");
     del.type = "button";
@@ -504,10 +533,11 @@ function renderDocuments() {
         showToast("Không thể xóa tài liệu này.");
       }
     });
+    actionsWrap.appendChild(del);
 
     item.appendChild(cb);
     item.appendChild(meta);
-    item.appendChild(del);
+    item.appendChild(actionsWrap);
     docList.appendChild(item);
   });
 }
@@ -782,12 +812,15 @@ function createMessageNode(msg, msgIdx) {
   // Inline Gate Activation bar (RQ2) under each assistant reply
   if (msg.gate_activations) {
     const g = msg.gate_activations;
+    const p1 = g.g1_paragraph_pct ?? Math.round((Number(g.g1_segment) || 0) * 1000) / 10;
+    const p2 = g.g2_section_pct ?? Math.round((Number(g.g2_section) || 0) * 1000) / 10;
+    const p3 = g.g3_document_pct ?? Math.round((Number(g.g3_document) || 0) * 1000) / 10;
     const gBar = document.createElement("div");
     gBar.className = "inline-gate-pill";
     gBar.innerHTML = `
-      <span><i class="gate-dot g1"></i>Mức 1 (Đoạn): <b>${g.g1_paragraph_pct}%</b></span>
-      <span><i class="gate-dot g2"></i>Mức 2 (Mục): <b>${g.g2_section_pct}%</b></span>
-      <span><i class="gate-dot g3"></i>Mức 3 (Tài liệu): <b>${g.g3_document_pct}%</b></span>
+      <span><i class="gate-dot g1"></i>Mức 1 (Đoạn): <b>${p1}%</b></span>
+      <span><i class="gate-dot g2"></i>Mức 2 (Mục): <b>${p2}%</b></span>
+      <span><i class="gate-dot g3"></i>Mức 3 (Tài liệu): <b>${p3}%</b></span>
     `;
     body.appendChild(gBar);
   }
@@ -808,7 +841,7 @@ function createMessageNode(msg, msgIdx) {
       `;
       chip.title = isWeb
         ? `Nguồn Web: ${cit.doc_name} — ${cit.section}`
-        : `Tài liệu cục bộ: ${cit.doc_name} — ${cit.section} (${cit.relevance_pct}%)`;
+        : `Tài liệu: ${cit.doc_name} — ${cit.section}${cit.chunk_id ? " • Mã đoạn: " + cit.chunk_id : ""} (${cit.relevance_pct}%)`;
       chip.addEventListener("click", () => openCitationModal(cit));
       bar.appendChild(chip);
     });
@@ -1066,6 +1099,7 @@ document.querySelectorAll(".suggestion-card").forEach((card) => {
 // SA-CMS Inspector: Gate Visualizer (RQ2), Mode Switcher (RQ3), Self-Study QA
 // ==========================================================================
 const MODE_LABELS = {
+  sa_cms_qwen: "SA-CMS Grounded (Qwen2.5)",
   full_context: "Full Context",
   pure_sa_cms: "Pure SA-CMS Memory",
   hybrid_sa_cms: "Hybrid SA-CMS + RAG",
@@ -1117,9 +1151,9 @@ if (closeInspectorMobileBtn && inspectorPanel) {
 function renderGateVisualizer(g) {
   if (!g || !gateBar1) return;
   state.lastGates = g;
-  const g1 = Number(g.g1_paragraph_pct || 0);
-  const g2 = Number(g.g2_section_pct || 0);
-  const g3 = Number(g.g3_document_pct || 0);
+  const g1 = Number(g.g1_paragraph_pct ?? Math.round((Number(g.g1_segment) || 0) * 1000) / 10);
+  const g2 = Number(g.g2_section_pct ?? Math.round((Number(g.g2_section) || 0) * 1000) / 10);
+  const g3 = Number(g.g3_document_pct ?? Math.round((Number(g.g3_document) || 0) * 1000) / 10);
 
   gateBar1.style.width = `${g1}%`;
   gateBar2.style.width = `${g2}%`;
@@ -1128,13 +1162,17 @@ function renderGateVisualizer(g) {
   gateVal2.textContent = `${g2}%`;
   gateVal3.textContent = `${g3}%`;
 
-  if (g.m0_evidence_active) {
-    gateM0Badge.textContent = `Mức 0: Bật (${g.m0_top_relevance_pct}%)`;
+  const m0On = Boolean(g.m0_evidence_active ?? g.m0_evidence_used);
+  const m0Pct = g.m0_top_relevance_pct ?? 0;
+  if (m0On) {
+    gateM0Badge.textContent = `Mức 0: Bật (${m0Pct}%)`;
   } else {
     gateM0Badge.textContent = "Mức 0: Tắt";
   }
 
-  if (g3 >= g1 && g3 >= g2) {
+  if (g.insight) {
+    gateInsightText.textContent = g.insight;
+  } else if (g3 >= g1 && g3 >= g2) {
     gateInsightText.textContent = `Cổng Mức 3 (g₃ = ${g3}%) chiếm ưu thế → truy vấn thiên về tổng hợp toàn tài liệu.`;
   } else if (g2 >= g1 && g2 >= g3) {
     gateInsightText.textContent = `Cổng Mức 2 (g₂ = ${g2}%) chiếm ưu thế → truy vấn tập trung ở cấp Mục / Bảng / Phương pháp.`;
@@ -1217,6 +1255,139 @@ if (selfStudyDocSelect) {
   selfStudyDocSelect.addEventListener("change", () => {
     state.selfStudyDocId = selfStudyDocSelect.value;
     loadSelfStudyForDoc(state.selfStudyDocId);
+  });
+}
+
+if (consolidateSelfStudyBtn) {
+  consolidateSelfStudyBtn.addEventListener("click", async () => {
+    const docId = state.selfStudyDocId;
+    if (!docId) {
+      showToast("Vui lòng chọn một tài liệu để củng cố bộ nhớ.");
+      return;
+    }
+    consolidateSelfStudyBtn.disabled = true;
+    showToast("Đang củng cố câu hỏi tự sinh vào bộ nhớ SA-CMS...");
+    try {
+      const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/self-study/consolidate`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      showToast(`Đã củng cố ${data.consolidated_qa_count} cặp QA vào bộ nhớ SA-CMS cho "${data.doc_name}"`);
+      await fetchHealthAndDocs();
+    } catch (err) {
+      showToast(`Lỗi củng cố bộ nhớ: ${err.message}`);
+    } finally {
+      consolidateSelfStudyBtn.disabled = false;
+    }
+  });
+}
+
+if (versionFileInput) {
+  versionFileInput.addEventListener("change", async () => {
+    const file = versionFileInput.files && versionFileInput.files[0];
+    const docId = pendingVersionDocId;
+    versionFileInput.value = "";
+    pendingVersionDocId = null;
+    if (!file || !docId) return;
+
+    const fd = new FormData();
+    fd.append("file", file);
+    showToast(`Đang cập nhật phiên bản mới từ "${file.name}"...`);
+    try {
+      const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/update-version`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      showToast(`Đã cập nhật "${data.document.name}" lên v${data.document.version} (đã sao lưu bản cũ)`);
+      await fetchHealthAndDocs();
+      await fetchSnapshots();
+    } catch (err) {
+      showToast(`Lỗi cập nhật phiên bản: ${err.message}`);
+    }
+  });
+}
+
+async function fetchSnapshots() {
+  if (!snapshotList) return;
+  try {
+    const res = await fetch("/api/snapshots?limit=20");
+    if (!res.ok) return;
+    const data = await res.json();
+    const snaps = (data.snapshots || []).filter((s) => s.mem_path);
+    snapshotList.innerHTML = "";
+    if (snaps.length === 0) {
+      snapshotList.innerHTML = `<div class="self-study-empty">Chưa có bản sao lưu bộ nhớ nào. Bấm "Sao lưu" để tạo snapshot.</div>`;
+      return;
+    }
+    snaps.forEach((s) => {
+      const row = document.createElement("div");
+      row.className = "snapshot-item";
+      const dt = new Date((s.created_at || 0) * 1000).toLocaleString("vi-VN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        day: "2-digit",
+        month: "2-digit",
+      });
+      row.innerHTML = `
+        <div class="snapshot-meta">
+          <div class="snapshot-title" title="${escapeHtml(s.doc_name)}">${escapeHtml(s.doc_name)}</div>
+          <div class="snapshot-sub">v${s.version} • ${dt}${s.note ? " • " + escapeHtml(s.note) : ""}</div>
+        </div>
+        <div class="snapshot-actions">
+          <button type="button" class="mini-action-btn snap-restore-btn" title="Khôi phục trạng thái bộ nhớ này">Khôi phục</button>
+          <button type="button" class="mini-action-btn danger-btn snap-del-btn" title="Xóa bản sao lưu">Xóa</button>
+        </div>
+      `;
+      row.querySelector(".snap-restore-btn").addEventListener("click", async () => {
+        const ok = window.confirm(`Khôi phục kho tài liệu & bộ nhớ SA-CMS về bản sao lưu "${s.doc_name}" (${dt})?`);
+        if (!ok) return;
+        showToast("Đang khôi phục trạng thái bộ nhớ SA-CMS...");
+        try {
+          const r = await fetch(`/api/snapshots/${encodeURIComponent(s.snapshot_id)}/restore`, { method: "POST" });
+          const rData = await r.json();
+          if (!r.ok) throw new Error(rData.detail || `HTTP ${r.status}`);
+          showToast(`Đã khôi phục ${rData.restored_documents} tài liệu (${rData.restored_chunks} đoạn)`);
+          await fetchHealthAndDocs();
+        } catch (err) {
+          showToast(`Lỗi khôi phục: ${err.message}`);
+        }
+      });
+      row.querySelector(".snap-del-btn").addEventListener("click", async () => {
+        const r = await fetch(`/api/snapshots/${encodeURIComponent(s.snapshot_id)}`, { method: "DELETE" });
+        if (r.ok) {
+          showToast("Đã xóa bản sao lưu.");
+          await fetchSnapshots();
+        }
+      });
+      snapshotList.appendChild(row);
+    });
+  } catch {
+    // ignore transient errors
+  }
+}
+
+if (backupMemoryBtn) {
+  backupMemoryBtn.addEventListener("click", async () => {
+    backupMemoryBtn.disabled = true;
+    showToast("Đang sao lưu trạng thái bộ nhớ SA-CMS...");
+    try {
+      const res = await fetch("/api/snapshots/backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ note: "" }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      showToast(`Đã sao lưu bộ nhớ (${data.backup_info.doc_count} tài liệu, ${data.backup_info.chunk_count} đoạn)`);
+      await fetchSnapshots();
+    } catch (err) {
+      showToast(`Lỗi sao lưu: ${err.message}`);
+    } finally {
+      backupMemoryBtn.disabled = false;
+    }
   });
 }
 
@@ -1627,6 +1798,7 @@ syncModeSwitcherUI();
 initNetworkMonitor();
 loadSessions();
 fetchHealthAndDocs();
+fetchSnapshots();
 fetchBenchmarkCompare();
 setupBenchmarkAutoRefresh();
 setActiveView('chat');

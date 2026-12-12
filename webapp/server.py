@@ -5,7 +5,7 @@ Endpoints:
 - GET  /                         -> Serves the Gemini/ChatGPT-style SPA frontend
 - GET  /api/health               -> Hardware, GPU, & Knowledge Base stats
 - GET  /api/documents            -> List all loaded built-in & uploaded documents
-- POST /api/documents/upload     -> Upload & index .pdf / .md / .txt / .json / .csv
+- POST /api/documents/upload     -> Upload & index .pdf / .docx / .doc / .txt / .md / .json / .csv
 - PATCH /api/documents/{doc_id}  -> Enable/disable a document in retrieval scope
 - DELETE /api/documents/{doc_id} -> Delete an uploaded document
 - POST /api/chat                 -> Non-streaming Q&A response
@@ -26,6 +26,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from webapp.doc_parser import SUPPORTED_UPLOAD_EXTENSIONS
 from webapp.rag_engine import DocumentRAGEngine
 from webapp.storage import SQLiteStorageL0
 
@@ -43,6 +44,123 @@ app.add_middleware(
 
 engine = DocumentRAGEngine(workspace_root=WORKSPACE_ROOT)
 storage_l0 = SQLiteStorageL0(WORKSPACE_ROOT / "webapp" / "data" / "storage_l0.sqlite3")
+_SA_CMS_HOLDER: Dict[str, Any] = {"system": None}
+
+
+def _get_or_init_sa_cms():
+    if _SA_CMS_HOLDER["system"] is None:
+        import os
+        from sa_cms_qwen.config import SACMSConfig
+        from sa_cms_qwen.pipeline import SACMSChatbotSystem
+
+        is_prod = os.environ.get("SA_CMS_PROFILE", "").strip().lower() == "production"
+        demo_raw = os.environ.get("SA_CMS_DEMO_TINY")
+        demo_tiny = (not is_prod) if demo_raw is None else (demo_raw.strip().lower() in ("1", "true", "yes"))
+        emb_raw = os.environ.get("SA_CMS_USE_HF_EMBED")
+        use_hf_embed = is_prod if emb_raw is None else (emb_raw.strip().lower() in ("1", "true", "yes"))
+        nli_raw = os.environ.get("SA_CMS_USE_HF_NLI")
+        use_hf_nli = is_prod if nli_raw is None else (nli_raw.strip().lower() in ("1", "true", "yes"))
+        cfg = SACMSConfig(
+            backbone_model_id=os.environ.get("SA_CMS_BACKBONE", "Qwen/Qwen2.5-3B-Instruct").strip(),
+            embedding_model_id=os.environ.get("SA_CMS_EMBED_MODEL", "BAAI/bge-m3").strip(),
+            use_hf_embedding=use_hf_embed,
+            use_hf_nli=use_hf_nli,
+            # Use calibrated offline threshold only when running hash fallback; strict 0.45 with HF embeddings
+            cosine_refusal_threshold=0.45 if use_hf_embed else 0.18,
+            repo_dir=WORKSPACE_ROOT / "webapp" / "data" / "sa_cms_qwen_store",
+        )
+        _SA_CMS_HOLDER["system"] = SACMSChatbotSystem(config=cfg, demo_tiny=demo_tiny)
+    return _SA_CMS_HOLDER["system"]
+
+
+def _sync_enabled_docs_to_sa_cms(active_doc_ids: Optional[List[str]] = None):
+    """Ensures any enabled documents in the webapp repository are synced into `sa_cms_qwen`."""
+    sys_inst = _get_or_init_sa_cms()
+    target_ids = set(active_doc_ids) if active_doc_ids is not None else {
+        d.doc_id for d in engine.documents.values() if d.enabled
+    }
+    for did in sorted(target_ids):
+        if did in sys_inst.documents:
+            continue
+        rec = engine.documents.get(did)
+        if rec is None or not rec.source_path:
+            continue
+        fpath = WORKSPACE_ROOT / rec.source_path
+        if fpath.exists() and fpath.is_file():
+            try:
+                sys_inst.ingest_file(fpath, doc_id=did)
+            except Exception:
+                continue
+    return sys_inst, target_ids
+
+
+def _format_sa_cms_response_for_ui(res, latency_sec: float) -> Dict[str, Any]:
+    ui_citations = []
+    for idx, c in enumerate(res.citations, 1):
+        ui_citations.append(
+            {
+                "index": idx,
+                "chunk_id": c["paragraph_id"],
+                "doc_id": c["doc_id"],
+                "doc_name": c["doc_name"],
+                "section": f"{c['section_title']} ({c.get('block_type', 'theory')})",
+                "page_number": c.get("page_number"),
+                "relevance_pct": round(float(c.get("dense_score", 0.0)) * 100.0, 1),
+                "text": c["text"],
+                "block_type": c.get("block_type", "theory"),
+                "expanded_from_related": bool(c.get("expanded_from_related", False)),
+                "source_type": "local",
+            }
+        )
+    g = res.gate_activations or {"g1": 0.33, "g2": 0.33, "g3": 0.34}
+    g_sum = max(1e-6, float(g.get("g1", 0.33)) + float(g.get("g2", 0.33)) + float(g.get("g3", 0.34)))
+    g1_ratio = round(float(g.get("g1", 0.33)) / g_sum, 4)
+    g2_ratio = round(float(g.get("g2", 0.33)) / g_sum, 4)
+    g3_ratio = round(float(g.get("g3", 0.34)) / g_sum, 4)
+    top_rel_pct = ui_citations[0]["relevance_pct"] if ui_citations else 0.0
+    gates = {
+        "g1_paragraph_pct": round(g1_ratio * 100.0, 1),
+        "g2_section_pct": round(g2_ratio * 100.0, 1),
+        "g3_document_pct": round(g3_ratio * 100.0, 1),
+        "g1_segment": g1_ratio,
+        "g2_section": g2_ratio,
+        "g3_document": g3_ratio,
+        "raw_gates": g,
+        "m0_evidence_active": len(ui_citations) > 0,
+        "m0_evidence_used": len(ui_citations) > 0,
+        "m0_top_relevance_pct": top_rel_pct,
+        "mode": "sa_cms_qwen",
+        "intent": res.intent.get("target_type", "all"),
+        "insight": (
+            f"SA-CMS Intent=`{res.intent.get('target_type', 'all')}` • Cosine={res.max_cosine_score:.3f} • "
+            f"{'Từ chối lớp ' + str(res.rejected_at_layer) if res.refused else 'Đạt hậu kiểm [Mã đoạn] + NLI'}"
+        ),
+    }
+    telemetry = {
+        "engine": f"SA-CMS Grounded ({res.runtime_status.get('backbone_model_id', 'Qwen2.5-3B')})",
+        "mode": "sa_cms_qwen",
+        "refused": res.refused,
+        "rejected_at_layer": res.rejected_at_layer,
+        "max_cosine_score": res.max_cosine_score,
+        "intent": res.intent,
+        "nli_scores": res.nli_scores,
+        "runtime_status": res.runtime_status,
+        "latency_sec": round(latency_sec, 3),
+    }
+    return {
+        "answer": res.answer,
+        "citations": ui_citations,
+        "telemetry": telemetry,
+        "gate_activations": gates,
+    }
+
+
+try:
+    from sa_cms_qwen.api_routes import create_sa_cms_router
+
+    app.include_router(create_sa_cms_router(workspace_root=WORKSPACE_ROOT, storage_l0=storage_l0))
+except Exception:
+    pass
 _HEAVY_SEM = asyncio.Semaphore(2)
 _HW_INFO_CACHE: Optional[Dict[str, Any]] = None
 _NET_CACHE_VAL: bool = True
@@ -104,6 +222,10 @@ class SnapshotCreateRequest(BaseModel):
     mem_path: str = ""
     model_arch: str = "struct_hope"
     tokens_ingested: int = 0
+    note: str = ""
+
+
+class SnapshotBackupRequest(BaseModel):
     note: str = ""
 
 
@@ -169,6 +291,12 @@ def health() -> Dict[str, Any]:
         },
         "modes": [
             {
+                "id": "sa_cms_qwen",
+                "name": "SA-CMS Grounded (Qwen2.5)",
+                "badge": "Chính thức • 3-Layer Guard",
+                "description": "Luồng thống nhất sa_cms_qwen: Intent Router + RRF 0.7/0.3 + kéo lý thuyết + 3 mức Gated LoRA (.safetensors) + hậu kiểm [Mã đoạn] & NLI.",
+            },
+            {
                 "id": "hybrid_sa_cms",
                 "name": "Hybrid SA-CMS + RAG",
                 "badge": "RQ3 • Khuyến nghị",
@@ -210,10 +338,10 @@ async def upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
     if not file.filename:
         raise HTTPException(status_code=400, detail="Tên tệp không hợp lệ.")
     ext = Path(file.filename).suffix.lower()
-    if ext not in (".pdf", ".docx", ".txt", ".md", ".json", ".csv"):
+    if ext not in SUPPORTED_UPLOAD_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Định dạng '{ext}' chưa hỗ trợ. Vui lòng chọn .pdf, .docx, .md, .txt, .json hoặc .csv.",
+            detail=f"Định dạng '{ext}' chưa hỗ trợ. Vui lòng chọn .pdf, .docx, .doc, .txt, .md, .json hoặc .csv.",
         )
     content = await file.read()
     if len(content) > 25 * 1024 * 1024:
@@ -231,6 +359,66 @@ async def upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Không thể đọc tệp: {exc}")
     return {"document": rec.to_dict(), "warnings": rec.warnings, "total_chunks": len(engine.chunks)}
+
+
+@app.post("/api/documents/{doc_id}/update-version")
+async def update_document_version(
+    doc_id: str,
+    file: UploadFile = File(...),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    if doc_id not in engine.documents:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu cần cập nhật.")
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Tên tệp không hợp lệ.")
+    ext = Path(file.filename).suffix.lower()
+    if ext not in SUPPORTED_UPLOAD_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Định dạng '{ext}' chưa hỗ trợ. Vui lòng chọn .pdf, .docx, .doc, .txt, .md, .json hoặc .csv.",
+        )
+    content = await file.read()
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Tệp vượt quá giới hạn 25 MB.")
+
+    old_rec = engine.documents[doc_id]
+    snapshots_dir = WORKSPACE_ROOT / "webapp" / "data" / "snapshots"
+    uid = _resolve_user_id(authorization)
+    try:
+        async with _HEAVY_SEM:
+            # Auto-backup before overwriting with a new version
+            backup_info = await asyncio.to_thread(
+                engine.export_memory_snapshot,
+                snapshots_dir,
+                f"Tự động sao lưu trước khi cập nhật '{old_rec.name}' (v{old_rec.version})",
+            )
+            backup_snap = storage_l0.create_snapshot(
+                doc_id=doc_id,
+                doc_name=old_rec.name,
+                mem_path=backup_info["mem_path"],
+                model_arch="sa_cms",
+                tokens_ingested=backup_info["tokens_est"],
+                note=f"Trước cập nhật v{old_rec.version} → v{old_rec.version + 1}",
+                user_id=uid,
+            )
+            rec = await asyncio.wait_for(
+                asyncio.to_thread(engine.update_document_version, doc_id, file.filename, content),
+                timeout=120.0,
+            )
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="Quá thời gian xử lý tài liệu (120s).")
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Không thể cập nhật phiên bản tài liệu: {exc}")
+    return {
+        "document": rec.to_dict(),
+        "warnings": rec.warnings,
+        "backup_snapshot": backup_snap,
+        "total_chunks": len(engine.chunks),
+    }
 
 
 @app.patch("/api/documents/{doc_id}")
@@ -352,10 +540,58 @@ def create_snapshot(
     return {"snapshot": snap}
 
 
+@app.post("/api/snapshots/backup")
+async def backup_memory_snapshot(
+    body: Optional[SnapshotBackupRequest] = None,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    note = (body.note.strip() if body and body.note else "") or f"Sao lưu thủ công ({len(engine.documents)} tài liệu)"
+    snapshots_dir = WORKSPACE_ROOT / "webapp" / "data" / "snapshots"
+    async with _HEAVY_SEM:
+        info = await asyncio.to_thread(engine.export_memory_snapshot, snapshots_dir, note)
+    snap = storage_l0.create_snapshot(
+        doc_id="workspace_memory",
+        doc_name=f"Kho SA-CMS ({info['doc_count']} tài liệu, {info['chunk_count']} đoạn)",
+        mem_path=info["mem_path"],
+        model_arch="sa_cms",
+        tokens_ingested=info["tokens_est"],
+        note=note,
+        user_id=uid,
+    )
+    return {"snapshot": snap, "backup_info": info}
+
+
+@app.post("/api/snapshots/{snapshot_id}/restore")
+async def restore_memory_snapshot(snapshot_id: str) -> Dict[str, Any]:
+    snap = storage_l0.get_snapshot(snapshot_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản sao lưu bộ nhớ.")
+    mem_path = str(snap.get("mem_path") or "").strip()
+    if not mem_path:
+        raise HTTPException(status_code=400, detail="Bản sao lưu này không chứa tệp dữ liệu trạng thái bộ nhớ.")
+    try:
+        async with _HEAVY_SEM:
+            restored = await asyncio.to_thread(engine.restore_memory_snapshot, Path(mem_path))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Không thể khôi phục bộ nhớ: {exc}")
+    return {"snapshot": snap, **restored}
+
+
 @app.delete("/api/snapshots/{snapshot_id}")
 def delete_snapshot(snapshot_id: str) -> Dict[str, Any]:
-    if not storage_l0.delete_snapshot(snapshot_id):
+    snap = storage_l0.get_snapshot(snapshot_id)
+    if snap is None or not storage_l0.delete_snapshot(snapshot_id):
         raise HTTPException(status_code=404, detail="Không tìm thấy snapshot.")
+    mem_path = str(snap.get("mem_path") or "").strip()
+    if mem_path:
+        p = Path(mem_path)
+        if not p.is_absolute():
+            p = WORKSPACE_ROOT / p
+        if p.exists() and p.is_file():
+            p.unlink(missing_ok=True)
     return {"deleted": snapshot_id}
 
 
@@ -365,6 +601,17 @@ def get_document_self_study(doc_id: str) -> Dict[str, Any]:
     if data is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
     return data
+
+
+@app.post("/api/documents/{doc_id}/self-study/consolidate")
+async def consolidate_document_self_study(doc_id: str) -> Dict[str, Any]:
+    if doc_id not in engine.documents:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+    async with _HEAVY_SEM:
+        res = await asyncio.to_thread(engine.consolidate_self_study_qa, doc_id)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+    return res
 
 
 @app.get("/api/evidence/search")
@@ -418,7 +665,7 @@ def _persist_context_memory(
 
 
 @app.post("/api/chat")
-def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     q = req.query.strip()
     if not q:
         raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
@@ -427,18 +674,44 @@ def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(default=No
     conv_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid)
     user_ctx = storage_l0.get_user_context(user_id=uid, conversation_id=req.conversation_id)
     storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid, snapshot_id=req.snapshot_id)
-    effective_online = bool(req.allow_online) and _check_internet_connectivity()
-    res = engine.answer_question(
-        query=q,
-        mode=req.mode,
-        top_k=req.top_k,
-        active_doc_ids=req.active_doc_ids,
-        allow_online=effective_online,
-        history=history,
-        conv_state=conv_state,
-        user_ctx=user_ctx,
-        ui_context=req.ui_context,
-    )
+    if req.mode == "sa_cms_qwen":
+        t0 = time.perf_counter()
+        async with _HEAVY_SEM:
+            sys_inst, allowed_ids = _sync_enabled_docs_to_sa_cms(req.active_doc_ids)
+            qa_res = sys_inst.ask(query=q, top_k=req.top_k, allowed_doc_ids=allowed_ids if allowed_ids else None)
+            res = _format_sa_cms_response_for_ui(qa_res, time.perf_counter() - t0)
+    else:
+        effective_online = bool(req.allow_online) and _check_internet_connectivity()
+        async with _HEAVY_SEM:
+            if req.mode in ("pure_sa_cms", "hope_smollm"):
+                # Run PyTorch/CUDA models on main thread to avoid Windows Python 3.15 + Torch threadpool crashes
+                res = engine.answer_question(
+                    query=q,
+                    mode=req.mode,
+                    top_k=req.top_k,
+                    active_doc_ids=req.active_doc_ids,
+                    allow_online=effective_online,
+                    history=history,
+                    conv_state=conv_state,
+                    user_ctx=user_ctx,
+                    ui_context=req.ui_context,
+                )
+            else:
+                res = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        engine.answer_question,
+                        q,
+                        req.mode,
+                        req.top_k,
+                        req.active_doc_ids,
+                        effective_online,
+                        history,
+                        conv_state,
+                        user_ctx,
+                        req.ui_context,
+                    ),
+                    timeout=120.0,
+                )
     _persist_context_memory(uid, req.conversation_id, q, res, req.active_doc_ids)
     storage_l0.append_chat(
         "assistant",
@@ -465,12 +738,18 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
 
     async def event_generator():
         try:
-            # Run retrieval/inference off the event loop with concurrency & timeout guard
-            effective_online = bool(req.allow_online) and _check_internet_connectivity()
-            async with _HEAVY_SEM:
-                result = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        engine.answer_question,
+            # Run retrieval/inference with concurrency & timeout guard
+            if req.mode == "sa_cms_qwen":
+                t0 = time.perf_counter()
+                async with _HEAVY_SEM:
+                    sys_inst, allowed_ids = _sync_enabled_docs_to_sa_cms(req.active_doc_ids)
+                    qa_res = sys_inst.ask(query=q, top_k=req.top_k, allowed_doc_ids=allowed_ids if allowed_ids else None)
+                    result = _format_sa_cms_response_for_ui(qa_res, time.perf_counter() - t0)
+            elif req.mode in ("pure_sa_cms", "hope_smollm"):
+                effective_online = bool(req.allow_online) and _check_internet_connectivity()
+                async with _HEAVY_SEM:
+                    # Run PyTorch/CUDA models on main thread to avoid Windows Python 3.15 + Torch threadpool crashes
+                    result = engine.answer_question(
                         q,
                         req.mode,
                         req.top_k,
@@ -480,9 +759,25 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
                         conv_state,
                         user_ctx,
                         req.ui_context,
-                    ),
-                    timeout=120.0,
-                )
+                    )
+            else:
+                effective_online = bool(req.allow_online) and _check_internet_connectivity()
+                async with _HEAVY_SEM:
+                    result = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            engine.answer_question,
+                            q,
+                            req.mode,
+                            req.top_k,
+                            req.active_doc_ids,
+                            effective_online,
+                            history,
+                            conv_state,
+                            user_ctx,
+                            req.ui_context,
+                        ),
+                        timeout=120.0,
+                    )
             _persist_context_memory(uid, req.conversation_id, q, result, req.active_doc_ids)
             storage_l0.append_chat(
                 "assistant",

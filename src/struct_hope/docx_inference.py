@@ -25,15 +25,23 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 import torch
 import torch.nn.functional as F
-from docx import Document
-from docx.document import Document as DocxDocument
-from docx.oxml.table import CT_Tbl
-from docx.oxml.text.paragraph import CT_P
-from docx.table import Table
-from docx.text.paragraph import Paragraph
+try:
+    from docx import Document
+    from docx.document import Document as DocxDocument
+    from docx.oxml.table import CT_Tbl
+    from docx.oxml.text.paragraph import CT_P
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+    _HAS_PYTHON_DOCX = True
+except ImportError:
+    Document = None  # type: ignore[assignment]
+    DocxDocument = Any  # type: ignore[assignment,misc]
+    CT_Tbl = CT_P = Table = Paragraph = None  # type: ignore[assignment]
+    _HAS_PYTHON_DOCX = False
 
 from src.struct_hope.models import HopeConfig, HopeLanguageModel, build_model, detach_memory_states
 from src.struct_hope.tokenizer_bpe import StructBPETokenizer, markdown_to_structured_stream
+from webapp.doc_parser import extract_doc_text, extract_docx_text, read_text_smart
 from webapp.vector_store import embed_text_local
 
 REFUSAL_VI = "Không đủ thông tin trong tài liệu để trả lời câu hỏi này."
@@ -456,8 +464,14 @@ def _iter_docx_blocks(doc: DocxDocument):
 
 def parse_docx_to_structured_stream(docx_path: Path, title_override: Optional[str] = None) -> Dict[str, Any]:
     docx_path = Path(docx_path)
-    doc = Document(str(docx_path))
     title = (title_override or docx_path.stem).strip()
+    if not _HAS_PYTHON_DOCX:
+        md_text, _ = extract_docx_text(docx_path)
+        stream = markdown_to_structured_stream(title, md_text)
+        stats, headings = _count_stream_stats(stream)
+        return {"title": title, "stream": stream, "stats": stats, "headings": headings}
+
+    doc = Document(str(docx_path))
 
     lines: List[str] = ["[DOC]"]
     h1_count = h2_count = para_count = table_count = 0
@@ -658,23 +672,34 @@ def parse_pdf_to_structured_stream(pdf_path: Path, title_override: Optional[str]
 def parse_text_to_structured_stream(file_path: Path, title_override: Optional[str] = None) -> Dict[str, Any]:
     file_path = Path(file_path)
     title = (title_override or file_path.stem).strip()
-    raw = file_path.read_text(encoding="utf-8", errors="ignore")
+    raw = read_text_smart(file_path)
+    stream = markdown_to_structured_stream(title, raw)
+    stats, headings = _count_stream_stats(stream)
+    return {"title": title, "stream": stream, "stats": stats, "headings": headings}
+
+
+def parse_doc_to_structured_stream(file_path: Path, title_override: Optional[str] = None) -> Dict[str, Any]:
+    file_path = Path(file_path)
+    title = (title_override or file_path.stem).strip()
+    raw, _ = extract_doc_text(file_path)
     stream = markdown_to_structured_stream(title, raw)
     stats, headings = _count_stream_stats(stream)
     return {"title": title, "stream": stream, "stats": stats, "headings": headings}
 
 
 def parse_document_to_structured_stream(file_path: Path, title_override: Optional[str] = None) -> Dict[str, Any]:
-    """Universal offline structure parser for .docx, .pdf, .txt, and .md files."""
+    """Universal offline structure parser for .docx, .doc, .pdf, .txt, and .md files."""
     p = Path(file_path)
     ext = p.suffix.lower()
     if ext == ".docx":
         return parse_docx_to_structured_stream(p, title_override=title_override)
+    if ext == ".doc":
+        return parse_doc_to_structured_stream(p, title_override=title_override)
     if ext == ".pdf":
         return parse_pdf_to_structured_stream(p, title_override=title_override)
     if ext in (".txt", ".md", ".markdown", ".csv", ".json"):
         return parse_text_to_structured_stream(p, title_override=title_override)
-    raise ValueError(f"Unsupported document format '{ext}'. Supported: .docx, .pdf, .txt, .md")
+    raise ValueError(f"Unsupported document format '{ext}'. Supported: .docx, .doc, .pdf, .txt, .md")
 
 
 def extract_multiscale_vectors_batched(memory_states: List[Dict[str, Any]]) -> Tuple[torch.Tensor, torch.Tensor]:
