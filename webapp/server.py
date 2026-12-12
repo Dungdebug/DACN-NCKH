@@ -114,7 +114,7 @@ class SnapshotBackupRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     query: str
-    mode: str = "hybrid_sa_cms"  # "full_context" | "pure_sa_cms" | "hybrid_sa_cms" | "hope_smollm"
+    mode: str = "hybrid_sa_cms"  # "pure_sa_cms" | "hybrid_sa_cms"
     top_k: int = 5
     active_doc_ids: Optional[List[str]] = None
     allow_online: bool = True

@@ -1407,8 +1407,6 @@ class DocumentRAGEngine:
             l2 += 0.30
             l3 += 0.55
             l1 = max(0.05, l1 * 0.45)
-        elif mode == "full_context":
-            l3 += 0.35
 
         # Softmax-like positive normalization to exact 100%
         raw = [math.exp(l1), math.exp(l2), math.exp(l3)]
