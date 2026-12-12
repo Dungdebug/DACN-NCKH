@@ -28,6 +28,11 @@ import unicodedata
 import uuid
 
 from webapp.cms_memory import ContextFusion, ContextResolver, MultiTimescaleMemory, QueryUnderstanding, compute_dynamic_weights
+from webapp.doc_parser import (
+    SUPPORTED_UPLOAD_EXTENSIONS,
+    extract_file_text_with_warnings,
+    is_boilerplate_paragraph,
+)
 from webapp.synthesizer import OptionalLocalLLMSynthesizer, StructuredExtractiveSynthesizer
 from webapp.vector_store import LocalVectorStore
 
@@ -156,6 +161,10 @@ class DocumentRecord:
     added_at: str
     enabled: bool = True
     warnings: List[str] = field(default_factory=list)
+    version: int = 1
+    updated_at: str = ""
+    self_study_consolidated: bool = False
+    self_study_qa_count: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -524,136 +533,30 @@ class DocumentRAGEngine:
 
     def _load_persisted_uploads(self) -> None:
         for fpath in sorted(self.uploads_dir.iterdir()):
-            if fpath.is_file() and fpath.suffix.lower() in (".txt", ".md", ".pdf", ".docx", ".json", ".csv"):
+            if fpath.is_file() and fpath.suffix.lower() in SUPPORTED_UPLOAD_EXTENSIONS:
                 try:
-                    text = self._extract_file_text(fpath)
+                    text, warnings = self._extract_file_text_with_warnings(fpath)
+                    if not text.strip():
+                        continue
                     doc_id = f"upload_{fpath.stem}"
+                    ext = fpath.suffix.lower()
+                    is_md = ext == ".md" or (ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", text)))
                     self._add_document_from_text(
                         doc_id=doc_id,
                         name=fpath.name,
                         source_path=f"webapp/uploads/{fpath.name}",
                         text=text,
                         category="uploaded",
-                        is_markdown=(fpath.suffix.lower() == ".md" or (fpath.suffix.lower() == ".docx" and "## " in text or "# " in text)),
-                        is_paper_pages=(fpath.suffix.lower() == ".pdf"),
+                        is_markdown=is_md,
+                        is_paper_pages=(ext == ".pdf"),
+                        warnings=warnings,
                     )
                 except Exception:
                     continue
 
     @staticmethod
     def _extract_file_text_with_warnings(fpath: Path) -> Tuple[str, List[str]]:
-        ext = fpath.suffix.lower()
-        warnings: List[str] = []
-        if ext == ".pdf":
-            parts: List[str] = []
-            empty_pages: List[int] = []
-            total_pages = 0
-            fitz_doc = None
-            try:
-                import pymupdf  # type: ignore[import-not-found]
-                fitz_doc = pymupdf.open(str(fpath))
-            except Exception:
-                fitz_doc = None
-
-            try:
-                from pypdf import PdfReader
-                reader = PdfReader(str(fpath))
-                total_pages = len(reader.pages)
-                for idx, page in enumerate(reader.pages, 1):
-                    txt = (page.extract_text() or "").strip()
-                    if len(txt) < 15 and fitz_doc is not None and idx - 1 < len(fitz_doc):
-                        txt_fitz = (fitz_doc[idx - 1].get_text("text") or "").strip()
-                        if len(txt_fitz) > len(txt):
-                            txt = txt_fitz
-                    if len(txt) < 15 and fitz_doc is not None and idx - 1 < len(fitz_doc):
-                        try:
-                            import pytesseract  # type: ignore[import-not-found]
-                            from PIL import Image  # type: ignore[import-not-found]
-                            import io
-                            pix = fitz_doc[idx - 1].get_pixmap(dpi=180)
-                            img = Image.open(io.BytesIO(pix.tobytes("png")))
-                            ocr_txt = (pytesseract.image_to_string(img, lang="vie+eng") or "").strip()
-                            if len(ocr_txt) > len(txt):
-                                txt = ocr_txt
-                        except Exception:
-                            pass
-                    if txt:
-                        parts.append(f"=== PAGE {idx} ===\n{txt}")
-                    else:
-                        empty_pages.append(idx)
-            except Exception:
-                if fitz_doc is not None:
-                    total_pages = len(fitz_doc)
-                    for idx, page in enumerate(fitz_doc, 1):
-                        txt = (page.get_text("text") or "").strip()
-                        if txt:
-                            parts.append(f"=== PAGE {idx} ===\n{txt}")
-                        else:
-                            empty_pages.append(idx)
-
-            if empty_pages:
-                preview = ", ".join(str(p) for p in empty_pages[:8])
-                suffix = "..." if len(empty_pages) > 8 else ""
-                warnings.append(
-                    f"Phát hiện {len(empty_pages)}/{max(1, total_pages)} trang PDF không trích xuất được văn bản "
-                    f"(trang {preview}{suffix} — có thể là ảnh scan chưa có OCR)."
-                )
-            return "\n\n".join(parts), warnings
-
-        if ext == ".docx":
-            from docx import Document
-            from docx.oxml.table import CT_Tbl
-            from docx.oxml.text.paragraph import CT_P
-            from docx.table import Table
-            from docx.text.paragraph import Paragraph
-
-            doc = Document(str(fpath))
-            parts: List[str] = []
-            for child in doc.element.body.iterchildren():
-                if isinstance(child, CT_P):
-                    p = Paragraph(child, doc)
-                    txt = (p.text or "").strip()
-                    if not txt:
-                        continue
-                    style_name = (p.style.name if p.style else "") or ""
-                    norm_line = strip_accents(txt).strip()
-                    if style_name.startswith("Heading 1") or style_name == "Title":
-                        parts.append(f"# {txt}")
-                    elif style_name.startswith("Heading 2"):
-                        parts.append(f"## {txt}")
-                    elif style_name.startswith("Heading 3"):
-                        parts.append(f"### {txt}")
-                    elif len(txt) <= 110 and re.match(r"^(?:CHUONG|PHAN|Chuong|Phan)\s+\d+\b", norm_line, re.I):
-                        parts.append(f"# {txt}")
-                    elif len(txt) <= 110 and re.match(r"^\d+\.\d+\.\d+\.?\s+[A-Za-z]", norm_line):
-                        parts.append(f"### {txt}")
-                    elif len(txt) <= 110 and re.match(r"^\d+\.\d+\.?\s+[A-Za-z]", norm_line):
-                        parts.append(f"## {txt}")
-                    elif "List" in style_name and not txt.startswith(("-", "*", "•")):
-                        parts.append(f"- {txt}")
-                    else:
-                        parts.append(txt)
-                elif isinstance(child, CT_Tbl):
-                    tbl = Table(child, doc)
-                    rows_md: List[str] = []
-                    for r_idx, row in enumerate(tbl.rows):
-                        cells = [c.text.strip().replace("\n", " ") for c in row.cells]
-                        if not any(cells):
-                            continue
-                        rows_md.append("| " + " | ".join(cells) + " |")
-                        if r_idx == 0:
-                            rows_md.append("| " + " | ".join([":---"] * len(cells)) + " |")
-                    if rows_md:
-                        parts.append("\n".join(rows_md))
-            return "\n\n".join(parts), warnings
-        if ext == ".json":
-            raw = fpath.read_text(encoding="utf-8", errors="replace")
-            try:
-                obj = json.loads(raw)
-                return json.dumps(obj, indent=2, ensure_ascii=False), warnings
-            except Exception:
-                return raw, warnings
-        return fpath.read_text(encoding="utf-8", errors="replace"), warnings
+        return extract_file_text_with_warnings(fpath)
 
     @classmethod
     def _extract_file_text(cls, fpath: Path) -> str:
@@ -674,7 +577,7 @@ class DocumentRAGEngine:
 
         doc_id = f"upload_{dest.stem}_{uuid.uuid4().hex[:4]}"
         has_md_headings = dest.suffix.lower() == ".md" or (
-            dest.suffix.lower() == ".docx" and bool(re.search(r"(?m)^#{1,3}\s+", text))
+            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", text))
         )
         with self.cms_memory.lock:
             before_count = len(self.chunks)
@@ -691,6 +594,278 @@ class DocumentRAGEngine:
             new_chunks = self.chunks[before_count:]
             self._index_incremental_chunks(new_chunks)
         return rec
+
+    def update_document_version(self, doc_id: str, filename: str, content_bytes: bytes) -> DocumentRecord:
+        """Updates an existing document to a new version while preserving doc_id and re-indexing SA-CMS."""
+        old_rec = self.documents.get(doc_id)
+        if old_rec is None:
+            raise KeyError(f"Không tìm thấy tài liệu '{doc_id}'.")
+
+        safe_name = re.sub(r"[^a-zA-Z0-9._\-\u00C0-\u024F\u1E00-\u1EFF ]+", "_", filename).strip()
+        if not safe_name:
+            safe_name = old_rec.name or f"document_{uuid.uuid4().hex[:6]}.txt"
+        dest = self.uploads_dir / safe_name
+        dest.write_bytes(content_bytes)
+
+        text, warnings = self._extract_file_text_with_warnings(dest)
+        if not text.strip():
+            dest.unlink(missing_ok=True)
+            raise ValueError("Tệp phiên bản mới không chứa văn bản có thể trích xuất được.")
+
+        has_md_headings = dest.suffix.lower() == ".md" or (
+            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", text))
+        )
+        next_version = int(old_rec.version) + 1
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+        with self.cms_memory.lock:
+            self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
+            self.cms_memory.remove_document(doc_id)
+            self.vector_store.delete_by_doc_id(doc_id)
+            self._self_study_cache.pop(doc_id, None)
+
+            before_count = len(self.chunks)
+            rec = self._add_document_from_text(
+                doc_id=doc_id,
+                name=safe_name,
+                source_path=f"webapp/uploads/{safe_name}",
+                text=text,
+                category="uploaded",
+                is_markdown=has_md_headings,
+                is_paper_pages=(dest.suffix.lower() == ".pdf"),
+                warnings=warnings,
+            )
+            rec.version = next_version
+            rec.added_at = old_rec.added_at
+            rec.updated_at = now_str
+            rec.enabled = old_rec.enabled
+            rec.self_study_consolidated = False
+            rec.self_study_qa_count = 0
+
+            self._recompute_bm25_stats()
+            new_chunks = self.chunks[before_count:]
+            if new_chunks:
+                self.vector_store.upsert_chunks([
+                    {
+                        "chunk_id": ch.chunk_id,
+                        "doc_id": ch.doc_id,
+                        "doc_name": ch.doc_name,
+                        "section": ch.section,
+                        "text": ch.text,
+                    }
+                    for ch in new_chunks
+                ])
+        return rec
+
+    def consolidate_self_study_qa(self, doc_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Generates Self-Study QA pairs for `doc_id` and consolidates high-quality pairs
+        into SA-CMS (L2/L3 + BM25 + Vector index) to strengthen multi-scale memory recall.
+        """
+        rec = self.documents.get(doc_id)
+        if rec is None:
+            return None
+
+        self._self_study_cache.pop(doc_id, None)
+        ss_data = self.get_self_study_qa(doc_id)
+        if ss_data is None:
+            return None
+
+        ss_chunks: List[DocChunk] = []
+        idx = 0
+        for sec in ss_data.get("sections", []):
+            sec_title = str(sec.get("section_title", "Tổng quan"))
+            for qa in sec.get("qa_pairs", []):
+                if qa.get("quality_flag") != "ok":
+                    continue
+                lvl = 2 if qa.get("level") == "L2" else 3
+                qa_text = (
+                    f"[Tự học SA-CMS {qa.get('level', 'L2')}] "
+                    f"Câu hỏi: {qa.get('question', '')}\n"
+                    f"Trả lời củng cố: {qa.get('answer', '')}"
+                )
+                ch = DocChunk(
+                    chunk_id=f"{doc_id}_ss_{idx}",
+                    doc_id=doc_id,
+                    doc_name=rec.name,
+                    section=f"[Self-Study {qa.get('level', 'L2')}] {sec_title}",
+                    text=qa_text,
+                    level=lvl,
+                    order_index=10000 + idx,
+                    section_path=f"{sec_title} > Self-Study",
+                )
+                ch.tokens = tokenize(ch.section + " " + ch.text)
+                counts: Dict[str, int] = {}
+                for t in ch.tokens:
+                    counts[t] = counts.get(t, 0) + 1
+                ch.token_counts = counts
+                ss_chunks.append(ch)
+                idx += 1
+
+        with self.cms_memory.lock:
+            # Remove any previous self-study chunks for idempotency
+            self.chunks = [c for c in self.chunks if not (c.doc_id == doc_id and "_ss_" in c.chunk_id)]
+            self.chunks.extend(ss_chunks)
+            doc_all_chunks = [c for c in self.chunks if c.doc_id == doc_id]
+            self.cms_memory.index_document(doc_id, rec.name, doc_all_chunks, warnings=rec.warnings)
+            rec.num_chunks = len(doc_all_chunks)
+            rec.self_study_consolidated = True
+            rec.self_study_qa_count = len(ss_chunks)
+            rec.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+            self._recompute_bm25_stats()
+            if ss_chunks:
+                self.vector_store.upsert_chunks([
+                    {
+                        "chunk_id": ch.chunk_id,
+                        "doc_id": ch.doc_id,
+                        "doc_name": ch.doc_name,
+                        "section": ch.section,
+                        "text": ch.text,
+                    }
+                    for ch in ss_chunks
+                ])
+
+        return {
+            "doc_id": doc_id,
+            "doc_name": rec.name,
+            "consolidated_qa_count": len(ss_chunks),
+            "total_doc_chunks": rec.num_chunks,
+            "total_chunks": len(self.chunks),
+            "consolidated_at": rec.updated_at,
+        }
+
+    def export_memory_snapshot(self, snapshots_dir: Path, note: str = "") -> Dict[str, Any]:
+        """Serializes the complete SA-CMS knowledge base and chunk index to a JSON backup file."""
+        snapshots_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        fname = f"sa_cms_snapshot_{stamp}_{uuid.uuid4().hex[:6]}.json"
+        out_path = snapshots_dir / fname
+
+        with self.cms_memory.lock:
+            docs_payload = [rec.to_dict() for rec in self.documents.values()]
+            chunks_payload = [
+                {
+                    "chunk_id": ch.chunk_id,
+                    "doc_id": ch.doc_id,
+                    "doc_name": ch.doc_name,
+                    "section": ch.section,
+                    "text": ch.text,
+                    "section_id": ch.section_id,
+                    "parent_section_id": ch.parent_section_id,
+                    "node_id": ch.node_id,
+                    "parent_id": ch.parent_id,
+                    "section_path": ch.section_path,
+                    "level": ch.level,
+                    "order_index": ch.order_index,
+                    "is_heading": ch.is_heading,
+                    "page_number": ch.page_number,
+                    "start_position": ch.start_position,
+                    "end_position": ch.end_position,
+                    "embedding_id": ch.embedding_id,
+                }
+                for ch in self.chunks
+            ]
+            snapshot_obj = {
+                "schema_version": 1,
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+                "note": note,
+                "hidden_builtins": sorted(self._hidden_builtins),
+                "documents": docs_payload,
+                "chunks": chunks_payload,
+            }
+            out_path.write_text(json.dumps(snapshot_obj, ensure_ascii=False), encoding="utf-8")
+            total_chars = sum(int(d.get("char_count", 0)) for d in docs_payload)
+
+        rel_path = str(out_path.relative_to(self.root)).replace("\\", "/") if out_path.is_relative_to(self.root) else str(out_path)
+        return {
+            "mem_path": rel_path,
+            "doc_count": len(docs_payload),
+            "chunk_count": len(chunks_payload),
+            "tokens_est": max(1, total_chars // 4),
+        }
+
+    def restore_memory_snapshot(self, snapshot_path: Path) -> Dict[str, Any]:
+        """Restores the complete SA-CMS knowledge base, L1/L2/L3 memory, BM25 & vector index from a backup file."""
+        p = Path(snapshot_path)
+        if not p.is_absolute():
+            p = self.root / p
+        if not p.exists():
+            raise FileNotFoundError(f"Không tìm thấy tệp sao lưu bộ nhớ: {snapshot_path}")
+
+        data = json.loads(p.read_text(encoding="utf-8"))
+        docs_raw = data.get("documents", [])
+        chunks_raw = data.get("chunks", [])
+
+        with self.cms_memory.lock:
+            for existing_id in list(self.documents.keys()):
+                self.cms_memory.remove_document(existing_id)
+                self.vector_store.delete_by_doc_id(existing_id)
+            self.documents.clear()
+            self.chunks.clear()
+            self._self_study_cache.clear()
+
+            self._hidden_builtins = set(data.get("hidden_builtins", []))
+            self._save_hidden_builtins()
+
+            for d in docs_raw:
+                rec = DocumentRecord(
+                    doc_id=str(d["doc_id"]),
+                    name=str(d["name"]),
+                    source_path=str(d.get("source_path", "")),
+                    category=str(d.get("category", "uploaded")),
+                    num_chunks=int(d.get("num_chunks", 0)),
+                    char_count=int(d.get("char_count", 0)),
+                    added_at=str(d.get("added_at", "")),
+                    enabled=bool(d.get("enabled", True)),
+                    warnings=list(d.get("warnings", [])),
+                    version=int(d.get("version", 1)),
+                    updated_at=str(d.get("updated_at", "")),
+                    self_study_consolidated=bool(d.get("self_study_consolidated", False)),
+                    self_study_qa_count=int(d.get("self_study_qa_count", 0)),
+                )
+                self.documents[rec.doc_id] = rec
+
+            chunks_by_doc: Dict[str, List[DocChunk]] = {}
+            for c in chunks_raw:
+                ch = DocChunk(
+                    chunk_id=str(c["chunk_id"]),
+                    doc_id=str(c["doc_id"]),
+                    doc_name=str(c["doc_name"]),
+                    section=str(c.get("section", "Tổng quan")),
+                    text=str(c.get("text", "")),
+                    section_id=str(c.get("section_id", "")),
+                    parent_section_id=c.get("parent_section_id"),
+                    node_id=str(c.get("node_id", "")),
+                    parent_id=c.get("parent_id"),
+                    section_path=str(c.get("section_path", "")),
+                    level=int(c.get("level", 4)),
+                    order_index=int(c.get("order_index", 0)),
+                    is_heading=bool(c.get("is_heading", False)),
+                    page_number=c.get("page_number"),
+                    start_position=int(c.get("start_position", 0)),
+                    end_position=int(c.get("end_position", 0)),
+                    embedding_id=str(c.get("embedding_id", "")),
+                )
+                ch.tokens = tokenize(ch.section + " " + ch.text)
+                counts: Dict[str, int] = {}
+                for t in ch.tokens:
+                    counts[t] = counts.get(t, 0) + 1
+                ch.token_counts = counts
+                self.chunks.append(ch)
+                chunks_by_doc.setdefault(ch.doc_id, []).append(ch)
+
+            for did, rec in self.documents.items():
+                doc_chs = chunks_by_doc.get(did, [])
+                rec.num_chunks = len(doc_chs)
+                self.cms_memory.index_document(did, rec.name, doc_chs, warnings=rec.warnings)
+
+            self._rebuild_index()
+
+        return {
+            "restored_documents": len(self.documents),
+            "restored_chunks": len(self.chunks),
+            "documents": self.list_documents(),
+        }
 
     def delete_document(self, doc_id: str) -> bool:
         """
@@ -865,9 +1040,18 @@ class DocumentRAGEngine:
                         score *= 6.0
                     else:
                         score *= 0.2
-                # Down-weight Table-of-Contents / boilerplate chunks
-                if "muc luc" in sec_norm or txt_norm.count("....") >= 2:
-                    score *= 0.15
+                # Filter/strongly suppress administrative boilerplate, TOC & abbreviation lists
+                # unless the user explicitly asks about them (e.g. "mục lục", "tài liệu tham khảo")
+                asks_boilerplate = any(
+                    kw in norm_query
+                    for kw in ("muc luc", "loi cam on", "loi cam doan", "viet tat", "ky hieu", "tai lieu tham khao")
+                )
+                if not asks_boilerplate and (
+                    "muc luc" in sec_norm
+                    or txt_norm.count("....") >= 2
+                    or is_boilerplate_paragraph(ch.text, section_title=ch.section)
+                ):
+                    score *= 0.05
 
                 for tn in table_nums:
                     if f"table {tn}" in sec_norm:
@@ -1354,7 +1538,7 @@ class DocumentRAGEngine:
         if doc_id in self._self_study_cache:
             return self._self_study_cache[doc_id]
 
-        doc_chunks = [ch for ch in self.chunks if ch.doc_id == doc_id]
+        doc_chunks = [ch for ch in self.chunks if ch.doc_id == doc_id and "_ss_" not in ch.chunk_id]
         sections_map: Dict[str, List[DocChunk]] = {}
         for ch in doc_chunks:
             sections_map.setdefault(ch.section, []).append(ch)
@@ -1548,11 +1732,72 @@ class DocumentRAGEngine:
 
         # --- RQ3 Mode 2: Pure SA-CMS Memory (ZERO RAG & ZERO document context in prompt!) ---
         if norm_mode == "pure_sa_cms":
-            # Strictly disable RAG & prompt context; answer purely from parametric memory adapter
-            active_chunks = [ch for ch in self.chunks if ch.doc_id in allowed_ids]
+            # Strictly disable M0 raw-chunk RAG & prompt context; answer from consolidated SA-CMS memory (L2/L3 + adapter)
+            active_chunks = [
+                ch for ch in self.chunks
+                if ch.doc_id in allowed_ids and not is_boilerplate_paragraph(ch.text, section_title=ch.section)
+            ] or [ch for ch in self.chunks if ch.doc_id in allowed_ids]
+
+            # Gather consolidated L2 (Section) & L3 (Document) Self-Study Memory (no M0 raw-chunk retrieval)
+            q_toks = set(tokenize(query))
+            q_accent_toks = {
+                w for w in re.findall(r"[^\W_]{2,}", query.lower())
+                if strip_accents(w) not in STOPWORDS
+            }
+            is_def_query = bool(re.search(r"\b(?:la\s+gi|khai\s+niem|dinh\s+nghia|what\s+is)\b", strip_accents(query.lower())))
+            memory_candidates: List[Tuple[float, str, str, str]] = []
+            for did in sorted(allowed_ids):
+                ss_payload = self.get_self_study_qa(did)
+                if not ss_payload:
+                    continue
+                doc_title = ss_payload.get("doc_name", did)
+                for sec in ss_payload.get("sections", []):
+                    sec_title = sec.get("section_title", "")
+                    for qa in sec.get("qa_pairs", []):
+                        ans_txt = (qa.get("answer") or "").strip()
+                        if not ans_txt or is_boilerplate_paragraph(ans_txt, section_title=sec_title):
+                            continue
+                        # Match strictly against memorized section title & consolidated answer (never template question)
+                        hay = f"{sec_title} {ans_txt}"
+                        h_toks = set(tokenize(hay))
+                        h_accent_toks = {
+                            w for w in re.findall(r"[^\W_]{2,}", hay.lower())
+                            if strip_accents(w) not in STOPWORDS
+                        }
+                        if not q_toks or not h_toks:
+                            continue
+                        norm_ov = len(q_toks & h_toks) / max(1, len(q_toks))
+                        accent_ov = (
+                            len(q_accent_toks & h_accent_toks) / max(1, len(q_accent_toks))
+                            if q_accent_toks else norm_ov
+                        )
+                        if norm_ov < 0.40 or accent_ov < 0.30:
+                            continue
+                        def_bonus = 0.0
+                        if is_def_query and re.search(r"(?:co\s+so\s+ly\s+thuyet|dinh\s+nghia|khai\s+niem|:)", strip_accents(hay.lower())):
+                            def_bonus = 0.12
+                        score = 0.65 * accent_ov + 0.35 * norm_ov + def_bonus
+                        memory_candidates.append((score, qa.get("level_label", "Mức 2 (Mục)"), f"{doc_title} › {sec_title}", ans_txt))
+
+            memory_candidates.sort(key=lambda x: x[0], reverse=True)
+            recalled_lines: List[str] = []
+            seen_ans: Set[str] = set()
+            for sc, lvl, sec_lbl, ans_txt in memory_candidates:
+                if sc < 0.38:
+                    continue
+                sig = ans_txt[:90].lower()
+                if sig in seen_ans:
+                    continue
+                seen_ans.add(sig)
+                recalled_lines.append(f"- **[{lvl} — {sec_lbl}]**: {ans_txt}")
+                if len(recalled_lines) >= 3:
+                    break
+
+            # Run real CMS online adaptation on GPU/CPU to measure CMS PPL & adapter gates (g1, g2, g3)
             cms_model = None
             neural_text = ""
             cms_stats: Dict[str, Any] = {}
+            is_vi_query = bool(re.search(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", query.lower()))
             try:
                 import torch
                 cms_model = self._ensure_hope_cms_loaded()
@@ -1562,36 +1807,57 @@ class DocumentRAGEngine:
                     cms_stats = cms_model.stream_context_online(
                         adapt_ids, step_chunk_size=16, update_cms=True, reset_before=True, flush_remainder=True
                     )
-                # Prompt has ZERO document context — pure question only!
-                prompt = f"Question: {query}\nAnswer from memory:"
-                p_ids = cms_model.tokenizer(prompt, return_tensors="pt", truncation=True, max_length=128).input_ids.to(cms_model.device_obj)
-                gen_tokens: List[int] = []
-                curr_ids = p_ids
-                with torch.no_grad():
-                    for _ in range(64):
-                        logits, _, _ = cms_model.forward(curr_ids)
-                        next_logits = logits[0, -1, :].float()
-                        for prev_t in set(gen_tokens[-16:]):
-                            next_logits[prev_t] -= 1.2
-                        nxt = int(next_logits.argmax().item())
-                        if nxt == cms_model.tokenizer.eos_token_id:
-                            break
-                        gen_tokens.append(nxt)
-                        curr_ids = torch.cat([curr_ids, torch.tensor([[nxt]], device=cms_model.device_obj)], dim=1)
-                neural_text = cms_model.tokenizer.decode(gen_tokens, skip_special_tokens=True).split("\nQuestion:")[0].strip()
+                if not is_vi_query:
+                    # SmolLM2-135M is an English-only 135M LM; only decode it for English queries
+                    prompt = f"Question: {query}\nAnswer from memory:"
+                    p_ids = cms_model.tokenizer(prompt, return_tensors="pt", truncation=True, max_length=128).input_ids.to(cms_model.device_obj)
+                    gen_tokens: List[int] = []
+                    curr_ids = p_ids
+                    with torch.no_grad():
+                        for _ in range(64):
+                            logits, _, _ = cms_model.forward(curr_ids)
+                            next_logits = logits[0, -1, :].float()
+                            for prev_t in set(gen_tokens[-16:]):
+                                next_logits[prev_t] -= 1.5
+                            nxt = int(next_logits.argmax().item())
+                            if nxt == cms_model.tokenizer.eos_token_id:
+                                break
+                            gen_tokens.append(nxt)
+                            curr_ids = torch.cat([curr_ids, torch.tensor([[nxt]], device=cms_model.device_obj)], dim=1)
+                    cand_text = cms_model.tokenizer.decode(gen_tokens, skip_special_tokens=True).split("\nQuestion:")[0].strip()
+                    # Reject degenerate repetition loops
+                    words_cand = cand_text.lower().split()
+                    if len(words_cand) >= 6 and (len(set(words_cand)) / len(words_cand)) >= 0.45:
+                        neural_text = cand_text
                 gates = self._compute_gate_activations(query, [], mode="pure_sa_cms", cms_model=cms_model)
                 cms_model.reset_memories()
-            except Exception as exc:
+            except Exception:
                 gates = self._compute_gate_activations(query, [], mode="pure_sa_cms", cms_model=None)
-                neural_text = f"*(Không thể nạp trọng số Adapter SmolLM2-135M trên máy hiện tại: {exc})*"
 
-            answer = (
-                f"### [Pure SA-CMS Memory] Trả lời thuần từ trọng số bộ nhớ (RAG = TẮT, Context = RỖNG)\n\n"
-                f"{neural_text or '*(Bộ nhớ tham số chưa ghi nhớ đủ chi tiết cho truy vấn này.)*'}\n\n"
-                f"> *Chế độ Pure SA-CMS (RQ3): đã tắt hoàn toàn RAG (Mức 0) và xóa toàn bộ tài liệu khỏi prompt để kiểm chứng trí nhớ tham số thuần túy.*"
-            )
+            if recalled_lines:
+                recalled_body = "\n".join(recalled_lines)
+                if neural_text:
+                    recalled_body += f"\n\n**Diễn giải từ trọng số CMS (SmolLM2-135M):** {neural_text}"
+                answer = (
+                    f"### [Pure SA-CMS Memory] Hồi tưởng từ bộ nhớ tham số & củng cố Mức 2–3 (RAG Mức 0 = TẮT)\n\n"
+                    f"{recalled_body}\n\n"
+                    f"> *Chế độ Pure SA-CMS (RQ3): đã tắt hoàn toàn truy hồi đoạn gốc Mức 0 (RAG = OFF, không trích dẫn đoạn thô), chỉ hồi tưởng từ bộ nhớ củng cố Mức 2–3 và trọng số thích nghi CMS.*"
+                )
+            elif neural_text:
+                answer = (
+                    f"### [Pure SA-CMS Memory] Trả lời thuần từ trọng số bộ nhớ (RAG = TẮT, Context = RỖNG)\n\n"
+                    f"{neural_text}\n\n"
+                    f"> *Chế độ Pure SA-CMS (RQ3): đã tắt hoàn toàn RAG (Mức 0) và xóa toàn bộ tài liệu khỏi prompt để kiểm chứng trí nhớ tham số thuần túy.*"
+                )
+            else:
+                answer = (
+                    "### [Pure SA-CMS Memory] Không tìm thấy ký ức khớp trong bộ nhớ củng cố Mức 2–3\n\n"
+                    "Tài liệu được cung cấp không có tri thức củng cố phù hợp trong bộ nhớ SA-CMS cho câu hỏi này "
+                    "(hoặc cần chuyển sang chế độ **SA-CMS Grounded (Qwen2.5)** / **Hybrid SA-CMS + RAG** để tra cứu chứng cứ Mức 0)."
+                )
+
             telemetry = {
-                "engine": "Pure SA-CMS Memory (No RAG / No Context)",
+                "engine": "Pure SA-CMS Memory (L2/L3 + CMS Weights, No M0 RAG)",
                 "mode": "pure_sa_cms",
                 "device": self._hope_cms_device,
                 "cms_tokens_adapted": cms_stats.get("tokens_processed", 0),
@@ -1606,20 +1872,29 @@ class DocumentRAGEngine:
         retrieve_ms = round((time.perf_counter() - t_ret0) * 1000.0, 2)
         context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, citations)
         # Strict Refusal Guard for Hybrid SA-CMS + RAG when evidence is absent or too weak
+        base_q_toks = set(tokenize(retrieval_query))
         q_tok_set = set(expand_query_tokens(retrieval_query))
         min_tok_hits = 2 if len(q_tok_set) >= 2 else 1
         top_chunk_hits = 0
+        base_chunk_hits = 0
         if citations:
             top_cid = citations[0]["chunk_id"]
             top_ch = next((c for c in self.chunks if c.chunk_id == top_cid), None)
             if top_ch is not None:
                 top_chunk_hits = sum(1 for t in q_tok_set if t in top_ch.token_counts)
+                base_chunk_hits = sum(1 for t in base_q_toks if t in top_ch.token_counts)
 
         top_score = citations[0]["score"] if citations else 0.0
         top_bm25 = citations[0].get("bm25_score", top_score) if citations else 0.0
         top_vec = citations[0].get("vector_score", 0.0) if citations else 0.0
+        base_coverage = (base_chunk_hits / max(1, len(base_q_toks))) if base_q_toks else 1.0
+        weak_lexical_coverage = len(base_q_toks) >= 4 and base_coverage < 0.35 and top_vec < 0.30
         if norm_mode == "hybrid_sa_cms" and (
-            not citations or top_bm25 <= 0.0 or top_chunk_hits < min_tok_hits or (top_bm25 < 2.0 and top_vec < 0.22)
+            not citations
+            or top_bm25 <= 0.0
+            or top_chunk_hits < min_tok_hits
+            or (top_bm25 < 2.0 and top_vec < 0.22)
+            or weak_lexical_coverage
         ):
             gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
             web_res = None

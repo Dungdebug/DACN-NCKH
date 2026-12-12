@@ -227,15 +227,31 @@ def main() -> None:
     report: Dict[str, Any] = {
         "paper": "Nested Learning: The Illusion of Deep Learning Architecture (arXiv:2512.24695v1)",
         "preset": preset_name,
-        "data_policy": "100% REAL HuggingFace Datasets & Exact Paper Benchmarks (ZERO synthetic/mock text)",
+        "data_separation_policy": (
+            "Strict separation: `measured_results` contains ONLY numbers measured on this machine under "
+            f"preset=`{preset_name}`; `paper_reference_only` contains verbatim Table 1–6 / Fig. 4–12 numbers "
+            "from arXiv:2512.24695v1 for reference only and is NEVER mixed with measured runs."
+        ),
         "hardware": hw,
         "hardware_plan": hw_plan,
         "compute_split": scheduler.summary_dict(),
         "architecture_inspection": inspect_preset_architecture(preset_name),
-        "paper_reference_tables": get_complete_paper_reference(),
+        "measured_results": {
+            "data_origin": "measured_run",
+            "preset": preset_name,
+            "hardware_tier": hw_plan["tier_id"],
+            "experiments": {},
+        },
+        "paper_reference_only": {
+            "data_origin": "paper_reference_verbatim",
+            "source": "arXiv:2512.24695v1",
+            "tables": get_complete_paper_reference(),
+        },
+        # Alias kept for backward compatibility with existing scripts reading `report["experiments"]`
         "experiments": {},
     }
     report = _load_existing_report(out_path, report, fresh=args.fresh)
+    report["measured_results"]["experiments"] = report["experiments"]
 
     # Shared CPU-prepared pinned real corpus (loaded once on CPU threads & reused cleanly by Stages 1,2,3,4,8!)
     shared_corpus: Optional[Dict[str, Any]] = None
@@ -295,6 +311,9 @@ def main() -> None:
             print(f"  -> [LỖI tại {stage_id}] {err_str}")
             traceback.print_exc()
             raise
+        finally:
+            # Always release GPU VRAM between stages to protect small-VRAM GPUs
+            scheduler.cleanup_gpu()
 
     # 1. Real Pre-training (HOPE + Baselines on TinyStories + FineWeb-Edu -> WikiText-2)
     if experiment in ("all", "real_pretrain"):

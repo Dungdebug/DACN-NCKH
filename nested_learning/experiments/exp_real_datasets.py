@@ -30,6 +30,11 @@ from nested_learning.hope.model import HOPELanguageModel
 from nested_learning.hope.pretrained import PretrainedCMSLanguageModel
 from nested_learning.hope.baselines import EWCRegularizer, InCAExternalLearner
 from nested_learning.optimizers import M3Optimizer, MuonOptimizer, AdaMuonOptimizer
+from nested_learning.metrics import (
+    bootstrap_ci_95,
+    compute_continual_forgetting_metrics,
+    paired_significance_test,
+)
 from nested_learning.training_tracker import TrainingProgressTracker
 from nested_learning.paper_reference_data import (
     PAPER_TABLE_2_LM_REASONING,
@@ -493,6 +498,9 @@ def run_real_context_usage_fig10(
 
     ckpt_dir = Path("checkpoints") / preset.name
     curves: Dict[str, Dict[str, float]] = {}
+    stability_diagnostics: Dict[str, Dict[str, Any]] = {}
+    per_seq_nll_max: Dict[str, List[float]] = {}
+    max_ctx = max(context_lengths)
 
     for arch, fname in [("hope", "hope_lm_real_best.pt"), ("transformer", "transformer_real_best.pt")]:
         cpath = ckpt_dir / fname
@@ -510,30 +518,62 @@ def run_real_context_usage_fig10(
             architecture=arch,
             cms_num_levels=cfg["cms_num_levels"],
             cms_lowest_freq_chunk=cfg["cms_lowest_freq_chunk"],
+            elastic_anchor=bool(cfg.get("elastic_anchor", False)),
+            structure_aligned_cms=bool(cfg.get("structure_aligned_cms", False)),
         ).to(scheduler.gpu_device)
         model.load_state_dict(payload["model_state_dict"])
         model.eval()
 
         eval_batch = scheduler.to_gpu(wt_long[: min(12, len(wt_long))])
         arch_curve: Dict[str, float] = {}
+        arch_ci: Dict[str, Dict[str, Any]] = {}
+        ppl_vals: List[float] = []
         with torch.no_grad():
             for c_len in context_lengths:
                 sub = eval_batch[:, : c_len + 1]
                 logits, _, _ = model(sub[:, :-1])
-                # Measure real perplexity on the final 16 tokens given `c_len` real WikiText-2 context
-                tail_loss = F.cross_entropy(
+                per_tok = F.cross_entropy(
                     logits[:, -16:, :].reshape(-1, cfg["vocab_size"]),
                     sub[:, -16:].reshape(-1),
-                )
-                arch_curve[f"ctx={c_len}"] = round(math.exp(min(float(tail_loss.item()), 15.0)), 3)
+                    reduction="none",
+                ).view(sub.shape[0], 16)
+                seq_nlls = per_tok.mean(dim=1).detach().cpu().tolist()
+                mean_nll = sum(seq_nlls) / max(1, len(seq_nlls))
+                ppl = round(math.exp(min(float(mean_nll), 15.0)), 3)
+                arch_curve[f"ctx={c_len}"] = ppl
+                arch_ci[f"ctx={c_len}"] = scheduler.run_cpu_bootstrap_ci([math.exp(min(v, 15.0)) for v in seq_nlls])
+                ppl_vals.append(ppl)
+                if c_len == max_ctx:
+                    per_seq_nll_max[arch] = seq_nlls
+        ratio = round(max(ppl_vals) / max(1e-6, min(ppl_vals)), 3) if ppl_vals else 1.0
+        stability_diagnostics[arch] = {
+            "is_stable": bool(ppl_vals and math.isfinite(max(ppl_vals)) and ratio < 5.0),
+            "max_to_min_ppl_ratio": ratio,
+            "bootstrap_ci95_by_context": arch_ci,
+        }
         curves[arch] = arch_curve
         del model
         scheduler.cleanup_gpu()
 
+    paired_tests = {}
+    if "hope" in per_seq_nll_max and "transformer" in per_seq_nll_max:
+        paired_tests["hope_vs_transformer_nll_at_max_ctx"] = scheduler.run_cpu_paired_test(
+            per_seq_nll_max["hope"], per_seq_nll_max["transformer"]
+        )
+
     return {
+        "data_origin": "measured_run",
+        "preset": preset.name,
         "dataset": REAL_DATASETS_REGISTRY["wikitext"],
-        "paper_reference": PAPER_FIGURES_SPEC["Figure 10"],
         "real_wikitext2_ppl_by_context": curves,
+        "stability_diagnostics": stability_diagnostics,
+        "cpu_paired_tests": paired_tests,
+        "paper_reference_only": {
+            "data_origin": "paper_reference_verbatim",
+            "source": "arXiv:2512.24695v1 Figure 10",
+            "spec": PAPER_FIGURES_SPEC["Figure 10"],
+        },
+        "paper_reference": PAPER_FIGURES_SPEC["Figure 10"],
     }
 
 
@@ -883,23 +923,25 @@ def run_real_dbpedia_continual_learning(
         task_test.append((x_te_all[m_te].to(dev), y_te_all[m_te].to(dev)))
 
     # 1. ICL (window-limited recent 2 tasks)
-    icl_curve, win_x, win_y = [], [], []
+    icl_curve, icl_matrix, win_x, win_y = [], [], [], []
     for t in range(n_tasks):
         win_x.append(task_train[t][0])
         win_y.append(task_train[t][1])
         bx = F.normalize(torch.cat(win_x[-2:], dim=0), p=2, dim=-1)
         by = torch.cat(win_y[-2:], dim=0)
-        sx = torch.cat([task_test[i][0] for i in range(t + 1)], dim=0)
-        sy = torch.cat([task_test[i][1] for i in range(t + 1)], dim=0)
-        preds = by[(F.normalize(sx, p=2, dim=-1) @ bx.T).argmax(dim=-1)]
-        icl_curve.append(round(float((preds == sy).float().mean().item() * 100.0), 2))
+        row_t = []
+        for j in range(t + 1):
+            pj = by[(F.normalize(task_test[j][0], p=2, dim=-1) @ bx.T).argmax(dim=-1)]
+            row_t.append(round(float((pj == task_test[j][1]).float().mean().item() * 100.0), 2))
+        icl_matrix.append(row_t)
+        icl_curve.append(round(sum(row_t) / len(row_t), 2))
 
     # 2. EWC
     torch.manual_seed(seed)
     ewc_m = _RealDBpediaLinearMLP(d_in, 128, n_classes).to(dev)
     ewc_reg = EWCRegularizer(ewc_m, lambda_ewc=80.0)
     ewc_opt = torch.optim.AdamW(ewc_m.parameters(), lr=5e-3)
-    ewc_curve = []
+    ewc_curve, ewc_matrix = [], []
     for t in range(n_tasks):
         xt, yt = task_train[t]
         ewc_m.train()
@@ -911,19 +953,25 @@ def run_real_dbpedia_continual_learning(
         ewc_reg.consolidate_task(xt, yt, F.cross_entropy)
         ewc_m.eval()
         with torch.no_grad():
-            sx = torch.cat([task_test[i][0] for i in range(t + 1)], dim=0)
-            sy = torch.cat([task_test[i][1] for i in range(t + 1)], dim=0)
-            ewc_curve.append(round(float((ewc_m(sx).argmax(dim=-1) == sy).float().mean().item() * 100.0), 2))
+            row_t = []
+            for j in range(t + 1):
+                acc_j = float((ewc_m(task_test[j][0]).argmax(dim=-1) == task_test[j][1]).float().mean().item() * 100.0)
+                row_t.append(round(acc_j, 2))
+            ewc_matrix.append(row_t)
+            ewc_curve.append(round(sum(row_t) / len(row_t), 2))
 
     # 3. InCA (External Prototype Learner)
     inca = InCAExternalLearner(top_k_candidates=5)
-    inca_curve = []
+    inca_curve, inca_matrix = [], []
     for t in range(n_tasks):
         xt, yt = task_train[t]
         inca.update(xt, yt)
-        sx = torch.cat([task_test[i][0] for i in range(t + 1)], dim=0)
-        sy = torch.cat([task_test[i][1] for i in range(t + 1)], dim=0)
-        inca_curve.append(round(float((inca.predict(sx) == sy).float().mean().item() * 100.0), 2))
+        row_t = []
+        for j in range(t + 1):
+            acc_j = float((inca.predict(task_test[j][0]) == task_test[j][1]).float().mean().item() * 100.0)
+            row_t.append(round(acc_j, 2))
+        inca_matrix.append(row_t)
+        inca_curve.append(round(sum(row_t) / len(row_t), 2))
 
     # 4. HOPE (Multi-Level CMS Metric-Space Adaptation — metric contrastive/cosine loss avoids softmax bias!)
     torch.manual_seed(seed)
@@ -940,7 +988,7 @@ def run_real_dbpedia_continual_learning(
             blk.ffn.down_proj.weight.mul_(0.02)
     hope_cms.save_initial_state()
     hope_proto = InCAExternalLearner(top_k_candidates=5)
-    hope_curve = []
+    hope_curve, hope_matrix = [], []
     for t in range(n_tasks):
         xt, yt = task_train[t]
         hope_cms.train()
@@ -954,27 +1002,57 @@ def run_real_dbpedia_continual_learning(
         hope_cms.eval()
         with torch.no_grad():
             hope_proto.update(F.normalize(hope_cms(xt), p=2, dim=-1), yt)
-            sx = torch.cat([task_test[i][0] for i in range(t + 1)], dim=0)
-            sy = torch.cat([task_test[i][1] for i in range(t + 1)], dim=0)
-            preds = hope_proto.predict(F.normalize(hope_cms(sx), p=2, dim=-1))
-            hope_curve.append(round(float((preds == sy).float().mean().item() * 100.0), 2))
+            row_t = []
+            for j in range(t + 1):
+                preds_j = hope_proto.predict(F.normalize(hope_cms(task_test[j][0]), p=2, dim=-1))
+                row_t.append(round(float((preds_j == task_test[j][1]).float().mean().item() * 100.0), 2))
+            hope_matrix.append(row_t)
+            hope_curve.append(round(sum(row_t) / len(row_t), 2))
+
+    icl_forg = compute_continual_forgetting_metrics(icl_matrix)
+    ewc_forg = compute_continual_forgetting_metrics(ewc_matrix)
+    inca_forg = compute_continual_forgetting_metrics(inca_matrix)
+    hope_forg = compute_continual_forgetting_metrics(hope_matrix)
+
+    if scheduler is not None:
+        cpu_stats = {
+            "hope_final_task_ci95": scheduler.run_cpu_bootstrap_ci(hope_matrix[-1]),
+            "hope_vs_icl_final_tasks": scheduler.run_cpu_paired_test(hope_matrix[-1], icl_matrix[-1]),
+            "hope_vs_ewc_final_tasks": scheduler.run_cpu_paired_test(hope_matrix[-1], ewc_matrix[-1]),
+        }
+    else:
+        cpu_stats = {
+            "hope_final_task_ci95": bootstrap_ci_95(hope_matrix[-1]),
+            "hope_vs_icl_final_tasks": paired_significance_test(hope_matrix[-1], icl_matrix[-1]),
+            "hope_vs_ewc_final_tasks": paired_significance_test(hope_matrix[-1], ewc_matrix[-1]),
+        }
 
     print(
-        f"  [GPU Real DBpedia-14 CL] Final 14-class Acc -> ICL={icl_curve[-1]}% | "
-        f"EWC={ewc_curve[-1]}% | InCA={inca_curve[-1]}% | HOPE={hope_curve[-1]}%",
+        f"  [GPU Real DBpedia-14 CL] Final 14-class Acc -> ICL={icl_curve[-1]}% (Forg={icl_forg['avg_forgetting_pct']}%) | "
+        f"EWC={ewc_curve[-1]}% (Forg={ewc_forg['avg_forgetting_pct']}%) | "
+        f"InCA={inca_curve[-1]}% (Forg={inca_forg['avg_forgetting_pct']}%) | "
+        f"HOPE={hope_curve[-1]}% (Forg={hope_forg['avg_forgetting_pct']}%)",
         flush=True,
     )
     return {
+        "data_origin": "measured_run",
+        "preset": preset.name,
         "dataset": REAL_DATASETS_REGISTRY["dbpedia_14"],
         "num_classes": n_classes,
         "num_sequential_tasks": n_tasks,
         "train_examples": len(data["train"]),
         "test_examples": len(data["test"]),
         "methods": {
-            "ICL":  {"task_acc_curve": icl_curve,  "final_acc_pct": icl_curve[-1]},
-            "EWC":  {"task_acc_curve": ewc_curve,  "final_acc_pct": ewc_curve[-1]},
-            "InCA": {"task_acc_curve": inca_curve, "final_acc_pct": inca_curve[-1]},
-            "HOPE": {"task_acc_curve": hope_curve, "final_acc_pct": hope_curve[-1]},
+            "ICL":  {"task_acc_curve": icl_curve,  "task_acc_matrix": icl_matrix,  "final_acc_pct": icl_curve[-1],  "forgetting_metrics": icl_forg},
+            "EWC":  {"task_acc_curve": ewc_curve,  "task_acc_matrix": ewc_matrix,  "final_acc_pct": ewc_curve[-1],  "forgetting_metrics": ewc_forg},
+            "InCA": {"task_acc_curve": inca_curve, "task_acc_matrix": inca_matrix, "final_acc_pct": inca_curve[-1], "forgetting_metrics": inca_forg},
+            "HOPE": {"task_acc_curve": hope_curve, "task_acc_matrix": hope_matrix, "final_acc_pct": hope_curve[-1], "forgetting_metrics": hope_forg},
+        },
+        "cpu_statistical_tests": cpu_stats,
+        "paper_reference_only": {
+            "data_origin": "paper_reference_verbatim",
+            "source": "arXiv:2512.24695v1 Figure 6",
+            "spec": PAPER_FIGURES_SPEC["Figure 6"],
         },
     }
 

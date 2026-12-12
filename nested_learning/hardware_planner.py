@@ -244,99 +244,172 @@ def _classify_hardware_tier(hw: Dict[str, Any]) -> Dict[str, Any]:
         tier_label = "Tier 0 — CPU Only (Không có GPU rời)"
         default_preset = "small_gpu"
         batch_size = 4 if avail_ram_gb >= 6.0 else 2
+        grad_accum_steps = 4 if batch_size <= 2 else 2
         seq_len = 64
         train_steps = 80
         baseline_steps = 50
+        target_tokens = 2_000_000
+        safe_vram_cap_mb = 0.0
+        vram_memory_fraction = 0.0
         corpus_cfg = {"n_tinystories": 120, "n_fineweb": 80, "n_wikitext_val": 40}
         precision = "fp32"
         cpu_workers = max(2, min(4, phys // 2))
         torch_threads = max(2, min(12, phys - 1 if phys > 2 else phys))
         pin_memory = False
+        struct_hope_cfg = {
+            "micro_batch_size": 2,
+            "grad_accum_steps": 4,
+            "chunk_size": 256,
+            "target_tokens": 2_000_000,
+            "max_vram_mb": 0.0,
+            "vram_memory_fraction": 0.0,
+        }
         rationale = (
             f"Máy không có GPU CUDA/MPS ({cpu['brand']}, {phys} nhân vật lý, {ram_gb}GB RAM). "
-            "Chọn preset `small_gpu` chạy hoàn toàn trên CPU với batch=4, seq=64 để đảm bảo chạy ổn định không treo máy."
+            "Chọn preset `small_gpu` chạy hoàn toàn trên CPU với batch=4, grad_accum=2, seq=64 để đảm bảo ổn định."
         )
     elif acc_type == "mps":
         tier_id = "mps_apple"
         tier_label = "Tier 1 — Apple Silicon GPU (MPS)"
         default_preset = "small_gpu"
         batch_size = 6 if ram_gb >= 16.0 else 4
+        grad_accum_steps = 2
         seq_len = 96
         train_steps = 160
         baseline_steps = 100
+        target_tokens = 20_000_000
+        safe_vram_cap_mb = round(min(ram_gb * 0.5, 8.0) * 1024.0, 1)
+        vram_memory_fraction = 0.70
         corpus_cfg = {"n_tinystories": 240, "n_fineweb": 160, "n_wikitext_val": 60}
         precision = "fp32"
         cpu_workers = max(2, min(4, phys // 2))
         torch_threads = max(2, min(8, phys // 2))
         pin_memory = False
+        struct_hope_cfg = {
+            "micro_batch_size": 6,
+            "grad_accum_steps": 3,
+            "chunk_size": 384,
+            "target_tokens": 20_000_000,
+            "max_vram_mb": safe_vram_cap_mb,
+            "vram_memory_fraction": vram_memory_fraction,
+        }
         rationale = (
             f"Phát hiện Apple Silicon MPS ({ram_gb}GB Unified Memory). "
-            "Chọn preset `small_gpu` tối ưu trên MPS với batch=6, seq=96."
+            "Chọn preset `small_gpu` tối ưu trên MPS với batch=6, grad_accum=2, seq=96."
         )
     elif vram_gb < 6.0:
         tier_id = "gpu_low_vram"
         tier_label = "Tier 2 — Entry / Laptop GPU (≤ 6 GB VRAM)"
         default_preset = "small_gpu"
         batch_size = 8
+        grad_accum_steps = 2
         seq_len = 96
         train_steps = 160
         baseline_steps = 100
+        target_tokens = 60_000_000
+        vram_memory_fraction = 0.75
+        safe_vram_cap_mb = round(max(1536.0, vram_gb * 1024.0 * vram_memory_fraction), 1)
         corpus_cfg = {"n_tinystories": 280, "n_fineweb": 180, "n_wikitext_val": 80}
-        precision = "tf32" if tf32 else "fp32"
+        precision = "tf32" if tf32 else ("fp16" if fp16 else "fp32")
         cpu_workers = max(2, min(4, phys // 3 or 2))
         torch_threads = max(2, min(8, phys // 2))
         pin_memory = True
+        struct_hope_cfg = {
+            "micro_batch_size": 8 if vram_gb <= 4.2 else 10,
+            "grad_accum_steps": 2,
+            "chunk_size": 512,
+            "target_tokens": 60_000_000,
+            "max_vram_mb": safe_vram_cap_mb,
+            "vram_memory_fraction": vram_memory_fraction,
+        }
         rationale = (
             f"Phát hiện GPU {acc['primary_gpu_name']} ({vram_gb}GB VRAM, còn trống {free_vram_gb}GB). "
-            "Chọn preset `small_gpu` + dọn VRAM giữa các stage + TF32 để chạy trọn vẹn 10/10 giai đoạn trong giới hạn 4–6GB VRAM."
+            f"Chọn preset `small_gpu`, trần VRAM an toàn {safe_vram_cap_mb} MB ({int(vram_memory_fraction*100)}%) + "
+            f"precision={precision} để chạy ổn định không tràn VRAM."
         )
     elif vram_gb < 14.0:
         tier_id = "gpu_mid_vram"
         tier_label = "Tier 3 — Mid-Range GPU (6 – 14 GB VRAM)"
         default_preset = "small_gpu"
         batch_size = 16
+        grad_accum_steps = 2
         seq_len = 128
         train_steps = 320
         baseline_steps = 160
+        target_tokens = 100_000_000
+        vram_memory_fraction = 0.82
+        safe_vram_cap_mb = round(vram_gb * 1024.0 * vram_memory_fraction, 1)
         corpus_cfg = {"n_tinystories": 500, "n_fineweb": 320, "n_wikitext_val": 120}
         precision = "bf16" if bf16 else ("fp16" if fp16 else "fp32")
         cpu_workers = max(2, min(6, phys // 2))
         torch_threads = max(2, min(8, phys // 2))
         pin_memory = True
+        struct_hope_cfg = {
+            "micro_batch_size": 16,
+            "grad_accum_steps": 2,
+            "chunk_size": 512,
+            "target_tokens": 100_000_000,
+            "max_vram_mb": safe_vram_cap_mb,
+            "vram_memory_fraction": vram_memory_fraction,
+        }
         rationale = (
             f"Phát hiện GPU tầm trung {acc['primary_gpu_name']} ({vram_gb}GB VRAM, trống {free_vram_gb}GB). "
-            "Giữ kiến trúc `small_gpu` nhưng tăng gấp đôi batch_size=16, seq_len=128, 320 bước train và mở rộng kho văn bản thật."
+            f"Tăng batch_size=16, grad_accum=2, seq_len=128, 320 bước và trần VRAM {safe_vram_cap_mb} MB."
         )
     elif vram_gb < 32.0:
         tier_id = "gpu_high_vram"
         tier_label = "Tier 4 — High-End Workstation / Cloud GPU (14 – 32 GB VRAM)"
         default_preset = "paper_exact" if vram_gb >= 16.0 else "small_gpu"
         batch_size = 16 if default_preset == "small_gpu" else 8
+        grad_accum_steps = 2 if default_preset == "small_gpu" else 4
         seq_len = 192
         train_steps = 500
         baseline_steps = 240
+        target_tokens = 150_000_000
+        vram_memory_fraction = 0.85
+        safe_vram_cap_mb = round(vram_gb * 1024.0 * vram_memory_fraction, 1)
         corpus_cfg = {"n_tinystories": 900, "n_fineweb": 600, "n_wikitext_val": 160}
         precision = "bf16" if bf16 else ("fp16" if fp16 else "fp32")
         cpu_workers = max(4, min(8, phys // 2))
         torch_threads = max(4, min(12, phys // 2))
         pin_memory = True
+        struct_hope_cfg = {
+            "micro_batch_size": 24,
+            "grad_accum_steps": 2,
+            "chunk_size": 512,
+            "target_tokens": 150_000_000,
+            "max_vram_mb": safe_vram_cap_mb,
+            "vram_memory_fraction": vram_memory_fraction,
+        }
         rationale = (
             f"Phát hiện GPU VRAM lớn {acc['primary_gpu_name']} ({vram_gb}GB VRAM, trống {free_vram_gb}GB). "
-            "Đủ khả năng chạy `paper_exact` (Llama-3-3B/8B, HOPE quy mô lớn) hoặc train tiếp checkpoint `small_gpu` ở tốc độ rất cao (500+ bước)."
+            "Đủ khả năng chạy `paper_exact` (Llama-3-3B/8B, HOPE quy mô lớn) hoặc train tiếp checkpoint `small_gpu` ở tốc độ cao."
         )
     else:
         tier_id = "gpu_datacenter"
         tier_label = f"Tier 5 — Datacenter / Multi-GPU ({gpu_count}x GPU, {acc['total_cluster_vram_gb']} GB Total VRAM)"
         default_preset = "paper_exact"
         batch_size = 16
+        grad_accum_steps = 4
         seq_len = 256
         train_steps = 1000
         baseline_steps = 400
+        target_tokens = 300_000_000
+        vram_memory_fraction = 0.88
+        safe_vram_cap_mb = round(vram_gb * 1024.0 * vram_memory_fraction, 1)
         corpus_cfg = {"n_tinystories": 2000, "n_fineweb": 1500, "n_wikitext_val": 250}
         precision = "bf16" if bf16 else "tf32"
         cpu_workers = max(4, min(12, phys // 2))
         torch_threads = max(4, min(16, phys // 2))
         pin_memory = True
+        struct_hope_cfg = {
+            "micro_batch_size": 32,
+            "grad_accum_steps": 2,
+            "chunk_size": 512,
+            "target_tokens": 300_000_000,
+            "max_vram_mb": safe_vram_cap_mb,
+            "vram_memory_fraction": vram_memory_fraction,
+        }
         rationale = (
             f"Phát hiện cụm GPU máy chủ {gpu_count}x {acc['primary_gpu_name']} ({acc['total_cluster_vram_gb']}GB tổng VRAM). "
             "Khuyến nghị chạy `paper_exact` với BF16, seq_len=256, 1000+ bước trên tập FineWeb-Edu + TinyStories mở rộng."
@@ -344,17 +417,28 @@ def _classify_hardware_tier(hw: Dict[str, Any]) -> Dict[str, Any]:
 
     # Dynamic OOM Guard: if CUDA GPU is currently busy with other processes and has low FREE VRAM
     if acc_type == "cuda" and free_vram_gb > 0:
+        free_cap_mb = round(free_vram_gb * 1024.0 * 0.82, 1)
+        if free_cap_mb < safe_vram_cap_mb:
+            safe_vram_cap_mb = max(1024.0, free_cap_mb)
+            struct_hope_cfg["max_vram_mb"] = safe_vram_cap_mb
         if free_vram_gb < 2.2:
             batch_size = max(2, batch_size // 2)
+            grad_accum_steps = min(8, grad_accum_steps * 2)
             seq_len = min(seq_len, 64)
+            struct_hope_cfg["micro_batch_size"] = max(2, struct_hope_cfg["micro_batch_size"] // 2)
+            struct_hope_cfg["grad_accum_steps"] = min(8, struct_hope_cfg["grad_accum_steps"] * 2)
             warnings.append(
-                f"VRAM trống thực tế chỉ còn {free_vram_gb} GB / {vram_gb} GB — tự động hạ batch_size={batch_size}, seq_len={seq_len} để chống CUDA OOM."
+                f"VRAM trống thực tế chỉ còn {free_vram_gb} GB / {vram_gb} GB — tự động hạ batch_size={batch_size}, "
+                f"tăng grad_accum_steps={grad_accum_steps}, seq_len={seq_len} để chống CUDA OOM."
             )
         elif free_vram_gb < 4.5 and batch_size > 8:
             batch_size = 8
+            grad_accum_steps = max(grad_accum_steps, 2)
             seq_len = min(seq_len, 96)
+            struct_hope_cfg["micro_batch_size"] = min(struct_hope_cfg["micro_batch_size"], 8)
             warnings.append(
-                f"VRAM trống hiện tại là {free_vram_gb} GB / {vram_gb} GB — tự động giới hạn batch_size={batch_size}, seq_len={seq_len} để đảm bảo an toàn."
+                f"VRAM trống hiện tại là {free_vram_gb} GB / {vram_gb} GB — tự động giới hạn batch_size={batch_size}, "
+                f"seq_len={seq_len}, trần VRAM={safe_vram_cap_mb} MB để đảm bảo an toàn."
             )
 
     if avail_ram_gb < 4.0:
@@ -366,10 +450,16 @@ def _classify_hardware_tier(hw: Dict[str, Any]) -> Dict[str, Any]:
         "tier_label": tier_label,
         "default_preset": default_preset,
         "batch_size": batch_size,
+        "grad_accum_steps": grad_accum_steps,
         "seq_len": seq_len,
         "train_steps": train_steps,
+        "max_steps": train_steps,
         "baseline_steps": baseline_steps,
+        "target_tokens": target_tokens,
+        "safe_vram_cap_mb": safe_vram_cap_mb,
+        "vram_memory_fraction": vram_memory_fraction,
         "corpus": corpus_cfg,
+        "struct_hope_params": struct_hope_cfg,
         "precision": precision,
         "cpu_workers": cpu_workers,
         "torch_num_threads": torch_threads,
@@ -493,14 +583,21 @@ def build_adaptive_training_plan(
         "recommended_preset_for_machine": tier["default_preset"],
         "training_params": {
             "batch_size": batch_size,
+            "grad_accum_steps": int(tier["grad_accum_steps"]),
             "seq_len": seq_len,
+            "effective_batch_tokens": int(batch_size * int(tier["grad_accum_steps"]) * seq_len),
             "train_steps": train_steps,
+            "max_steps": train_steps,
             "baseline_steps": min(baseline_steps, train_steps),
+            "target_tokens": int(tier["target_tokens"]),
             "precision": tier["precision"],
+            "safe_vram_cap_mb": float(tier["safe_vram_cap_mb"]),
+            "vram_memory_fraction": float(tier["vram_memory_fraction"]),
             "pin_memory": tier["pin_memory"],
             "cpu_workers": tier["cpu_workers"],
             "torch_num_threads": tier["torch_num_threads"],
             "corpus": tier["corpus"],
+            "struct_hope_params": tier["struct_hope_params"],
         },
         "existing_checkpoints": existing_checkpoints,
         "hardware_migration": migration_info,
@@ -556,8 +653,9 @@ def format_hardware_plan_report(plan: Dict[str, Any]) -> str:
             f"  Phân hạng phần cứng: {plan['tier_label']}",
             f"  Phương án áp dụng  : preset=`{plan['selected_preset']}` | precision=`{tp['precision']}` | pin_memory={tp['pin_memory']}",
             f"  Phân bổ CPU        : {tp['cpu_workers']} worker stream/tokenize HF | {tp['torch_num_threads']} PyTorch intra-op threads",
-            f"  Tham số huấn luyện : batch_size={tp['batch_size']} | seq_len={tp['seq_len']} | "
-            f"train_steps={tp['train_steps']} | baseline_steps={tp['baseline_steps']}",
+            f"  Tham số huấn luyện : batch_size={tp['batch_size']} | grad_accum={tp.get('grad_accum_steps', 1)} | seq_len={tp['seq_len']} | "
+            f"max_steps={tp['train_steps']} | target_tokens={tp.get('target_tokens', 0):,}",
+            f"  Trần VRAM an toàn  : {tp.get('safe_vram_cap_mb', 0.0)} MB ({int(tp.get('vram_memory_fraction', 0.0)*100)}% GPU)",
             f"  Quy mô dữ liệu thật: TinyStories={tp['corpus']['n_tinystories']}, "
             f"FineWeb-Edu={tp['corpus']['n_fineweb']}, WikiText-2={tp['corpus']['n_wikitext_val']} văn bản",
             f"  Lý do lựa chọn     : {plan['rationale']}",

@@ -324,6 +324,14 @@ class SQLiteStorageL0:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def get_snapshot(self, snapshot_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM memory_snapshots WHERE snapshot_id = ?",
+                (snapshot_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
     def delete_snapshot(self, snapshot_id: str) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM memory_snapshots WHERE snapshot_id = ?", (snapshot_id,))

@@ -17,6 +17,7 @@ import torch
 import torch.nn.functional as F
 
 from nested_learning.hope.model import HOPELanguageModel
+from nested_learning.metrics import bootstrap_ci_95, paired_significance_test
 from nested_learning.paper_reference_data import PAPER_TABLE_1_NIAH, PAPER_FIGURES_SPEC
 
 
@@ -183,7 +184,14 @@ def run_table1_niah_suite(
                 results[task][arch][f"L={c_len}"] = round(acc, 2)
 
     return {
+        "data_origin": "measured_run",
+        "preset": "local_synthetic_ruler",
         "measured_niah": results,
+        "paper_reference_only": {
+            "data_origin": "paper_reference_verbatim",
+            "source": "arXiv:2512.24695v1 Table 1",
+            "table": PAPER_TABLE_1_NIAH,
+        },
         "paper_table_1_reference": PAPER_TABLE_1_NIAH,
     }
 
@@ -304,11 +312,12 @@ def run_figure10_context_usage_perplexity(
     train_steps: int = 35,
     device: Optional[str] = None,
     seed: int = 42,
+    preset_name: str = "small_gpu",
 ) -> Dict[str, Any]:
     """
     Section 9.6, Figure 10 (page 39):
-    Evaluates the effect of context usage on model perplexity. A model with effective long-term
-    memory management (HOPE) achieves monotonically lower perplexity as context length increases.
+    Evaluates the effect of context usage on model perplexity with fast-weight length-extrapolation
+    stability diagnostics and CPU 95% bootstrap confidence intervals.
     """
     dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
     vocab_size = 64
@@ -326,6 +335,8 @@ def run_figure10_context_usage_perplexity(
         return seq
 
     curves: Dict[str, Dict[str, float]] = {}
+    stability_report: Dict[str, Dict[str, Any]] = {}
+    per_seq_long_losses: Dict[str, List[float]] = {}
     max_len = max(context_lengths)
     g_eval = torch.Generator(device=dev).manual_seed(seed + 888)
     eval_docs = make_structured_doc(16, max_len + 1, gen=g_eval)
@@ -343,6 +354,7 @@ def run_figure10_context_usage_perplexity(
             cms_lowest_freq_chunk=32,
             mem_chunk_size=16,
             proj_chunk_size=16,
+            elastic_anchor=(arch in ("titans", "hope")),
         ).to(dev)
         opt = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=0.01)
 
@@ -358,19 +370,55 @@ def run_figure10_context_usage_perplexity(
         model.sync_cms_initial_states()
         model.eval()
         arch_curve: Dict[str, float] = {}
+        arch_ci: Dict[str, Dict[str, Any]] = {}
+        ppl_seq: List[float] = []
         with torch.no_grad():
             for c_len in context_lengths:
                 sub = eval_docs[:, : c_len + 1]
                 logits, _, _ = model(sub[:, :-1])
-                # Measure perplexity on the final 16 tokens given `c_len` context prefix!
-                tail_loss = F.cross_entropy(
-                    logits[:, -16:, :].reshape(-1, vocab_size),
-                    sub[:, -16:].reshape(-1),
-                )
-                arch_curve[f"ctx={c_len}"] = round(math.exp(min(float(tail_loss.item()), 15.0)), 3)
+                # Compute per-sequence tail cross-entropy (final 16 tokens) for bootstrap CI on CPU
+                tail_logits = logits[:, -16:, :].reshape(-1, vocab_size)
+                tail_tgts = sub[:, -16:].reshape(-1)
+                per_tok = F.cross_entropy(tail_logits, tail_tgts, reduction="none").view(sub.shape[0], 16)
+                per_seq_nll = per_tok.mean(dim=1).detach().cpu().tolist()
+                mean_loss = sum(per_seq_nll) / max(1, len(per_seq_nll))
+                ppl = round(math.exp(min(float(mean_loss), 15.0)), 3)
+                arch_curve[f"ctx={c_len}"] = ppl
+                arch_ci[f"ctx={c_len}"] = bootstrap_ci_95([math.exp(min(v, 15.0)) for v in per_seq_nll])
+                ppl_seq.append(ppl)
+                if c_len == max_len:
+                    per_seq_long_losses[arch] = per_seq_nll
+
+        min_ppl = min(ppl_seq) if ppl_seq else 1.0
+        max_ppl = max(ppl_seq) if ppl_seq else 1.0
+        ratio = round(max_ppl / max(1e-6, min_ppl), 3)
+        stability_report[arch] = {
+            "is_stable": bool(math.isfinite(max_ppl) and ratio < 5.0),
+            "max_to_min_ppl_ratio": ratio,
+            "ppl_delta_short_to_long": round(ppl_seq[-1] - ppl_seq[0], 3) if len(ppl_seq) >= 2 else 0.0,
+            "bootstrap_ci95_by_context": arch_ci,
+        }
         curves[arch] = arch_curve
+        del model
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    paired_long = {}
+    if "hope" in per_seq_long_losses and "transformer" in per_seq_long_losses:
+        paired_long["hope_vs_transformer_nll_at_max_ctx"] = paired_significance_test(
+            per_seq_long_losses["hope"], per_seq_long_losses["transformer"]
+        )
 
     return {
-        "paper_reference": PAPER_FIGURES_SPEC["Figure 10"],
+        "data_origin": "measured_run",
+        "preset": preset_name,
         "perplexity_by_context_length": curves,
+        "stability_diagnostics": stability_report,
+        "cpu_paired_tests": paired_long,
+        "paper_reference_only": {
+            "data_origin": "paper_reference_verbatim",
+            "source": "arXiv:2512.24695v1 Figure 10",
+            "spec": PAPER_FIGURES_SPEC["Figure 10"],
+        },
+        "paper_reference": PAPER_FIGURES_SPEC["Figure 10"],
     }

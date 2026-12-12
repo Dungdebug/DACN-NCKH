@@ -20,6 +20,11 @@ if sys.platform == "win32":
     except Exception:
         pass
 
+from nested_learning.hardware_planner import (
+    build_adaptive_training_plan,
+    format_hardware_plan_report,
+    save_hardware_plan,
+)
 from scripts.build_struct_hope_corpus_60m import (
     TOK_PATH,
     TRAIN_BIN,
@@ -56,14 +61,31 @@ def main() -> int:
     parser.add_argument("--arch", choices=["baseline_hope", "struct_hope", "ablation_no_st_cms", "ablation_no_struct_dgd"], default="struct_hope")
     parser.add_argument("--run_name", default="", help="Optional checkpoint/log folder name override (e.g. struct_hope_20m_fair)")
     parser.add_argument("--vocab_size", type=int, default=8192)
-    parser.add_argument("--target_tokens", type=int, default=60_000_000)
-    parser.add_argument("--micro_batch_size", type=int, default=10)
-    parser.add_argument("--grad_accum_steps", type=int, default=2)
-    parser.add_argument("--chunk_size", type=int, default=512)
+    parser.add_argument("--target_tokens", type=int, default=None, help="Override target tokens (default: auto from hardware scan)")
+    parser.add_argument("--micro_batch_size", type=int, default=None, help="Override micro_batch_size (default: auto from hardware scan)")
+    parser.add_argument("--grad_accum_steps", type=int, default=None, help="Override grad_accum_steps (default: auto from hardware scan)")
+    parser.add_argument("--chunk_size", type=int, default=None, help="Override chunk_size (default: auto from hardware scan)")
+    parser.add_argument("--max_vram_mb", type=float, default=None, help="Override safe VRAM cap in MB (default: auto from hardware scan)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--scan-only", action="store_true", help="Only scan hardware & save results/hardware_plan.json")
     args = parser.parse_args()
+
+    # Auto-scan CPU/GPU/RAM before training and persist results/hardware_plan.json
+    hw_plan = build_adaptive_training_plan(resume=args.resume)
+    save_hardware_plan(hw_plan, str(ROOT / "results" / "hardware_plan.json"))
+    print(format_hardware_plan_report(hw_plan), flush=True)
+    if args.scan_only:
+        return 0
+
+    sh_auto = hw_plan["training_params"]["struct_hope_params"]
+    resolved_micro_batch = int(args.micro_batch_size if args.micro_batch_size is not None else sh_auto["micro_batch_size"])
+    resolved_grad_accum = int(args.grad_accum_steps if args.grad_accum_steps is not None else sh_auto["grad_accum_steps"])
+    resolved_chunk_size = int(args.chunk_size if args.chunk_size is not None else sh_auto["chunk_size"])
+    resolved_target_tokens = int(args.target_tokens if args.target_tokens is not None else sh_auto["target_tokens"])
+    resolved_max_vram_mb = float(args.max_vram_mb if args.max_vram_mb is not None else sh_auto["max_vram_mb"])
+    resolved_vram_frac = float(sh_auto["vram_memory_fraction"]) or 0.75
 
     if not TOK_PATH.exists() or not TRAIN_BIN.exists() or not VAL_BIN.exists():
         build_corpus_to_target(target_tokens=2_000_000, vocab_size=args.vocab_size, max_rounds=40, force_rebuild=True)
@@ -85,14 +107,14 @@ def main() -> int:
                 output_dir=str(ROOT / "checkpoints" / f"{arch_name}_smoke"),
                 log_jsonl=str(ROOT / "results" / f"{arch_name}_smoke_log.jsonl"),
                 seed=args.seed,
-                micro_batch_size=args.micro_batch_size,
-                grad_accum_steps=args.grad_accum_steps,
-                chunk_size=args.chunk_size,
+                micro_batch_size=resolved_micro_batch,
+                grad_accum_steps=resolved_grad_accum,
+                chunk_size=resolved_chunk_size,
                 lr=args.lr,
                 eval_interval_steps=50,
                 log_interval_steps=20,
-                max_vram_mb=3072.0,
-                vram_memory_fraction=0.75,
+                max_vram_mb=resolved_max_vram_mb if resolved_max_vram_mb > 0 else 3072.0,
+                vram_memory_fraction=resolved_vram_frac,
             )
             res = run_training(model, cfg, tcfg, smoke_test_only=True)
             results[arch_name] = res
@@ -113,13 +135,13 @@ def main() -> int:
         output_dir=str(ROOT / "checkpoints" / run_name),
         log_jsonl=str(ROOT / "results" / f"{run_name}_train_log.jsonl"),
         seed=args.seed,
-        target_tokens=args.target_tokens,
-        micro_batch_size=args.micro_batch_size,
-        grad_accum_steps=args.grad_accum_steps,
-        chunk_size=args.chunk_size,
+        target_tokens=resolved_target_tokens,
+        micro_batch_size=resolved_micro_batch,
+        grad_accum_steps=resolved_grad_accum,
+        chunk_size=resolved_chunk_size,
         lr=args.lr,
-        max_vram_mb=3072.0,
-        vram_memory_fraction=0.75,
+        max_vram_mb=resolved_max_vram_mb if resolved_max_vram_mb > 0 else 3072.0,
+        vram_memory_fraction=resolved_vram_frac,
         resume=args.resume,
     )
     res = run_training(model, cfg, tcfg, smoke_test_only=(args.mode == "smoke"))

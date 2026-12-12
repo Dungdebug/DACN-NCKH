@@ -242,3 +242,167 @@ def compute_lm_detailed_metrics(
         "prob_rmse": round(math.sqrt(total_prob_sq_err / denom), 4),
         "tokens_evaluated": total_tokens,
     }
+
+
+
+# =============================================================================
+# CPU Statistical Evaluation Utilities (95% Bootstrap CI, Paired Tests, Forgetting)
+# =============================================================================
+def bootstrap_ci_95(
+    values: Sequence[float],
+    n_resamples: int = 2000,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    """
+    Computes non-parametric 95% bootstrap confidence interval on CPU.
+    """
+    import numpy as np
+
+    arr = np.asarray([float(v) for v in values], dtype=np.float64)
+    n = int(arr.size)
+    if n == 0:
+        return {"mean": 0.0, "std": 0.0, "ci95_low": 0.0, "ci95_high": 0.0, "n": 0}
+    mean_val = float(arr.mean())
+    std_val = float(arr.std(ddof=1)) if n > 1 else 0.0
+    if n == 1:
+        return {
+            "mean": round(mean_val, 4),
+            "std": 0.0,
+            "ci95_low": round(mean_val, 4),
+            "ci95_high": round(mean_val, 4),
+            "n": 1,
+        }
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, n, size=(max(200, int(n_resamples)), n))
+    boot_means = arr[idx].mean(axis=1)
+    lo, hi = np.percentile(boot_means, [2.5, 97.5])
+    return {
+        "mean": round(mean_val, 4),
+        "std": round(std_val, 4),
+        "ci95_low": round(float(lo), 4),
+        "ci95_high": round(float(hi), 4),
+        "n": n,
+    }
+
+
+def paired_significance_test(
+    method_a: Sequence[float],
+    method_b: Sequence[float],
+    n_permutations: int = 2000,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    """
+    Exact paired significance evaluation on CPU comparing Method A vs Method B:
+      - Mean paired difference (A - B) + 95% bootstrap CI of the difference
+      - Paired Student t-statistic & Cohen's d effect size
+      - Two-sided paired sign-flip permutation p-value (distribution-free, no scipy required)
+    """
+    import numpy as np
+
+    a = np.asarray([float(v) for v in method_a], dtype=np.float64)
+    b = np.asarray([float(v) for v in method_b], dtype=np.float64)
+    n = int(min(a.size, b.size))
+    if n == 0:
+        return {
+            "n": 0,
+            "mean_diff": 0.0,
+            "ci95_diff_low": 0.0,
+            "ci95_diff_high": 0.0,
+            "t_stat": 0.0,
+            "p_value_perm": 1.0,
+            "cohens_d": 0.0,
+            "significant_at_0_05": False,
+        }
+    diffs = a[:n] - b[:n]
+    mean_diff = float(diffs.mean())
+    ci_diff = bootstrap_ci_95(diffs.tolist(), n_resamples=max(500, n_permutations), seed=seed)
+    sd = float(diffs.std(ddof=1)) if n > 1 else 0.0
+    t_stat = (mean_diff / (sd / math.sqrt(n))) if (n > 1 and sd > 1e-12) else 0.0
+    cohens_d = (mean_diff / sd) if sd > 1e-12 else 0.0
+
+    # Two-sided paired sign-flip permutation test
+    rng = np.random.default_rng(seed + 17)
+    n_perm = max(500, int(n_permutations))
+    signs = rng.choice([-1.0, 1.0], size=(n_perm, n))
+    perm_means = np.abs((signs * diffs[None, :]).mean(axis=1))
+    obs = abs(mean_diff)
+    p_val = float((np.sum(perm_means >= obs - 1e-12) + 1) / (n_perm + 1))
+
+    return {
+        "n": n,
+        "mean_diff": round(mean_diff, 4),
+        "ci95_diff_low": ci_diff["ci95_low"],
+        "ci95_diff_high": ci_diff["ci95_high"],
+        "t_stat": round(float(t_stat), 4),
+        "p_value_perm": round(p_val, 5),
+        "cohens_d": round(float(cohens_d), 4),
+        "significant_at_0_05": bool(p_val < 0.05),
+    }
+
+
+def compute_continual_forgetting_metrics(
+    task_acc_matrix: Sequence[Sequence[float]],
+) -> Dict[str, Any]:
+    """
+    Computes standard Continual Learning sequential forgetting metrics from a lower-triangular
+    T x T accuracy matrix `R` where `R[t][j]` is test accuracy (%) on task `j` after training task `t`:
+      - final_avg_task_acc_pct: mean_j R[T-1][j]
+      - avg_forgetting_pct:     1/(T-1) * sum_{j < T-1} (max_{l in [j..T-1]} R[l][j] - R[T-1][j])
+      - max_forgetting_pct:     max_{j < T-1} (max_l R[l][j] - R[T-1][j])
+      - bwt_pct:                Backward Transfer = 1/(T-1) * sum_{j < T-1} (R[T-1][j] - R[j][j])
+      - retention_pct:          100 * sum_{j < T-1} R[T-1][j] / max(eps, sum_{j < T-1} R[j][j])
+    """
+    T = len(task_acc_matrix)
+    if T == 0:
+        return {
+            "num_tasks": 0,
+            "final_avg_task_acc_pct": 0.0,
+            "avg_forgetting_pct": 0.0,
+            "max_forgetting_pct": 0.0,
+            "bwt_pct": 0.0,
+            "retention_pct": 100.0,
+            "per_task_final_acc_pct": [],
+            "per_task_forgetting_pct": [],
+        }
+    final_row = [float(v) for v in task_acc_matrix[-1]]
+    final_avg = sum(final_row) / max(1, len(final_row))
+    if T == 1:
+        return {
+            "num_tasks": 1,
+            "final_avg_task_acc_pct": round(final_avg, 2),
+            "avg_forgetting_pct": 0.0,
+            "max_forgetting_pct": 0.0,
+            "bwt_pct": 0.0,
+            "retention_pct": 100.0,
+            "per_task_final_acc_pct": [round(v, 2) for v in final_row],
+            "per_task_forgetting_pct": [0.0],
+        }
+
+    forgetting_list: List[float] = []
+    bwt_list: List[float] = []
+    init_sum = 0.0
+    final_prev_sum = 0.0
+    for j in range(T - 1):
+        hist_j = [float(task_acc_matrix[l][j]) for l in range(j, T) if j < len(task_acc_matrix[l])]
+        peak_j = max(hist_j) if hist_j else 0.0
+        init_j = hist_j[0] if hist_j else 0.0
+        end_j = final_row[j] if j < len(final_row) else 0.0
+        forgetting_list.append(max(0.0, peak_j - end_j))
+        bwt_list.append(end_j - init_j)
+        init_sum += init_j
+        final_prev_sum += end_j
+
+    avg_forg = sum(forgetting_list) / max(1, len(forgetting_list))
+    max_forg = max(forgetting_list) if forgetting_list else 0.0
+    bwt = sum(bwt_list) / max(1, len(bwt_list))
+    retention = (100.0 * final_prev_sum / init_sum) if init_sum > 1e-6 else 100.0
+    return {
+        "num_tasks": T,
+        "final_avg_task_acc_pct": round(final_avg, 2),
+        "avg_forgetting_pct": round(avg_forg, 2),
+        "max_forgetting_pct": round(max_forg, 2),
+        "bwt_pct": round(bwt, 2),
+        "retention_pct": round(min(100.0, max(0.0, retention)), 2),
+        "per_task_final_acc_pct": [round(v, 2) for v in final_row],
+        "per_task_forgetting_pct": [round(v, 2) for v in forgetting_list],
+    }

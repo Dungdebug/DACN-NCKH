@@ -71,6 +71,8 @@ class ComputeScheduler:
         self.use_pin_memory = bool(pin_memory if pin_memory is not None else tp.get("pin_memory", self.has_cuda))
         self.precision = str(precision or tp.get("precision", "tf32" if self.has_cuda else "fp32"))
         self.hardware_tier = str((hardware_plan or {}).get("tier_id", "auto"))
+        self.safe_vram_cap_mb = float(tp.get("safe_vram_cap_mb", round(self.vram_total_gb * 1024.0 * 0.75, 1) if self.has_cuda else 0.0))
+        self.vram_memory_fraction = float(tp.get("vram_memory_fraction", 0.75 if self.has_cuda else 0.0))
         self.cpu_workers = resolved_workers
         self.torch_num_threads = resolved_threads
 
@@ -97,27 +99,40 @@ class ComputeScheduler:
             "vram_total_gb": self.vram_total_gb,
             "precision": self.precision,
             "pin_memory": self.use_pin_memory,
+            "safe_vram_cap_mb": self.safe_vram_cap_mb,
+            "vram_memory_fraction": self.vram_memory_fraction,
             "hardware_tier": self.hardware_tier,
             "workload_policy": {
                 "cpu_tasks": [
-                    "Async HF dataset streaming (TinyStories, FineWeb-Edu, WikiText-2, QASPER, BABILong, SQuAD, DBpedia-14)",
-                    "BPE tokenization, sequence packing & pinned-memory DMA staging",
-                    "Low-dimensional math benchmarks (Fig. 4 2D curvature, §4.3 16-dim orthogonal tasks)",
+                    "Async HF/local dataset streaming (TinyStories, FineWeb-Edu, WikiText-2, QASPER, BABILong, SQuAD, DBpedia-14)",
+                    "BPE tokenization, sequence packing & pinned-memory DMA staging (pin_memory)",
+                    "Statistical evaluation & light math (95% bootstrap CI, paired permutation/t-tests, Fig. 4 & §4.3)",
                     "Atomic JSON/Checkpoint/AI_HANDOFF_REPORT.md I/O",
                 ],
                 "gpu_tasks": [
-                    "HOPE & Baseline LM real pre-training + WikiText-2 evaluation (with TF32 + non_blocking DMA)",
-                    "SmolLM2-135M + Multi-level CMS online gradient adaptation (QASPER, SQuAD, BABILong)",
-                    "SmolLM2-135M real DBpedia-14 embedding extraction & continual learning",
+                    "HOPE, Hope-Attention, Transformer++, Titans, DeltaNet, Linear forward/backward training & evaluation",
+                    "SmolLM2-135M + Multi-level CMS periodic online updates (QASPER, SQuAD, BABILong, DBpedia-14)",
                     "Real-text 8-variant Table 6 Ablations, Table 5 Formal Languages, Table 4 MAD, Fig. 10-12",
-                    "Live autoregressive inference from saved checkpoint (.pt)",
+                    "Live autoregressive inference from saved checkpoint (.pt) + VRAM cleanup between stages",
                 ],
             },
         }
 
     def submit_cpu(self, fn: Callable, *args, **kwargs) -> Future:
-        """Schedules an I/O, data-streaming, tokenization, or CPU-math job on the CPU thread pool."""
+        """Schedules an I/O, data-streaming, tokenization, or CPU-math/statistics job on the CPU thread pool."""
         return self._cpu_pool.submit(fn, *args, **kwargs)
+
+    def run_cpu_bootstrap_ci(self, values, n_resamples: int = 2000, seed: int = 42) -> Dict[str, Any]:
+        """Runs 95% bootstrap confidence interval calculation on the CPU worker pool."""
+        from nested_learning.metrics import bootstrap_ci_95
+
+        return self.submit_cpu(bootstrap_ci_95, values, n_resamples, seed).result()
+
+    def run_cpu_paired_test(self, method_a, method_b, n_permutations: int = 2000, seed: int = 42) -> Dict[str, Any]:
+        """Runs paired permutation + t-test statistical comparison on the CPU worker pool."""
+        from nested_learning.metrics import paired_significance_test
+
+        return self.submit_cpu(paired_significance_test, method_a, method_b, n_permutations, seed).result()
 
     def pin_for_gpu(self, tensor: torch.Tensor) -> torch.Tensor:
         """Pins a CPU tensor in page-locked host RAM for fast async DMA transfer to GPU."""
