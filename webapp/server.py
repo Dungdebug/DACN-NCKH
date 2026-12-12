@@ -44,123 +44,6 @@ app.add_middleware(
 
 engine = DocumentRAGEngine(workspace_root=WORKSPACE_ROOT)
 storage_l0 = SQLiteStorageL0(WORKSPACE_ROOT / "webapp" / "data" / "storage_l0.sqlite3")
-_SA_CMS_HOLDER: Dict[str, Any] = {"system": None}
-
-
-def _get_or_init_sa_cms():
-    if _SA_CMS_HOLDER["system"] is None:
-        import os
-        from sa_cms_qwen.config import SACMSConfig
-        from sa_cms_qwen.pipeline import SACMSChatbotSystem
-
-        is_prod = os.environ.get("SA_CMS_PROFILE", "").strip().lower() == "production"
-        demo_raw = os.environ.get("SA_CMS_DEMO_TINY")
-        demo_tiny = (not is_prod) if demo_raw is None else (demo_raw.strip().lower() in ("1", "true", "yes"))
-        emb_raw = os.environ.get("SA_CMS_USE_HF_EMBED")
-        use_hf_embed = is_prod if emb_raw is None else (emb_raw.strip().lower() in ("1", "true", "yes"))
-        nli_raw = os.environ.get("SA_CMS_USE_HF_NLI")
-        use_hf_nli = is_prod if nli_raw is None else (nli_raw.strip().lower() in ("1", "true", "yes"))
-        cfg = SACMSConfig(
-            backbone_model_id=os.environ.get("SA_CMS_BACKBONE", "Qwen/Qwen2.5-3B-Instruct").strip(),
-            embedding_model_id=os.environ.get("SA_CMS_EMBED_MODEL", "BAAI/bge-m3").strip(),
-            use_hf_embedding=use_hf_embed,
-            use_hf_nli=use_hf_nli,
-            # Use calibrated offline threshold only when running hash fallback; strict 0.45 with HF embeddings
-            cosine_refusal_threshold=0.45 if use_hf_embed else 0.18,
-            repo_dir=WORKSPACE_ROOT / "webapp" / "data" / "sa_cms_qwen_store",
-        )
-        _SA_CMS_HOLDER["system"] = SACMSChatbotSystem(config=cfg, demo_tiny=demo_tiny)
-    return _SA_CMS_HOLDER["system"]
-
-
-def _sync_enabled_docs_to_sa_cms(active_doc_ids: Optional[List[str]] = None):
-    """Ensures any enabled documents in the webapp repository are synced into `sa_cms_qwen`."""
-    sys_inst = _get_or_init_sa_cms()
-    target_ids = set(active_doc_ids) if active_doc_ids is not None else {
-        d.doc_id for d in engine.documents.values() if d.enabled
-    }
-    for did in sorted(target_ids):
-        if did in sys_inst.documents:
-            continue
-        rec = engine.documents.get(did)
-        if rec is None or not rec.source_path:
-            continue
-        fpath = WORKSPACE_ROOT / rec.source_path
-        if fpath.exists() and fpath.is_file():
-            try:
-                sys_inst.ingest_file(fpath, doc_id=did)
-            except Exception:
-                continue
-    return sys_inst, target_ids
-
-
-def _format_sa_cms_response_for_ui(res, latency_sec: float) -> Dict[str, Any]:
-    ui_citations = []
-    for idx, c in enumerate(res.citations, 1):
-        ui_citations.append(
-            {
-                "index": idx,
-                "chunk_id": c["paragraph_id"],
-                "doc_id": c["doc_id"],
-                "doc_name": c["doc_name"],
-                "section": f"{c['section_title']} ({c.get('block_type', 'theory')})",
-                "page_number": c.get("page_number"),
-                "relevance_pct": round(float(c.get("dense_score", 0.0)) * 100.0, 1),
-                "text": c["text"],
-                "block_type": c.get("block_type", "theory"),
-                "expanded_from_related": bool(c.get("expanded_from_related", False)),
-                "source_type": "local",
-            }
-        )
-    g = res.gate_activations or {"g1": 0.33, "g2": 0.33, "g3": 0.34}
-    g_sum = max(1e-6, float(g.get("g1", 0.33)) + float(g.get("g2", 0.33)) + float(g.get("g3", 0.34)))
-    g1_ratio = round(float(g.get("g1", 0.33)) / g_sum, 4)
-    g2_ratio = round(float(g.get("g2", 0.33)) / g_sum, 4)
-    g3_ratio = round(float(g.get("g3", 0.34)) / g_sum, 4)
-    top_rel_pct = ui_citations[0]["relevance_pct"] if ui_citations else 0.0
-    gates = {
-        "g1_paragraph_pct": round(g1_ratio * 100.0, 1),
-        "g2_section_pct": round(g2_ratio * 100.0, 1),
-        "g3_document_pct": round(g3_ratio * 100.0, 1),
-        "g1_segment": g1_ratio,
-        "g2_section": g2_ratio,
-        "g3_document": g3_ratio,
-        "raw_gates": g,
-        "m0_evidence_active": len(ui_citations) > 0,
-        "m0_evidence_used": len(ui_citations) > 0,
-        "m0_top_relevance_pct": top_rel_pct,
-        "mode": "sa_cms_qwen",
-        "intent": res.intent.get("target_type", "all"),
-        "insight": (
-            f"SA-CMS Intent=`{res.intent.get('target_type', 'all')}` • Cosine={res.max_cosine_score:.3f} • "
-            f"{'Từ chối lớp ' + str(res.rejected_at_layer) if res.refused else 'Đạt hậu kiểm [Mã đoạn] + NLI'}"
-        ),
-    }
-    telemetry = {
-        "engine": f"SA-CMS Grounded ({res.runtime_status.get('backbone_model_id', 'Qwen2.5-3B')})",
-        "mode": "sa_cms_qwen",
-        "refused": res.refused,
-        "rejected_at_layer": res.rejected_at_layer,
-        "max_cosine_score": res.max_cosine_score,
-        "intent": res.intent,
-        "nli_scores": res.nli_scores,
-        "runtime_status": res.runtime_status,
-        "latency_sec": round(latency_sec, 3),
-    }
-    return {
-        "answer": res.answer,
-        "citations": ui_citations,
-        "telemetry": telemetry,
-        "gate_activations": gates,
-    }
-
-
-try:
-    from sa_cms_qwen.api_routes import create_sa_cms_router
-
-    app.include_router(create_sa_cms_router(workspace_root=WORKSPACE_ROOT, storage_l0=storage_l0))
-except Exception:
-    pass
 _HEAVY_SEM = asyncio.Semaphore(2)
 _HW_INFO_CACHE: Optional[Dict[str, Any]] = None
 _NET_CACHE_VAL: bool = True
@@ -291,34 +174,16 @@ def health() -> Dict[str, Any]:
         },
         "modes": [
             {
-                "id": "sa_cms_qwen",
-                "name": "SA-CMS Grounded (Qwen2.5)",
-                "badge": "Chính thức • 3-Layer Guard",
-                "description": "Luồng thống nhất sa_cms_qwen: Intent Router + RRF 0.7/0.3 + kéo lý thuyết + 3 mức Gated LoRA (.safetensors) + hậu kiểm [Mã đoạn] & NLI.",
-            },
-            {
                 "id": "hybrid_sa_cms",
                 "name": "Hybrid SA-CMS + RAG",
-                "badge": "RQ3 • Khuyến nghị",
-                "description": "Kết hợp trí nhớ tham số SA-CMS + truy hồi chứng cứ Mức 0 (Vector/BM25) + cơ chế từ chối khi thiếu chứng cứ.",
+                "badge": "Khuyến nghị • 100% Nội bộ",
+                "description": "Bộ nhớ đa thang SA-CMS (Đoạn → Mục → Tài liệu) + truy hồi Mức 0 + cơ chế từ chối khi thiếu chứng cứ.",
             },
             {
                 "id": "pure_sa_cms",
                 "name": "Pure SA-CMS Memory",
-                "badge": "RQ3 • Tắt RAG",
-                "description": "Tắt hoàn toàn RAG và ngữ cảnh tài liệu, ép mô hình chỉ trả lời bằng trí nhớ trong trọng số Adapter.",
-            },
-            {
-                "id": "full_context",
-                "name": "Full Context",
-                "badge": "RQ3 • Đối chứng",
-                "description": "Nhét toàn văn các tài liệu đang bật trực tiếp vào cửa sổ ngữ cảnh (không lọc RAG).",
-            },
-            {
-                "id": "hope_smollm",
-                "name": "SmolLM2-135M + HOPE-CMS",
-                "badge": f"GPU ({hw['device_name'].replace('NVIDIA GeForce ', '')})" if hw["cuda_available"] else "CPU",
-                "description": "Thích nghi bộ nhớ CMS trực tuyến (Eq. 71) trực tiếp trên ngữ cảnh truy xuất rồi sinh câu trả lời.",
+                "badge": "Chỉ Bộ nhớ Mức 2–3",
+                "description": "Tắt hoàn toàn RAG Mức 0, chỉ hồi tưởng từ bộ nhớ củng cố Mức 2–3 nội bộ của SA-CMS.",
             },
         ],
     }
@@ -674,44 +539,23 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
     conv_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid)
     user_ctx = storage_l0.get_user_context(user_id=uid, conversation_id=req.conversation_id)
     storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid, snapshot_id=req.snapshot_id)
-    if req.mode == "sa_cms_qwen":
-        t0 = time.perf_counter()
-        async with _HEAVY_SEM:
-            sys_inst, allowed_ids = _sync_enabled_docs_to_sa_cms(req.active_doc_ids)
-            qa_res = sys_inst.ask(query=q, top_k=req.top_k, allowed_doc_ids=allowed_ids if allowed_ids else None)
-            res = _format_sa_cms_response_for_ui(qa_res, time.perf_counter() - t0)
-    else:
-        effective_online = bool(req.allow_online) and _check_internet_connectivity()
-        async with _HEAVY_SEM:
-            if req.mode in ("pure_sa_cms", "hope_smollm"):
-                # Run PyTorch/CUDA models on main thread to avoid Windows Python 3.15 + Torch threadpool crashes
-                res = engine.answer_question(
-                    query=q,
-                    mode=req.mode,
-                    top_k=req.top_k,
-                    active_doc_ids=req.active_doc_ids,
-                    allow_online=effective_online,
-                    history=history,
-                    conv_state=conv_state,
-                    user_ctx=user_ctx,
-                    ui_context=req.ui_context,
-                )
-            else:
-                res = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        engine.answer_question,
-                        q,
-                        req.mode,
-                        req.top_k,
-                        req.active_doc_ids,
-                        effective_online,
-                        history,
-                        conv_state,
-                        user_ctx,
-                        req.ui_context,
-                    ),
-                    timeout=120.0,
-                )
+    effective_online = bool(req.allow_online) and _check_internet_connectivity()
+    async with _HEAVY_SEM:
+        res = await asyncio.wait_for(
+            asyncio.to_thread(
+                engine.answer_question,
+                q,
+                req.mode,
+                req.top_k,
+                req.active_doc_ids,
+                effective_online,
+                history,
+                conv_state,
+                user_ctx,
+                req.ui_context,
+            ),
+            timeout=120.0,
+        )
     _persist_context_memory(uid, req.conversation_id, q, res, req.active_doc_ids)
     storage_l0.append_chat(
         "assistant",
@@ -739,17 +583,11 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
     async def event_generator():
         try:
             # Run retrieval/inference with concurrency & timeout guard
-            if req.mode == "sa_cms_qwen":
-                t0 = time.perf_counter()
-                async with _HEAVY_SEM:
-                    sys_inst, allowed_ids = _sync_enabled_docs_to_sa_cms(req.active_doc_ids)
-                    qa_res = sys_inst.ask(query=q, top_k=req.top_k, allowed_doc_ids=allowed_ids if allowed_ids else None)
-                    result = _format_sa_cms_response_for_ui(qa_res, time.perf_counter() - t0)
-            elif req.mode in ("pure_sa_cms", "hope_smollm"):
-                effective_online = bool(req.allow_online) and _check_internet_connectivity()
-                async with _HEAVY_SEM:
-                    # Run PyTorch/CUDA models on main thread to avoid Windows Python 3.15 + Torch threadpool crashes
-                    result = engine.answer_question(
+            effective_online = bool(req.allow_online) and _check_internet_connectivity()
+            async with _HEAVY_SEM:
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        engine.answer_question,
                         q,
                         req.mode,
                         req.top_k,
@@ -759,25 +597,9 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
                         conv_state,
                         user_ctx,
                         req.ui_context,
-                    )
-            else:
-                effective_online = bool(req.allow_online) and _check_internet_connectivity()
-                async with _HEAVY_SEM:
-                    result = await asyncio.wait_for(
-                        asyncio.to_thread(
-                            engine.answer_question,
-                            q,
-                            req.mode,
-                            req.top_k,
-                            req.active_doc_ids,
-                            effective_online,
-                            history,
-                            conv_state,
-                            user_ctx,
-                            req.ui_context,
-                        ),
-                        timeout=120.0,
-                    )
+                    ),
+                    timeout=120.0,
+                )
             _persist_context_memory(uid, req.conversation_id, q, result, req.active_doc_ids)
             storage_l0.append_chat(
                 "assistant",

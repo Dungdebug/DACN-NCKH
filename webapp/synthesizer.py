@@ -9,13 +9,9 @@ rewriting without altering or fabricating facts.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import json
-import os
 import re
-import time
 import unicodedata
-import urllib.request
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def _strip_accents_lower(text: str) -> str:
@@ -321,74 +317,3 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             answer="\n\n".join(parts),
             engine_name="Structured Extractive Synthesizer",
         )
-
-
-class OptionalLocalLLMSynthesizer(BaseSynthesizer):
-    """
-    Optional plug-and-play phrasing layer for quantized local models (Ollama / llama.cpp).
-    Activated ONLY when env `LOCAL_LLM_URL` is configured; otherwise falls back cleanly
-    to `StructuredExtractiveSynthesizer` with 0 overhead.
-    """
-
-    def __init__(self, fallback: Optional[StructuredExtractiveSynthesizer] = None) -> None:
-        self.fallback = fallback or StructuredExtractiveSynthesizer()
-
-    def synthesize(
-        self,
-        query: str,
-        citations: List[Dict[str, Any]],
-        q_tokens: set,
-        extra: Optional[Dict[str, Any]] = None,
-    ) -> SynthesisResult:
-        llm_url = os.environ.get("LOCAL_LLM_URL", "").strip()
-        if not llm_url or not citations:
-            return self.fallback.synthesize(query, citations, q_tokens, extra)
-
-        llm_model = os.environ.get("LOCAL_LLM_MODEL", "qwen2.5:1.5b")
-        evidence_block = "\n\n".join(
-            f"[{c['index']}] ({c['doc_name']} - {c['section']}):\n{c['text'][:700]}"
-            for c in citations[:4]
-        )
-        payload = {
-            "model": llm_model,
-            "temperature": 0.1,
-            "max_tokens": 384,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "Bạn là trợ lý phân tích tài liệu chính xác. Chỉ trả lời dựa trên các đoạn trích dưới đây, "
-                        "giữ nguyên số liệu và gắn trích dẫn [1], [2]. Không bịa thêm thông tin."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": f"Chứng cứ:\n{evidence_block}\n\nCâu hỏi: {query}",
-                },
-            ],
-        }
-        try:
-            t0 = time.perf_counter()
-            req = urllib.request.Request(
-                llm_url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=12.0) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            text = (
-                data.get("choices", [{}])[0]
-                .get("message", {})
-                .get("content", "")
-                .strip()
-            )
-            if text:
-                return SynthesisResult(
-                    answer=text,
-                    engine_name=f"Local LLM Synthesizer ({llm_model})",
-                    telemetry={"llm_latency_sec": round(time.perf_counter() - t0, 3)},
-                )
-        except Exception:
-            pass
-        return self.fallback.synthesize(query, citations, q_tokens, extra)

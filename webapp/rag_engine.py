@@ -33,7 +33,7 @@ from webapp.doc_parser import (
     extract_file_text_with_warnings,
     is_boilerplate_paragraph,
 )
-from webapp.synthesizer import OptionalLocalLLMSynthesizer, StructuredExtractiveSynthesizer
+from webapp.synthesizer import StructuredExtractiveSynthesizer
 from webapp.vector_store import LocalVectorStore
 
 
@@ -190,11 +190,8 @@ class DocumentRAGEngine:
         self._total_tokens_len: int = 0
         self.vector_store = LocalVectorStore(self.root / "webapp" / "data", dim=384)
         self.cms_memory = MultiTimescaleMemory(max_cached_docs=64)
-        self.synthesizer = OptionalLocalLLMSynthesizer(StructuredExtractiveSynthesizer())
+        self.synthesizer = StructuredExtractiveSynthesizer()
 
-        # Lazy-loaded HOPE-CMS neural model (SmolLM2-135M + 3-level CMS)
-        self._hope_cms_model = None
-        self._hope_cms_device = "cpu"
         self._self_study_cache: Dict[str, Dict[str, Any]] = {}
 
         self._load_builtin_documents()
@@ -1290,26 +1287,8 @@ class DocumentRAGEngine:
         return results
 
     # -------------------------------------------------------------------------
-    # Answer Synthesis: Mode 1 (CMS-RAG Hybrid) & Mode 2 (HOPE-CMS SmolLM2 GPU)
+    # Answer Synthesis (100% Internal Structured SA-CMS Synthesizer)
     # -------------------------------------------------------------------------
-    def _ensure_hope_cms_loaded(self):
-        if self._hope_cms_model is not None:
-            return self._hope_cms_model
-        import torch
-        from nested_learning.hope.pretrained import PretrainedCMSLanguageModel
-
-        self._hope_cms_device = "cuda" if torch.cuda.is_available() else "cpu"
-        self._hope_cms_model = PretrainedCMSLanguageModel(
-            model_name_or_path="HuggingFaceTB/SmolLM2-135M",
-            num_levels=3,
-            lowest_freq_chunk=64,
-            base_lr=2e-3,
-            cms_variant="independent",
-            adapted_layers="top_half",
-            device=self._hope_cms_device,
-        )
-        return self._hope_cms_model
-
     def _synthesize_cms_rag_answer(self, query: str, citations: List[Dict[str, Any]]) -> str:
         q_tokens = set(expand_query_tokens(query))
         norm_q = strip_accents(query.lower())
@@ -1356,84 +1335,6 @@ class DocumentRAGEngine:
         scored_cands.sort(key=lambda x: (-x[0], x[1]))
         chosen = sorted(scored_cands[:max_items], key=lambda x: x[1])
         return [c[2] for c in chosen]
-
-    def _synthesize_hope_cms_gpu_answer(
-        self,
-        query: str,
-        citations: List[Dict[str, Any]],
-    ) -> Tuple[str, Dict[str, Any]]:
-        """
-        Runs REAL online Continuum Memory System (CMS Eq. 71) adaptation on SmolLM2-135M (RTX 3050 GPU)
-        over the retrieved passages, then generates a neural answer + grounded citations!
-        """
-        import torch
-
-        if not citations:
-            return self._synthesize_cms_rag_answer(query, citations), {}
-
-        t0 = time.perf_counter()
-        model = self._ensure_hope_cms_loaded()
-
-        # Build compact retrieved context for online CMS adaptation
-        ctx_text = "\n\n".join(f"[{c['index']}] {c['section']}:\n{c['text'][:650]}" for c in citations[:3])
-        ctx_ids = model.tokenizer(ctx_text, return_tensors="pt", truncation=True, max_length=384).input_ids
-
-        # Execute Section 7.3 & Equation (71) online multi-timescale CMS update!
-        cms_stats = model.stream_context_online(
-            ctx_ids,
-            step_chunk_size=16,
-            update_cms=True,
-            reset_before=True,
-            flush_remainder=True,
-        )
-
-        # Neural continuation using the CMS-adapted SmolLM2-135M backbone
-        prompt = (
-            f"Context:\n{ctx_text[:900]}\n\n"
-            f"Question: {query}\n"
-            f"Concise grounded answer:"
-        )
-        p_ids = model.tokenizer(prompt, return_tensors="pt", truncation=True, max_length=420).input_ids.to(model.device_obj)
-
-        gen_tokens: List[int] = []
-        curr_ids = p_ids
-        with torch.no_grad():
-            for _ in range(72):
-                logits, _, _ = model.forward(curr_ids)
-                next_logits = logits[0, -1, :].float()
-                # Mild repetition penalty to keep 135M output crisp
-                for prev_t in set(gen_tokens[-16:]):
-                    next_logits[prev_t] -= 1.2
-                next_id = int(next_logits.argmax().item())
-                if next_id == model.tokenizer.eos_token_id:
-                    break
-                gen_tokens.append(next_id)
-                curr_ids = torch.cat([curr_ids, torch.tensor([[next_id]], device=model.device_obj)], dim=1)
-                decoded_so_far = model.tokenizer.decode(gen_tokens, skip_special_tokens=True)
-                if "\nQuestion:" in decoded_so_far or "\n\n\n" in decoded_so_far:
-                    break
-
-        neural_text = model.tokenizer.decode(gen_tokens, skip_special_tokens=True).split("\nQuestion:")[0].strip()
-        model.reset_memories()
-        elapsed = round(time.perf_counter() - t0, 2)
-
-        rag_summary = self._synthesize_cms_rag_answer(query, citations)
-        combined = (
-            f"### Phản hồi sinh trực tiếp từ `SmolLM2-135M + HOPE-CMS` (RTX 3050 Online Adaptation)\n"
-            f"{neural_text or '*(Mô hình 135M đã hoàn tất thích nghi bộ nhớ CMS trên ngữ cảnh truy xuất.)*'}\n\n"
-            f"---\n\n"
-            f"### Tổng hợp đối chiếu nguyên văn từ tài liệu\n"
-            f"{rag_summary}"
-        )
-        telemetry = {
-            "engine": "SmolLM2-135M + 3-level HOPE-CMS",
-            "device": self._hope_cms_device,
-            "cms_tokens_adapted": cms_stats.get("tokens_processed", 0),
-            "cms_stream_ppl": round(cms_stats.get("perplexity", 0.0), 3),
-            "cms_updates_per_level": cms_stats.get("total_updates_per_level", []),
-            "latency_sec": elapsed,
-        }
-        return combined, telemetry
 
     # -------------------------------------------------------------------------
     # SA-CMS Observability: Gate Activations (RQ2) & Self-Study QA Log (L2/L3)
@@ -1678,59 +1579,7 @@ class DocumentRAGEngine:
             else {d.doc_id for d in self.documents.values() if d.enabled}
         )
 
-        # --- RQ3 Mode 1: Full Context (stuff full enabled docs into context, no selective RAG) ---
-        if norm_mode == "full_context":
-            full_chunks = [ch for ch in self.chunks if ch.doc_id in allowed_ids]
-            full_text = "\n\n".join(f"[{ch.section}]\n{ch.text}" for ch in full_chunks)[:12000]
-            q_tokens = set(expand_query_tokens(query))
-            min_hits = 2 if len(q_tokens) >= 2 else 1
-            best_chunk_hits = max(
-                (sum(1 for t in q_tokens if t in ch.token_counts) for ch in full_chunks),
-                default=0,
-            )
-            has_content_match = bool(q_tokens) and best_chunk_hits >= min_hits
-            citations = self.retrieve(query=query, top_k=min(3, top_k), active_doc_ids=active_doc_ids) if has_content_match else []
-            refused_fc = False
-            if not full_chunks:
-                answer = "Không có tài liệu nào đang bật để nạp vào Full Context."
-                refused_fc = True
-            elif not has_content_match:
-                web_res = None
-                if allow_online and len(q_tokens) >= 2:
-                    from src.struct_hope.docx_inference import fetch_online_wikipedia_summary
-
-                    web_res = fetch_online_wikipedia_summary(query, max_sentences=5)
-                if web_res is not None:
-                    answer = web_res["answer"]
-                    citations = [self._build_web_citation(web_res)]
-                    refused_fc = False
-                else:
-                    refused_fc = True
-                    answer = (
-                        "### Từ chối trả lời (Không tìm thấy nội dung liên quan trong tài liệu)\n\n"
-                        "Không có đoạn nào trong các tài liệu đang bật khớp đủ ngữ cảnh cho câu hỏi này.\n\n"
-                        "> *Chế độ Full Context đã chặn việc đổ nhầm đoạn mở đầu tài liệu khác.*"
-                    )
-            else:
-                extracted = self._extract_best_sentences(full_text, q_tokens, max_items=5)
-                bullets = "\n".join(f"- {s}" for s in extracted) if extracted else full_text[:600]
-                answer = (
-                    f"### [Full Context] Đọc toàn văn trực tiếp ({len(full_text):,} ký tự / {len(full_chunks)} đoạn)\n\n"
-                    f"{bullets}\n\n"
-                    f"> *Chế độ Full Context (RQ3): nạp thẳng toàn bộ văn bản vào cửa sổ ngữ cảnh mà không lọc qua nhánh RAG chọn lọc.*"
-                )
-            gates = self._compute_gate_activations(query, citations, mode="full_context")
-            telemetry = {
-                "engine": "Full Context Window (Online Web Fallback)" if (not has_content_match and not refused_fc) else "Full Context Window (RQ3 Baseline)",
-                "mode": "full_context",
-                "refused": refused_fc,
-                "context_chars": len(full_text),
-                "retrieved_chunks": len(full_chunks),
-                "latency_sec": round(time.perf_counter() - t0, 3),
-            }
-            return {"answer": answer, "citations": citations, "telemetry": telemetry, "gate_activations": gates}
-
-        # --- RQ3 Mode 2: Pure SA-CMS Memory (ZERO RAG & ZERO document context in prompt!) ---
+        # --- RQ3 Mode 1: Pure SA-CMS Memory (100% internal L2/L3 SA-CMS Memory, ZERO M0 RAG, ZERO external LLM) ---
         if norm_mode == "pure_sa_cms":
             # Strictly disable M0 raw-chunk RAG & prompt context; answer from consolidated SA-CMS memory (L2/L3 + adapter)
             active_chunks = [
@@ -1793,75 +1642,27 @@ class DocumentRAGEngine:
                 if len(recalled_lines) >= 3:
                     break
 
-            # Run real CMS online adaptation on GPU/CPU to measure CMS PPL & adapter gates (g1, g2, g3)
-            cms_model = None
-            neural_text = ""
-            cms_stats: Dict[str, Any] = {}
-            is_vi_query = bool(re.search(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", query.lower()))
-            try:
-                import torch
-                cms_model = self._ensure_hope_cms_loaded()
-                if active_chunks:
-                    adapt_text = "\n\n".join(c.text[:400] for c in active_chunks[:4])
-                    adapt_ids = cms_model.tokenizer(adapt_text, return_tensors="pt", truncation=True, max_length=320).input_ids
-                    cms_stats = cms_model.stream_context_online(
-                        adapt_ids, step_chunk_size=16, update_cms=True, reset_before=True, flush_remainder=True
-                    )
-                if not is_vi_query:
-                    # SmolLM2-135M is an English-only 135M LM; only decode it for English queries
-                    prompt = f"Question: {query}\nAnswer from memory:"
-                    p_ids = cms_model.tokenizer(prompt, return_tensors="pt", truncation=True, max_length=128).input_ids.to(cms_model.device_obj)
-                    gen_tokens: List[int] = []
-                    curr_ids = p_ids
-                    with torch.no_grad():
-                        for _ in range(64):
-                            logits, _, _ = cms_model.forward(curr_ids)
-                            next_logits = logits[0, -1, :].float()
-                            for prev_t in set(gen_tokens[-16:]):
-                                next_logits[prev_t] -= 1.5
-                            nxt = int(next_logits.argmax().item())
-                            if nxt == cms_model.tokenizer.eos_token_id:
-                                break
-                            gen_tokens.append(nxt)
-                            curr_ids = torch.cat([curr_ids, torch.tensor([[nxt]], device=cms_model.device_obj)], dim=1)
-                    cand_text = cms_model.tokenizer.decode(gen_tokens, skip_special_tokens=True).split("\nQuestion:")[0].strip()
-                    # Reject degenerate repetition loops
-                    words_cand = cand_text.lower().split()
-                    if len(words_cand) >= 6 and (len(set(words_cand)) / len(words_cand)) >= 0.45:
-                        neural_text = cand_text
-                gates = self._compute_gate_activations(query, [], mode="pure_sa_cms", cms_model=cms_model)
-                cms_model.reset_memories()
-            except Exception:
-                gates = self._compute_gate_activations(query, [], mode="pure_sa_cms", cms_model=None)
+            gates = self._compute_gate_activations(query, [], mode="pure_sa_cms", cms_model=None)
 
             if recalled_lines:
                 recalled_body = "\n".join(recalled_lines)
-                if neural_text:
-                    recalled_body += f"\n\n**Diễn giải từ trọng số CMS (SmolLM2-135M):** {neural_text}"
                 answer = (
-                    f"### [Pure SA-CMS Memory] Hồi tưởng từ bộ nhớ tham số & củng cố Mức 2–3 (RAG Mức 0 = TẮT)\n\n"
+                    f"### [Pure SA-CMS Memory] Hồi tưởng từ bộ nhớ củng cố Mức 2–3 (RAG Mức 0 = TẮT)\n\n"
                     f"{recalled_body}\n\n"
-                    f"> *Chế độ Pure SA-CMS (RQ3): đã tắt hoàn toàn truy hồi đoạn gốc Mức 0 (RAG = OFF, không trích dẫn đoạn thô), chỉ hồi tưởng từ bộ nhớ củng cố Mức 2–3 và trọng số thích nghi CMS.*"
-                )
-            elif neural_text:
-                answer = (
-                    f"### [Pure SA-CMS Memory] Trả lời thuần từ trọng số bộ nhớ (RAG = TẮT, Context = RỖNG)\n\n"
-                    f"{neural_text}\n\n"
-                    f"> *Chế độ Pure SA-CMS (RQ3): đã tắt hoàn toàn RAG (Mức 0) và xóa toàn bộ tài liệu khỏi prompt để kiểm chứng trí nhớ tham số thuần túy.*"
+                    f"> *Chế độ Pure SA-CMS: đã tắt hoàn toàn truy hồi đoạn gốc Mức 0 (RAG = OFF, không trích dẫn đoạn thô), chỉ hồi tưởng từ bộ nhớ củng cố Mức 2–3 nội bộ.*"
                 )
             else:
                 answer = (
                     "### [Pure SA-CMS Memory] Không tìm thấy ký ức khớp trong bộ nhớ củng cố Mức 2–3\n\n"
                     "Tài liệu được cung cấp không có tri thức củng cố phù hợp trong bộ nhớ SA-CMS cho câu hỏi này "
-                    "(hoặc cần chuyển sang chế độ **SA-CMS Grounded (Qwen2.5)** / **Hybrid SA-CMS + RAG** để tra cứu chứng cứ Mức 0)."
+                    "(chuyển sang chế độ **Hybrid SA-CMS + RAG** để tra cứu chứng cứ Mức 0)."
                 )
 
             telemetry = {
-                "engine": "Pure SA-CMS Memory (L2/L3 + CMS Weights, No M0 RAG)",
+                "engine": "Pure SA-CMS Memory (Internal L2/L3 Memory, No M0 RAG)",
                 "mode": "pure_sa_cms",
-                "device": self._hope_cms_device,
-                "cms_tokens_adapted": cms_stats.get("tokens_processed", 0),
-                "cms_stream_ppl": round(cms_stats.get("perplexity", 0.0), 3),
+                "device": "CPU/RAM (100% Internal)",
+                "memory_stats": self.cms_memory.get_stats(),
                 "latency_sec": round(time.perf_counter() - t0, 3),
             }
             return {"answer": answer, "citations": [], "telemetry": telemetry, "gate_activations": gates}
@@ -1933,35 +1734,30 @@ class DocumentRAGEngine:
                 "gate_activations": gates,
             }
 
-        telemetry: Dict[str, Any] = {}
-        if norm_mode == "hope_smollm":
-            answer, telemetry = self._synthesize_hope_cms_gpu_answer(query, citations)
-            gates = self._compute_gate_activations(query, citations, mode="hybrid_sa_cms", cms_model=self._hope_cms_model)
-        else:
-            answer = self._synthesize_cms_rag_answer(retrieval_query, citations)
-            ram_mb = 0.0
-            try:
-                import psutil  # type: ignore[import-not-found]
-                ram_mb = round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
-            except Exception:
-                pass
-            telemetry = {
-                "engine": f"Hybrid SA-CMS + RAG ({self.vector_store.backend})",
-                "mode": "hybrid_sa_cms",
-                "device": "CPU/RAM + Vector L0",
-                "retrieved_chunks": len(citations),
-                "retrieve_ms": retrieve_ms,
-                "contextualized": was_contextualized,
-                "resolved_entity": resolution.get("resolved_entity", ""),
-                "intent": resolution.get("analysis", {}).get("intent", "lookup"),
-                "cms_weights": citations[0].get("cms_weights") if citations else compute_dynamic_weights("detail"),
-                "subtree_expanded": bool(citations and citations[0].get("is_section_exact")),
-                "token_budget_fallback": bool(citations and citations[0].get("token_budget_fallback")),
-                "peak_ram_mb": ram_mb,
-                "memory_stats": self.cms_memory.get_stats(),
-                "latency_sec": round(time.perf_counter() - t0, 3),
-            }
-            gates = self._compute_gate_activations(query, citations, mode="hybrid_sa_cms")
+        answer = self._synthesize_cms_rag_answer(retrieval_query, citations)
+        ram_mb = 0.0
+        try:
+            import psutil  # type: ignore[import-not-found]
+            ram_mb = round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
+        except Exception:
+            pass
+        telemetry = {
+            "engine": f"Hybrid SA-CMS + RAG ({self.vector_store.backend})",
+            "mode": "hybrid_sa_cms",
+            "device": "CPU/RAM + Vector L0",
+            "retrieved_chunks": len(citations),
+            "retrieve_ms": retrieve_ms,
+            "contextualized": was_contextualized,
+            "resolved_entity": resolution.get("resolved_entity", ""),
+            "intent": resolution.get("analysis", {}).get("intent", "lookup"),
+            "cms_weights": citations[0].get("cms_weights") if citations else compute_dynamic_weights("detail"),
+            "subtree_expanded": bool(citations and citations[0].get("is_section_exact")),
+            "token_budget_fallback": bool(citations and citations[0].get("token_budget_fallback")),
+            "peak_ram_mb": ram_mb,
+            "memory_stats": self.cms_memory.get_stats(),
+            "latency_sec": round(time.perf_counter() - t0, 3),
+        }
+        gates = self._compute_gate_activations(query, citations, mode="hybrid_sa_cms")
 
         return {
             "answer": answer,
