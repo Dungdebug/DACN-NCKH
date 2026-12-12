@@ -12,7 +12,9 @@ const state = {
   documents: [],
   hasHiddenBuiltins: false,
   modes: [],
-  activeMode: localStorage.getItem(STORAGE_MODE_KEY) || "sa_cms_qwen",
+  activeMode: ["hybrid_sa_cms", "pure_sa_cms"].includes(localStorage.getItem(STORAGE_MODE_KEY))
+    ? localStorage.getItem(STORAGE_MODE_KEY)
+    : "hybrid_sa_cms",
   isStreaming: false,
   abortController: null,
   lastGates: null,
@@ -1099,16 +1101,12 @@ document.querySelectorAll(".suggestion-card").forEach((card) => {
 // SA-CMS Inspector: Gate Visualizer (RQ2), Mode Switcher (RQ3), Self-Study QA
 // ==========================================================================
 const MODE_LABELS = {
-  sa_cms_qwen: "SA-CMS Grounded (Qwen2.5)",
-  full_context: "Full Context",
   pure_sa_cms: "Pure SA-CMS Memory",
   hybrid_sa_cms: "Hybrid SA-CMS + RAG",
-  hope_smollm: "SmolLM2 + HOPE-CMS",
-  cms_rag: "Hybrid SA-CMS + RAG",
 };
 
 function syncModeSwitcherUI() {
-  const effective = state.activeMode === "cms_rag" ? "hybrid_sa_cms" : state.activeMode;
+  const effective = state.activeMode === "pure_sa_cms" ? "pure_sa_cms" : "hybrid_sa_cms";
   if (inspectorModeTag) {
     inspectorModeTag.textContent = MODE_LABELS[effective] || effective;
   }

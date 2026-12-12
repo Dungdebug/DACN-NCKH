@@ -1,27 +1,32 @@
 <!DOCTYPE html>
 <html lang="vi" data-theme="dark">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Struct-HOPE DocChat — Hỏi Đáp Tài Liệu Nested Learning</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=13" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=12" />
 </head>
+
 <body>
   <!-- Drag & Drop Upload Overlay -->
   <div id="dropOverlay" class="drop-overlay hidden" role="dialog" aria-modal="true" aria-label="Tải lên tài liệu">
     <div class="drop-card">
       <div class="drop-icon-wrap">
-        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-          <polyline points="17 8 12 3 7 8"/>
-          <line x1="12" y1="3" x2="12" y2="15"/>
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+          stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="17 8 12 3 7 8" />
+          <line x1="12" y1="3" x2="12" y2="15" />
         </svg>
       </div>
       <p class="drop-title">Thả tài liệu vào đây để nạp vào bộ nhớ</p>
-      <p class="drop-sub">Hỗ trợ PDF, Word (.docx, .doc), TXT, Markdown (.md), JSON, CSV (tối đa 25 MB)</p>
+      <p class="drop-sub">Hỗ trợ PDF, Markdown (.md), TXT, JSON, CSV (tối đa 25 MB)</p>
     </div>
   </div>
 
@@ -37,8 +42,10 @@
           <div id="modalSection" class="modal-subtitle">Mục</div>
         </div>
         <button id="closeModalBtn" class="icon-btn" type="button" title="Đóng" aria-label="Đóng cửa sổ trích dẫn">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
           </svg>
         </button>
       </div>
@@ -52,10 +59,11 @@
       <div class="sidebar-top">
         <div class="brand-lockup">
           <div class="brand-mark" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="12 2 2 7 12 12 22 7 12 2"/>
-              <polyline points="2 17 12 22 22 17"/>
-              <polyline points="2 12 12 17 22 12"/>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 2 7 12 12 22 7 12 2" />
+              <polyline points="2 17 12 22 22 17" />
+              <polyline points="2 12 12 17 22 12" />
             </svg>
           </div>
           <div class="brand-text">
@@ -65,8 +73,10 @@
         </div>
 
         <button id="newChatBtn" class="new-chat-btn" type="button">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
           </svg>
           <span>Cuộc trò chuyện mới</span>
         </button>
@@ -75,8 +85,9 @@
       <!-- Chat History Section -->
       <div class="sidebar-section history-section">
         <div class="section-label">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
           </svg>
           <span>Gần đây</span>
         </div>
@@ -87,29 +98,34 @@
       <div class="sidebar-section docs-section">
         <div class="section-header">
           <div class="section-label">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-              <polyline points="14 2 14 8 20 8"/>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
             </svg>
             <span>Kho tài liệu (<span id="docCountBadge">0</span>)</span>
           </div>
           <div class="doc-toolbar">
             <button id="sidebarUploadBtn" class="mini-action-btn primary" type="button" title="Tải thêm tài liệu">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                <polyline points="17 8 12 3 7 8"/>
-                <line x1="12" y1="3" x2="12" y2="15"/>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" y1="3" x2="12" y2="15" />
               </svg>
               <span>Tải lên</span>
             </button>
-            <button id="restoreDocsBtn" class="mini-action-btn hidden" type="button" title="Khôi phục tài liệu mặc định">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="1 4 1 10 7 10"/>
-                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+            <button id="restoreDocsBtn" class="mini-action-btn hidden" type="button"
+              title="Khôi phục tài liệu mặc định">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="1 4 1 10 7 10" />
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
               </svg>
               <span>Khôi phục</span>
             </button>
-            <button id="clearAllDocsBtn" class="mini-action-btn danger-btn" type="button" title="Xóa toàn bộ tài liệu trong kho">
+            <button id="clearAllDocsBtn" class="mini-action-btn danger-btn" type="button"
+              title="Xóa toàn bộ tài liệu trong kho">
               <span>Xóa hết</span>
             </button>
           </div>
@@ -134,24 +150,30 @@
       <!-- Top Minimal Header -->
       <header class="topbar">
         <div class="topbar-left">
-          <button id="toggleSidebarBtn" class="icon-btn" type="button" title="Đóng / mở thanh bên" aria-label="Đóng hoặc mở thanh bên">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="3"/>
-              <line x1="9" y1="3" x2="9" y2="21"/>
+          <button id="toggleSidebarBtn" class="icon-btn" type="button" title="Đóng / mở thanh bên"
+            aria-label="Đóng hoặc mở thanh bên">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="3" />
+              <line x1="9" y1="3" x2="9" y2="21" />
             </svg>
           </button>
 
           <!-- Model / Engine Selector -->
           <div class="model-picker">
-            <button id="modelPickerBtn" class="model-picker-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-              <svg class="brand-sparkle-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polygon points="12 2 2 7 12 12 22 7 12 2"/>
-                <polyline points="2 17 12 22 22 17"/>
-                <polyline points="2 12 12 17 22 12"/>
+            <button id="modelPickerBtn" class="model-picker-btn" type="button" aria-haspopup="listbox"
+              aria-expanded="false">
+              <svg class="brand-sparkle-svg" width="15" height="15" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                aria-hidden="true">
+                <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                <polyline points="2 17 12 22 22 17" />
+                <polyline points="2 12 12 17 22 12" />
               </svg>
               <span id="activeModelLabel">Hybrid SA-CMS + RAG</span>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="6 9 12 15 18 9"/>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="6 9 12 15 18 9" />
               </svg>
             </button>
             <div id="modelDropdown" class="model-dropdown hidden" role="listbox"></div>
@@ -161,14 +183,16 @@
         <div class="topbar-center">
           <div id="viewSwitcher" class="view-switcher" role="tablist" aria-label="Chuyển màn hình làm việc">
             <button type="button" class="view-tab-btn active" role="tab" data-view="chat" aria-selected="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
               </svg>
               <span>DocChat &amp; SA-CMS</span>
             </button>
             <button type="button" class="view-tab-btn" role="tab" data-view="benchmark" aria-selected="false">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
               </svg>
               <span>So sánh Baseline vs Cải tiến</span>
               <span id="benchTabPulse" class="tab-live-dot hidden" title="StructHOPE đang huấn luyện live"></span>
@@ -182,23 +206,27 @@
             <span id="networkStatusLabel">Online</span>
           </span>
           <button id="toggleInspectorBtn" class="topbar-pill-btn" title="Đóng / mở bảng quan sát SA-CMS" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="18" y1="20" x2="18" y2="10"/>
-              <line x1="12" y1="20" x2="12" y2="4"/>
-              <line x1="6" y1="20" x2="6" y2="14"/>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="20" x2="18" y2="10" />
+              <line x1="12" y1="20" x2="12" y2="4" />
+              <line x1="6" y1="20" x2="6" y2="14" />
             </svg>
             <span>SA-CMS</span>
           </button>
 
           <button id="themeToggleBtn" class="topbar-pill-btn" title="Chuyển chế độ Sáng / Tối" type="button">
             <!-- Sun Icon (shown in dark mode) -->
-            <svg id="iconSun" class="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="4"/>
-              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            <svg id="iconSun" class="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4" />
+              <path
+                d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
             </svg>
             <!-- Moon Icon (shown in light mode) -->
-            <svg id="iconMoon" class="theme-icon hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            <svg id="iconMoon" class="theme-icon hidden" width="16" height="16" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
             </svg>
             <span id="themeLabel">Sáng</span>
           </button>
@@ -215,14 +243,18 @@
           </div>
           <h1 class="hero-title">Tra cứu tài liệu với bộ nhớ phân cấp</h1>
           <p class="hero-subtitle">
-            Hỏi đáp có trích dẫn trực tiếp trên bài báo Nested Learning, bảng số liệu Table 1–6, báo cáo thực nghiệm GPU và các tệp PDF, Word (.docx/.doc), TXT, Markdown bạn tải lên.
+            Hỏi đáp có trích dẫn trực tiếp trên bài báo Nested Learning, bảng số liệu Table 1–6, báo cáo thực nghiệm GPU
+            và các tệp PDF/Markdown bạn tải lên.
           </p>
 
           <div class="suggestion-grid">
-            <button class="suggestion-card" type="button" data-prompt="So sánh kết quả của HOPE, Titans và Transformer++ ở Table 2 (760M và 1.3B)?">
+            <button class="suggestion-card" type="button"
+              data-prompt="So sánh kết quả của HOPE, Titans và Transformer++ ở Table 2 (760M và 1.3B)?">
               <div class="sug-icon">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <path d="M3 9h18M9 21V9" />
                 </svg>
               </div>
               <div class="sug-body">
@@ -231,12 +263,14 @@
               </div>
             </button>
 
-            <button class="suggestion-card" type="button" data-prompt="Giải thích Continuum Memory System (CMS) và các phương trình Eq. 70, 71, 72, 74?">
+            <button class="suggestion-card" type="button"
+              data-prompt="Giải thích Continuum Memory System (CMS) và các phương trình Eq. 70, 71, 72, 74?">
               <div class="sug-icon">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polygon points="12 2 2 7 12 12 22 7 12 2"/>
-                  <polyline points="2 17 12 22 22 17"/>
-                  <polyline points="2 12 12 17 22 12"/>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                  <polyline points="2 17 12 22 22 17" />
+                  <polyline points="2 12 12 17 22 12" />
                 </svg>
               </div>
               <div class="sug-body">
@@ -245,10 +279,12 @@
               </div>
             </button>
 
-            <button class="suggestion-card" type="button" data-prompt="Tiến độ huấn luyện GPU hiện tại là gì? Đã lưu những checkpoint và kết quả nào?">
+            <button class="suggestion-card" type="button"
+              data-prompt="Tiến độ huấn luyện GPU hiện tại là gì? Đã lưu những checkpoint và kết quả nào?">
               <div class="sug-icon">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
                 </svg>
               </div>
               <div class="sug-body">
@@ -257,10 +293,14 @@
               </div>
             </button>
 
-            <button class="suggestion-card" type="button" data-prompt="Bảng Ablation Study (Table 6) trên HOPE cho thấy thành phần nào quan trọng nhất?">
+            <button class="suggestion-card" type="button"
+              data-prompt="Bảng Ablation Study (Table 6) trên HOPE cho thấy thành phần nào quan trọng nhất?">
               <div class="sug-icon">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10" />
+                  <line x1="12" y1="8" x2="12" y2="12" />
+                  <line x1="12" y1="16" x2="12.01" y2="16" />
                 </svg>
               </div>
               <div class="sug-body">
@@ -277,43 +317,44 @@
 
       <!-- Floating Bottom Composer -->
       <div class="composer-wrap">
-        <!-- RQ3 Quick Mode Switcher + Web Search Toggle -->
-        <div id="rq3ModeSwitcher" class="rq3-mode-switcher" role="tablist" aria-label="Chế độ hỏi đáp SA-CMS">
-          <button type="button" class="rq3-mode-btn active" role="tab" data-mode="sa_cms_qwen" title="Luồng chuẩn sa_cms_qwen: Intent Router + 3 mức Gated LoRA (.safetensors) + 3 lớp kiểm soát trích dẫn & NLI">SA-CMS (Qwen2.5)</button>
-          <button type="button" class="rq3-mode-btn" role="tab" data-mode="hybrid_sa_cms" title="Kết hợp trí nhớ tham số + trích dẫn Mức 0 + từ chối khi thiếu chứng cứ">Hybrid SA-CMS + RAG</button>
-          <button type="button" class="rq3-mode-btn" role="tab" data-mode="pure_sa_cms" title="Tắt hoàn toàn RAG, chỉ dùng trí nhớ tham số Adapter">Pure SA-CMS Memory</button>
-          <button type="button" class="rq3-mode-btn" role="tab" data-mode="full_context" title="Nhét toàn văn vào cửa sổ ngữ cảnh">Full Context</button>
+        <!-- RQ3 Quick 3-Mode Switcher + Web Search Toggle -->
+        <div id="rq3ModeSwitcher" class="rq3-mode-switcher" role="tablist" aria-label="Chế độ thực nghiệm RQ3">
+          <button type="button" class="rq3-mode-btn" role="tab" data-mode="full_context"
+            title="Nhét toàn văn vào cửa sổ ngữ cảnh">Full Context</button>
+          <button type="button" class="rq3-mode-btn" role="tab" data-mode="pure_sa_cms"
+            title="Tắt hoàn toàn RAG, chỉ dùng trí nhớ tham số Adapter">Pure SA-CMS Memory</button>
+          <button type="button" class="rq3-mode-btn active" role="tab" data-mode="hybrid_sa_cms"
+            title="Kết hợp trí nhớ tham số + trích dẫn Mức 0 + từ chối khi thiếu chứng cứ">Hybrid SA-CMS + RAG</button>
           <span class="rq3-divider" aria-hidden="true"></span>
-          <button id="webSearchToggleBtn" type="button" class="web-toggle-btn active" aria-pressed="true" title="Tra Web khi câu hỏi nằm ngoài tài liệu">
+          <button id="webSearchToggleBtn" type="button" class="web-toggle-btn active" aria-pressed="true"
+            title="Tra Web khi câu hỏi nằm ngoài tài liệu">
             <span class="web-toggle-dot"></span>
             <span id="webSearchToggleLabel">Tra Web: Bật</span>
           </button>
         </div>
 
         <form id="chatForm" class="composer-pill">
-          <input id="fileInput" type="file" accept=".pdf,.docx,.doc,.md,.txt,.json,.csv" multiple hidden />
-          <input id="versionFileInput" type="file" accept=".pdf,.docx,.doc,.md,.txt,.json,.csv" hidden />
-          <button id="attachBtn" type="button" class="composer-icon-btn" title="Đính kèm tài liệu (.pdf, .docx, .doc, .txt, .md, .json, .csv)" aria-label="Đính kèm tài liệu">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+          <input id="fileInput" type="file" accept=".pdf,.docx,.md,.txt,.json,.csv" multiple hidden />
+          <button id="attachBtn" type="button" class="composer-icon-btn"
+            title="Đính kèm tài liệu (.pdf, .docx, .md, .txt, .json, .csv)" aria-label="Đính kèm tài liệu">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path
+                d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
             </svg>
           </button>
 
-          <textarea
-            id="promptInput"
-            rows="1"
-            placeholder="Nhập câu hỏi về tài liệu đang bật..."
-            aria-label="Câu hỏi"
-            autocomplete="off"
-          ></textarea>
+          <textarea id="promptInput" rows="1" placeholder="Nhập câu hỏi về tài liệu đang bật..." aria-label="Câu hỏi"
+            autocomplete="off"></textarea>
 
           <button id="sendBtn" type="submit" class="send-btn" title="Gửi câu hỏi" aria-label="Gửi câu hỏi" disabled>
-            <svg id="sendIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="12" y1="19" x2="12" y2="5"/>
-              <polyline points="5 12 12 5 19 12"/>
+            <svg id="sendIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="19" x2="12" y2="5" />
+              <polyline points="5 12 12 5 19 12" />
             </svg>
             <svg id="stopIcon" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
-              <rect x="6" y="6" width="12" height="12" rx="2"/>
+              <rect x="6" y="6" width="12" height="12" rx="2" />
             </svg>
           </button>
         </form>
@@ -323,7 +364,8 @@
       </div>
 
       <!-- Live Comparison Dashboard: BaselineHOPE vs StructHOPE (100% Real JSONL Data) -->
-      <section id="benchmarkView" class="benchmark-view hidden" aria-label="Dashboard so sánh BaselineHOPE và StructHOPE">
+      <section id="benchmarkView" class="benchmark-view hidden"
+        aria-label="Dashboard so sánh BaselineHOPE và StructHOPE">
         <div class="bench-container">
           <div class="bench-header">
             <div>
@@ -332,7 +374,8 @@
                 <span id="benchUpdatedAt" class="bench-updated-at">Nguồn: results/*.jsonl</span>
               </div>
               <h2 class="bench-title">BaselineHOPE vs StructHOPE — So sánh Thực nghiệm 100M Tokens</h2>
-              <p class="bench-sub">Dữ liệu đọc trực tiếp từ log huấn luyện thật trên đĩa (cùng hyperparameter, cùng corpus 20M tokens × 5 epochs, chênh tham số &lt; 0.01%).</p>
+              <p class="bench-sub">Dữ liệu đọc trực tiếp từ log huấn luyện thật trên đĩa (cùng hyperparameter, cùng
+                corpus 20M tokens × 5 epochs, chênh tham số &lt; 0.01%).</p>
             </div>
             <div class="bench-controls">
               <label class="bench-auto-toggle" title="Tự động cập nhật log mỗi 30 giây">
@@ -340,9 +383,11 @@
                 <span>Tự động 30s</span>
               </label>
               <button id="benchRefreshBtn" class="topbar-pill-btn primary-pill" type="button">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
-                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="23 4 23 10 17 10" />
+                  <polyline points="1 20 1 14 7 14" />
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
                 </svg>
                 <span>Làm mới</span>
               </button>
@@ -358,7 +403,9 @@
               </div>
               <div id="kpiBasePpl" class="kpi-big">—</div>
               <div id="kpiBaseMeta" class="kpi-meta">Best Val PPL • 15,162,672 params</div>
-              <div class="kpi-progress-track"><div id="kpiBaseBar" class="kpi-progress-fill base" style="width: 0%"></div></div>
+              <div class="kpi-progress-track">
+                <div id="kpiBaseBar" class="kpi-progress-fill base" style="width: 0%"></div>
+              </div>
               <div id="kpiBaseFoot" class="kpi-foot">Đang tải...</div>
             </article>
 
@@ -369,7 +416,9 @@
               </div>
               <div id="kpiStructPpl" class="kpi-big">—</div>
               <div id="kpiStructMeta" class="kpi-meta">Latest Val PPL • 15,163,494 params (+0.0054%)</div>
-              <div class="kpi-progress-track"><div id="kpiStructBar" class="kpi-progress-fill struct" style="width: 0%"></div></div>
+              <div class="kpi-progress-track">
+                <div id="kpiStructBar" class="kpi-progress-fill struct" style="width: 0%"></div>
+              </div>
               <div id="kpiStructFoot" class="kpi-foot">Đang tải...</div>
             </article>
 
@@ -390,7 +439,9 @@
               </div>
               <div id="kpiVramVal" class="kpi-big">—</div>
               <div id="kpiVramMeta" class="kpi-meta">Trần an toàn 3,072 MB (75% GTX 1650 Ti 4 GB)</div>
-              <div class="kpi-progress-track"><div id="kpiVramBar" class="kpi-progress-fill vram" style="width: 0%"></div></div>
+              <div class="kpi-progress-track">
+                <div id="kpiVramBar" class="kpi-progress-fill vram" style="width: 0%"></div>
+              </div>
               <div id="kpiVramFoot" class="kpi-foot">Đang tải...</div>
             </article>
           </div>
@@ -443,7 +494,8 @@
               <div class="bench-card-head">
                 <div>
                   <h3 class="bench-card-title">Bảng đối chiếu cùng mốc Validation (Same-Step)</h3>
-                  <p class="bench-card-sub">So sánh trực tiếp tại các Step mà cả hai mô hình đều đã hoàn tất đánh giá</p>
+                  <p class="bench-card-sub">So sánh trực tiếp tại các Step mà cả hai mô hình đều đã hoàn tất đánh giá
+                  </p>
                 </div>
                 <span id="benchMilestoneCount" class="gate-m0-badge">0 mốc</span>
               </div>
@@ -461,7 +513,9 @@
                     </tr>
                   </thead>
                   <tbody id="benchMilestonesBody">
-                    <tr><td colspan="7" class="bench-empty-cell">Đang tải dữ liệu...</td></tr>
+                    <tr>
+                      <td colspan="7" class="bench-empty-cell">Đang tải dữ liệu...</td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -480,7 +534,7 @@
         </div>
       </section>
 
-          </main>
+    </main>
 
     <!-- Right Collapsible SA-CMS Observability Panel -->
     <aside id="inspectorPanel" class="inspector-panel" aria-label="Bảng quan sát SA-CMS">
@@ -489,9 +543,12 @@
           <span class="section-label">Quan sát SA-CMS</span>
           <span id="inspectorModeTag" class="inspector-mode-tag">Hybrid SA-CMS + RAG</span>
         </div>
-        <button id="closeInspectorMobileBtn" class="icon-btn mobile-only-btn" type="button" title="Đóng bảng quan sát" aria-label="Đóng bảng quan sát">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        <button id="closeInspectorMobileBtn" class="icon-btn mobile-only-btn" type="button" title="Đóng bảng quan sát"
+          aria-label="Đóng bảng quan sát">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
           </svg>
         </button>
       </div>
@@ -541,35 +598,19 @@
       <!-- 3. Self-Study QA Log (Mức 2 & Mức 3) -->
       <section class="inspector-card inspector-qa-card">
         <div class="inspector-card-title">
-          <span>Self-Study QA (Mức 2 &amp; 3)</span>
+          <span>Self-Study QA Log (Mức 2 &amp; 3)</span>
           <span id="selfStudySecCount" class="gate-m0-badge">0 mục</span>
         </div>
-        <div class="self-study-controls">
-          <select id="selfStudyDocSelect" class="self-study-select" aria-label="Chọn tài liệu để xem câu hỏi tự sinh"></select>
-          <button id="consolidateSelfStudyBtn" class="mini-action-btn primary" type="button" title="Nạp các cặp câu hỏi tự sinh đạt chuẩn vào bộ nhớ SA-CMS để củng cố tri thức">
-            Củng cố bộ nhớ
-          </button>
-        </div>
+        <select id="selfStudyDocSelect" class="self-study-select"
+          aria-label="Chọn tài liệu để xem câu hỏi tự sinh"></select>
         <div id="selfStudyList" class="self-study-list">
           <div class="self-study-empty">Chọn tài liệu để xem các câu hỏi tự sinh cho Mức 2 &amp; Mức 3.</div>
-        </div>
-      </section>
-
-      <!-- 4. Memory Snapshot Backup & Restore -->
-      <section class="inspector-card inspector-snap-card">
-        <div class="inspector-card-title">
-          <span>Sao lưu &amp; Khôi phục bộ nhớ</span>
-          <button id="backupMemoryBtn" class="mini-action-btn primary" type="button" title="Sao lưu toàn bộ trạng thái bộ nhớ SA-CMS hiện tại">
-            Sao lưu
-          </button>
-        </div>
-        <div id="snapshotList" class="snapshot-list">
-          <div class="self-study-empty">Chưa có bản sao lưu bộ nhớ nào.</div>
         </div>
       </section>
     </aside>
   </div>
 
-  <script src="/static/app.js?v=15"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
+
 </html>
