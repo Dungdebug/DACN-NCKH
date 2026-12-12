@@ -27,6 +27,15 @@ import time
 import unicodedata
 import uuid
 
+from webapp.cms_memory import ContextFusion, ContextResolver, MultiTimescaleMemory, QueryUnderstanding, compute_dynamic_weights
+from webapp.doc_parser import (
+    SUPPORTED_UPLOAD_EXTENSIONS,
+    extract_file_text_with_warnings,
+    is_boilerplate_paragraph,
+)
+from webapp.synthesizer import OptionalLocalLLMSynthesizer, StructuredExtractiveSynthesizer
+from webapp.vector_store import LocalVectorStore
+
 
 # Vietnamese-to-English domain bridge terms so Vietnamese questions match English paper sections seamlessly
 VI_EN_SYNONYM_MAP: Dict[str, List[str]] = {
@@ -55,10 +64,14 @@ VI_EN_SYNONYM_MAP: Dict[str, List[str]] = {
 }
 
 STOPWORDS = {
-    "the", "a", "an", "is", "are", "was", "were", "be", "to", "of", "and", "or", "in", "on", "for",
-    "with", "that", "this", "it", "as", "by", "at", "from", "we", "our", "can", "how", "what",
+    "the", "a", "an", "is", "are", "was", "were", "be", "been", "being", "to", "of", "and", "or",
+    "in", "on", "for", "with", "that", "this", "these", "those", "it", "its", "as", "by", "at",
+    "from", "we", "our", "they", "their", "can", "could", "should", "would", "how", "what",
+    "which", "who", "when", "where", "why", "does", "do", "did", "have", "has", "had", "not",
+    "but", "about", "into", "paper", "document", "section",
     "la", "cua", "va", "cac", "nhung", "trong", "cho", "voi", "mot", "duoc", "khong", "co", "hay",
     "toi", "minh", "ban", "giup", "ve", "la gi", "nhu the nao", "nao", "bao nhieu", "ra sao", "tai sao",
+    "tai", "lieu", "bai", "bao", "nay", "kia", "tu",
 }
 
 
@@ -111,6 +124,30 @@ class DocChunk:
     text: str
     tokens: List[str] = field(default_factory=list)
     token_counts: Dict[str, int] = field(default_factory=dict)
+    section_id: str = ""
+    parent_section_id: Optional[str] = None
+    node_id: str = ""
+    parent_id: Optional[str] = None
+    section_path: str = ""
+    level: int = 4
+    order_index: int = 0
+    is_heading: bool = False
+    page_number: Optional[int] = None
+    start_position: int = 0
+    end_position: int = 0
+    embedding_id: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.embedding_id:
+            self.embedding_id = self.chunk_id
+        if not self.node_id:
+            self.node_id = self.chunk_id
+        if not self.section_id:
+            self.section_id = f"{self.doc_id}::sec_{abs(hash(self.section)) % 100000}"
+        if not self.parent_id:
+            self.parent_id = self.parent_section_id or self.section_id
+        if not self.section_path:
+            self.section_path = self.section
 
 
 @dataclass
@@ -123,6 +160,11 @@ class DocumentRecord:
     char_count: int
     added_at: str
     enabled: bool = True
+    warnings: List[str] = field(default_factory=list)
+    version: int = 1
+    updated_at: str = ""
+    self_study_consolidated: bool = False
+    self_study_qa_count: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -145,10 +187,15 @@ class DocumentRAGEngine:
         self.chunks: List[DocChunk] = []
         self._df: Dict[str, int] = {}
         self._avg_dl: float = 1.0
+        self._total_tokens_len: int = 0
+        self.vector_store = LocalVectorStore(self.root / "webapp" / "data", dim=384)
+        self.cms_memory = MultiTimescaleMemory(max_cached_docs=64)
+        self.synthesizer = OptionalLocalLLMSynthesizer(StructuredExtractiveSynthesizer())
 
         # Lazy-loaded HOPE-CMS neural model (SmolLM2-135M + 3-level CMS)
         self._hope_cms_model = None
         self._hope_cms_device = "cpu"
+        self._self_study_cache: Dict[str, Dict[str, Any]] = {}
 
         self._load_builtin_documents()
         self._load_persisted_uploads()
@@ -179,12 +226,39 @@ class DocumentRAGEngine:
         sections = re.split(r"(?m)^(?=#{1,3}\s+)", text.strip())
         chunks: List[DocChunk] = []
         idx = 0
-        for sec in sections:
+        cursor = 0
+        parent_by_level: Dict[int, str] = {}
+        title_by_level: Dict[int, str] = {}
+        for sec_i, sec in enumerate(sections):
             sec = sec.strip()
             if not sec:
                 continue
-            first_line = sec.splitlines()[0].lstrip("#").strip()
-            heading = first_line[:90] if first_line else "Tổng quan"
+            lines = sec.splitlines()
+            raw_first = lines[0]
+            lvl_match = re.match(r"^(#{1,3})\s+", raw_first)
+            lvl = len(lvl_match.group(1)) if lvl_match else 1
+            heading = raw_first.lstrip("#").strip()[:90] or "Tổng quan"
+            sec_id = f"{doc_id}::sec_{sec_i}"
+            parent_id = parent_by_level.get(lvl - 1) if lvl > 1 else None
+            parent_by_level[lvl] = sec_id
+            title_by_level[lvl] = heading
+            # Clear deeper levels when a higher-level heading appears
+            for k in list(parent_by_level.keys()):
+                if k > lvl:
+                    parent_by_level.pop(k, None)
+                    title_by_level.pop(k, None)
+
+            sec_path = " > ".join(title_by_level[k] for k in sorted(title_by_level.keys()))
+            sec_start = text.find(sec[:40], cursor)
+            if sec_start == -1:
+                sec_start = cursor
+            sec_end = sec_start + len(sec)
+            cursor = sec_end
+
+            # Do NOT emit orphan heading-only chunks; parent heading stays in title_by_level for child segments
+            body_only = "\n".join(lines[1:]).strip() if lvl_match else sec
+            if not body_only:
+                continue
 
             # Keep full table sections intact (e.g. Table 1 & Table 2 with two sub-tables)
             if len(sec) <= max_chars or ("| :---" in sec and len(sec) <= 10000):
@@ -194,11 +268,22 @@ class DocumentRAGEngine:
                     doc_name=doc_name,
                     section=heading,
                     text=sec,
+                    section_id=sec_id,
+                    parent_section_id=parent_id,
+                    node_id=f"{doc_id}_{idx}",
+                    parent_id=parent_id or sec_id,
+                    section_path=sec_path,
+                    level=lvl,
+                    order_index=idx,
+                    is_heading=False,
+                    start_position=sec_start,
+                    end_position=sec_end,
                 ))
                 idx += 1
             else:
                 paras = sec.split("\n\n")
                 buf = ""
+                sub_start = sec_start
                 for p in paras:
                     if buf and len(buf) + len(p) + 2 > max_chars:
                         chunks.append(DocChunk(
@@ -207,8 +292,19 @@ class DocumentRAGEngine:
                             doc_name=doc_name,
                             section=heading,
                             text=buf.strip(),
+                            section_id=sec_id,
+                            parent_section_id=parent_id,
+                            node_id=f"{doc_id}_{idx}",
+                            parent_id=sec_id,
+                            section_path=sec_path,
+                            level=min(4, lvl + 1),
+                            order_index=idx,
+                            is_heading=False,
+                            start_position=sub_start,
+                            end_position=sub_start + len(buf),
                         ))
                         idx += 1
+                        sub_start += len(buf) + 2
                         buf = p
                     else:
                         buf = (buf + "\n\n" + p).strip() if buf else p
@@ -219,6 +315,16 @@ class DocumentRAGEngine:
                         doc_name=doc_name,
                         section=heading,
                         text=buf.strip(),
+                        section_id=sec_id,
+                        parent_section_id=parent_id,
+                        node_id=f"{doc_id}_{idx}",
+                        parent_id=sec_id,
+                        section_path=sec_path,
+                        level=min(4, lvl + 1),
+                        order_index=idx,
+                        is_heading=False,
+                        start_position=sub_start,
+                        end_position=sec_end,
                     ))
                     idx += 1
         return chunks
@@ -227,6 +333,7 @@ class DocumentRAGEngine:
     def _chunk_paper_pages(text: str, doc_id: str, doc_name: str, max_chars: int = 1300) -> List[DocChunk]:
         """Splits extracted PDF text by page markers (`=== PAGE N ===`) with overlap."""
         clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+        clean = re.sub(r"(\w)-\r?\n(\w)", r"\1\2", clean)
         pages = re.split(r"===\s*PAGE\s+(\d+)\s*===", clean)
         chunks: List[DocChunk] = []
         idx = 0
@@ -234,23 +341,34 @@ class DocumentRAGEngine:
         if len(pages) < 3:
             return DocumentRAGEngine._chunk_plain_text(clean, doc_id, doc_name, max_chars=max_chars)
 
-        # Page 1 is before first === PAGE 2 === marker
-        page_pairs: List[Tuple[str, str]] = [("Trang 1", pages[0].strip())]
+        page_pairs: List[Tuple[Optional[int], str, str]] = []
+        if pages[0].strip():
+            page_pairs.append((1, "Trang 1", pages[0].strip()))
         for i in range(1, len(pages) - 1, 2):
-            page_pairs.append((f"Trang {pages[i]}", pages[i + 1].strip()))
+            if pages[i + 1].strip():
+                p_num = int(pages[i]) if pages[i].isdigit() else None
+                page_pairs.append((p_num, f"Trang {pages[i]}", pages[i + 1].strip()))
 
-        for page_lbl, body in page_pairs:
+        cursor = 0
+        for p_idx, (page_num, page_lbl, body) in enumerate(page_pairs):
             if not body:
                 continue
-            # Detect prominent section/table title on page
-            sec_match = re.search(r"(?m)^((?:\d+(?:\.\d+)?\s+[A-Z][^\n]{3,70})|(?:Table\s+\d+:[^\n]{3,80})|(?:Figure\s+\d+:[^\n]{3,80})|(?:Appendix\s+[A-Z][^\n]{3,70}))", body)
+            sec_match = re.search(
+                r"(?m)^((?:(?:Ch[uươ]ơng|Ph[aầ]n|M[uụ]c)\s+\d+[^\n]{0,60})|(?:\d+(?:\.\d+)?\s+[A-ZÀ-Ỹ][^\n]{3,70})|(?:Table\s+\d+:[^\n]{3,80})|(?:Figure\s+\d+:[^\n]{3,80})|(?:Appendix\s+[A-Z][^\n]{3,70}))",
+                body,
+            )
             sec_title = f"{page_lbl} — {sec_match.group(1).strip()[:70]}" if sec_match else page_lbl
+            sec_id = f"{doc_id}::page_{page_num or (p_idx + 1)}"
 
             start = 0
             while start < len(body):
                 end = min(len(body), start + max_chars)
                 if end < len(body):
                     nl = body.rfind("\n", start + max_chars // 2, end)
+                    if nl == -1:
+                        nl = body.rfind(". ", start + max_chars // 2, end)
+                        if nl != -1:
+                            nl += 1
                     if nl != -1:
                         end = nl
                 piece = body[start:end].strip()
@@ -261,38 +379,92 @@ class DocumentRAGEngine:
                         doc_name=doc_name,
                         section=sec_title,
                         text=piece,
+                        section_id=sec_id,
+                        parent_section_id=f"{doc_id}::root",
+                        page_number=page_num,
+                        start_position=cursor + start,
+                        end_position=cursor + end,
                     ))
                     idx += 1
                 if end >= len(body):
                     break
                 start = max(end - 180, start + 200)
+            cursor += len(body) + 2
         return chunks
 
     @staticmethod
     def _chunk_plain_text(text: str, doc_id: str, doc_name: str, max_chars: int = 1200) -> List[DocChunk]:
         clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text).strip()
+        if not clean:
+            return []
+        # Detect structural headings in plain text so sections are preserved
+        heading_re = re.compile(
+            r"^(?:#{1,3}\s+.+|(?:CH[UƯ]ƠNG|PH[AẦ]N|M[UỤ]C|Chương|Phần|Mục)\s+\d+[^\n]*|[IVXLCDM]+\.\s+[A-ZÀ-Ỹ][^\n]{2,80}|\d+(?:\.\d+){0,2}\s+[A-ZÀ-Ỹ][^\n]{3,80})$"
+        )
         chunks: List[DocChunk] = []
         idx = 0
-        start = 0
-        while start < len(clean):
-            end = min(len(clean), start + max_chars)
-            if end < len(clean):
-                cut = clean.rfind("\n", start + max_chars // 2, end)
-                if cut != -1:
-                    end = cut
-            piece = clean[start:end].strip()
-            if piece:
+        current_sec = "Tổng quan"
+        buf = ""
+
+        def _flush(section_title: str, content: str) -> None:
+            nonlocal idx
+            s = content.strip()
+            if not s:
+                return
+            if len(s) <= max_chars:
                 chunks.append(DocChunk(
                     chunk_id=f"{doc_id}_{idx}",
                     doc_id=doc_id,
                     doc_name=doc_name,
-                    section=f"Đoạn {idx + 1}",
-                    text=piece,
+                    section=section_title,
+                    text=s,
                 ))
                 idx += 1
-            if end >= len(clean):
-                break
-            start = max(end - 150, start + 200)
+                return
+            start = 0
+            while start < len(s):
+                end = min(len(s), start + max_chars)
+                if end < len(s):
+                    cut = s.rfind("\n", start + max_chars // 2, end)
+                    if cut == -1:
+                        cut = s.rfind(". ", start + max_chars // 2, end)
+                        if cut != -1:
+                            cut += 1
+                    if cut != -1:
+                        end = cut
+                piece = s[start:end].strip()
+                if piece:
+                    chunks.append(DocChunk(
+                        chunk_id=f"{doc_id}_{idx}",
+                        doc_id=doc_id,
+                        doc_name=doc_name,
+                        section=section_title,
+                        text=piece,
+                    ))
+                    idx += 1
+                if end >= len(s):
+                    break
+                start = max(end - 150, start + 200)
+
+        for para in re.split(r"\n\s*\n", clean):
+            p = para.strip()
+            if not p:
+                continue
+            first_line = p.splitlines()[0].strip()
+            if len(first_line) <= 100 and heading_re.match(first_line):
+                _flush(current_sec, buf)
+                buf = ""
+                current_sec = first_line.lstrip("#").strip()[:90]
+                rest = "\n".join(p.splitlines()[1:]).strip()
+                if rest:
+                    buf = rest
+                continue
+            if buf and len(buf) + len(p) + 2 > max_chars:
+                _flush(current_sec, buf)
+                buf = p
+            else:
+                buf = (buf + "\n\n" + p).strip() if buf else p
+        _flush(current_sec, buf)
         return chunks
 
     def _add_document_from_text(
@@ -304,6 +476,7 @@ class DocumentRAGEngine:
         category: str,
         is_markdown: bool = False,
         is_paper_pages: bool = False,
+        warnings: Optional[List[str]] = None,
     ) -> DocumentRecord:
         if is_paper_pages:
             new_chunks = self._chunk_paper_pages(text, doc_id, name)
@@ -320,6 +493,7 @@ class DocumentRAGEngine:
             ch.token_counts = counts
 
         self.chunks.extend(new_chunks)
+        self.cms_memory.index_document(doc_id, name, new_chunks, warnings=warnings)
         rec = DocumentRecord(
             doc_id=doc_id,
             name=name,
@@ -329,6 +503,7 @@ class DocumentRAGEngine:
             char_count=len(text),
             added_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
             enabled=True,
+            warnings=list(warnings or []),
         )
         self.documents[doc_id] = rec
         return rec
@@ -358,41 +533,35 @@ class DocumentRAGEngine:
 
     def _load_persisted_uploads(self) -> None:
         for fpath in sorted(self.uploads_dir.iterdir()):
-            if fpath.is_file() and fpath.suffix.lower() in (".txt", ".md", ".pdf", ".json", ".csv"):
+            if fpath.is_file() and fpath.suffix.lower() in SUPPORTED_UPLOAD_EXTENSIONS:
                 try:
-                    text = self._extract_file_text(fpath)
+                    text, warnings = self._extract_file_text_with_warnings(fpath)
+                    if not text.strip():
+                        continue
                     doc_id = f"upload_{fpath.stem}"
+                    ext = fpath.suffix.lower()
+                    is_md = ext == ".md" or (ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", text)))
                     self._add_document_from_text(
                         doc_id=doc_id,
                         name=fpath.name,
                         source_path=f"webapp/uploads/{fpath.name}",
                         text=text,
                         category="uploaded",
-                        is_markdown=(fpath.suffix.lower() == ".md"),
+                        is_markdown=is_md,
+                        is_paper_pages=(ext == ".pdf"),
+                        warnings=warnings,
                     )
                 except Exception:
                     continue
 
     @staticmethod
-    def _extract_file_text(fpath: Path) -> str:
-        ext = fpath.suffix.lower()
-        if ext == ".pdf":
-            from pypdf import PdfReader
-            reader = PdfReader(str(fpath))
-            parts = []
-            for idx, page in enumerate(reader.pages, 1):
-                txt = page.extract_text() or ""
-                if txt.strip():
-                    parts.append(f"=== PAGE {idx} ===\n{txt.strip()}")
-            return "\n\n".join(parts)
-        if ext == ".json":
-            raw = fpath.read_text(encoding="utf-8", errors="replace")
-            try:
-                obj = json.loads(raw)
-                return json.dumps(obj, indent=2, ensure_ascii=False)
-            except Exception:
-                return raw
-        return fpath.read_text(encoding="utf-8", errors="replace")
+    def _extract_file_text_with_warnings(fpath: Path) -> Tuple[str, List[str]]:
+        return extract_file_text_with_warnings(fpath)
+
+    @classmethod
+    def _extract_file_text(cls, fpath: Path) -> str:
+        text, _ = cls._extract_file_text_with_warnings(fpath)
+        return text
 
     def upload_document(self, filename: str, content_bytes: bytes) -> DocumentRecord:
         safe_name = re.sub(r"[^a-zA-Z0-9._\-\u00C0-\u024F\u1E00-\u1EFF ]+", "_", filename).strip()
@@ -401,23 +570,302 @@ class DocumentRAGEngine:
         dest = self.uploads_dir / safe_name
         dest.write_bytes(content_bytes)
 
-        text = self._extract_file_text(dest)
+        text, warnings = self._extract_file_text_with_warnings(dest)
         if not text.strip():
             dest.unlink(missing_ok=True)
-            raise ValueError("Tệp không chứa văn bản có thể trích xuất được.")
+            raise ValueError("Tệp không chứa văn bản có thể trích xuất được (nếu là PDF scan, cần cài OCR).")
 
         doc_id = f"upload_{dest.stem}_{uuid.uuid4().hex[:4]}"
-        rec = self._add_document_from_text(
-            doc_id=doc_id,
-            name=safe_name,
-            source_path=f"webapp/uploads/{safe_name}",
-            text=text,
-            category="uploaded",
-            is_markdown=(dest.suffix.lower() == ".md"),
-            is_paper_pages=(dest.suffix.lower() == ".pdf"),
+        has_md_headings = dest.suffix.lower() == ".md" or (
+            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", text))
         )
-        self._rebuild_index()
+        with self.cms_memory.lock:
+            before_count = len(self.chunks)
+            rec = self._add_document_from_text(
+                doc_id=doc_id,
+                name=safe_name,
+                source_path=f"webapp/uploads/{safe_name}",
+                text=text,
+                category="uploaded",
+                is_markdown=has_md_headings,
+                is_paper_pages=(dest.suffix.lower() == ".pdf"),
+                warnings=warnings,
+            )
+            new_chunks = self.chunks[before_count:]
+            self._index_incremental_chunks(new_chunks)
         return rec
+
+    def update_document_version(self, doc_id: str, filename: str, content_bytes: bytes) -> DocumentRecord:
+        """Updates an existing document to a new version while preserving doc_id and re-indexing SA-CMS."""
+        old_rec = self.documents.get(doc_id)
+        if old_rec is None:
+            raise KeyError(f"Không tìm thấy tài liệu '{doc_id}'.")
+
+        safe_name = re.sub(r"[^a-zA-Z0-9._\-\u00C0-\u024F\u1E00-\u1EFF ]+", "_", filename).strip()
+        if not safe_name:
+            safe_name = old_rec.name or f"document_{uuid.uuid4().hex[:6]}.txt"
+        dest = self.uploads_dir / safe_name
+        dest.write_bytes(content_bytes)
+
+        text, warnings = self._extract_file_text_with_warnings(dest)
+        if not text.strip():
+            dest.unlink(missing_ok=True)
+            raise ValueError("Tệp phiên bản mới không chứa văn bản có thể trích xuất được.")
+
+        has_md_headings = dest.suffix.lower() == ".md" or (
+            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", text))
+        )
+        next_version = int(old_rec.version) + 1
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+        with self.cms_memory.lock:
+            self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
+            self.cms_memory.remove_document(doc_id)
+            self.vector_store.delete_by_doc_id(doc_id)
+            self._self_study_cache.pop(doc_id, None)
+
+            before_count = len(self.chunks)
+            rec = self._add_document_from_text(
+                doc_id=doc_id,
+                name=safe_name,
+                source_path=f"webapp/uploads/{safe_name}",
+                text=text,
+                category="uploaded",
+                is_markdown=has_md_headings,
+                is_paper_pages=(dest.suffix.lower() == ".pdf"),
+                warnings=warnings,
+            )
+            rec.version = next_version
+            rec.added_at = old_rec.added_at
+            rec.updated_at = now_str
+            rec.enabled = old_rec.enabled
+            rec.self_study_consolidated = False
+            rec.self_study_qa_count = 0
+
+            self._recompute_bm25_stats()
+            new_chunks = self.chunks[before_count:]
+            if new_chunks:
+                self.vector_store.upsert_chunks([
+                    {
+                        "chunk_id": ch.chunk_id,
+                        "doc_id": ch.doc_id,
+                        "doc_name": ch.doc_name,
+                        "section": ch.section,
+                        "text": ch.text,
+                    }
+                    for ch in new_chunks
+                ])
+        return rec
+
+    def consolidate_self_study_qa(self, doc_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Generates Self-Study QA pairs for `doc_id` and consolidates high-quality pairs
+        into SA-CMS (L2/L3 + BM25 + Vector index) to strengthen multi-scale memory recall.
+        """
+        rec = self.documents.get(doc_id)
+        if rec is None:
+            return None
+
+        self._self_study_cache.pop(doc_id, None)
+        ss_data = self.get_self_study_qa(doc_id)
+        if ss_data is None:
+            return None
+
+        ss_chunks: List[DocChunk] = []
+        idx = 0
+        for sec in ss_data.get("sections", []):
+            sec_title = str(sec.get("section_title", "Tổng quan"))
+            for qa in sec.get("qa_pairs", []):
+                if qa.get("quality_flag") != "ok":
+                    continue
+                lvl = 2 if qa.get("level") == "L2" else 3
+                qa_text = (
+                    f"[Tự học SA-CMS {qa.get('level', 'L2')}] "
+                    f"Câu hỏi: {qa.get('question', '')}\n"
+                    f"Trả lời củng cố: {qa.get('answer', '')}"
+                )
+                ch = DocChunk(
+                    chunk_id=f"{doc_id}_ss_{idx}",
+                    doc_id=doc_id,
+                    doc_name=rec.name,
+                    section=f"[Self-Study {qa.get('level', 'L2')}] {sec_title}",
+                    text=qa_text,
+                    level=lvl,
+                    order_index=10000 + idx,
+                    section_path=f"{sec_title} > Self-Study",
+                )
+                ch.tokens = tokenize(ch.section + " " + ch.text)
+                counts: Dict[str, int] = {}
+                for t in ch.tokens:
+                    counts[t] = counts.get(t, 0) + 1
+                ch.token_counts = counts
+                ss_chunks.append(ch)
+                idx += 1
+
+        with self.cms_memory.lock:
+            # Remove any previous self-study chunks for idempotency
+            self.chunks = [c for c in self.chunks if not (c.doc_id == doc_id and "_ss_" in c.chunk_id)]
+            self.chunks.extend(ss_chunks)
+            doc_all_chunks = [c for c in self.chunks if c.doc_id == doc_id]
+            self.cms_memory.index_document(doc_id, rec.name, doc_all_chunks, warnings=rec.warnings)
+            rec.num_chunks = len(doc_all_chunks)
+            rec.self_study_consolidated = True
+            rec.self_study_qa_count = len(ss_chunks)
+            rec.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+            self._recompute_bm25_stats()
+            if ss_chunks:
+                self.vector_store.upsert_chunks([
+                    {
+                        "chunk_id": ch.chunk_id,
+                        "doc_id": ch.doc_id,
+                        "doc_name": ch.doc_name,
+                        "section": ch.section,
+                        "text": ch.text,
+                    }
+                    for ch in ss_chunks
+                ])
+
+        return {
+            "doc_id": doc_id,
+            "doc_name": rec.name,
+            "consolidated_qa_count": len(ss_chunks),
+            "total_doc_chunks": rec.num_chunks,
+            "total_chunks": len(self.chunks),
+            "consolidated_at": rec.updated_at,
+        }
+
+    def export_memory_snapshot(self, snapshots_dir: Path, note: str = "") -> Dict[str, Any]:
+        """Serializes the complete SA-CMS knowledge base and chunk index to a JSON backup file."""
+        snapshots_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        fname = f"sa_cms_snapshot_{stamp}_{uuid.uuid4().hex[:6]}.json"
+        out_path = snapshots_dir / fname
+
+        with self.cms_memory.lock:
+            docs_payload = [rec.to_dict() for rec in self.documents.values()]
+            chunks_payload = [
+                {
+                    "chunk_id": ch.chunk_id,
+                    "doc_id": ch.doc_id,
+                    "doc_name": ch.doc_name,
+                    "section": ch.section,
+                    "text": ch.text,
+                    "section_id": ch.section_id,
+                    "parent_section_id": ch.parent_section_id,
+                    "node_id": ch.node_id,
+                    "parent_id": ch.parent_id,
+                    "section_path": ch.section_path,
+                    "level": ch.level,
+                    "order_index": ch.order_index,
+                    "is_heading": ch.is_heading,
+                    "page_number": ch.page_number,
+                    "start_position": ch.start_position,
+                    "end_position": ch.end_position,
+                    "embedding_id": ch.embedding_id,
+                }
+                for ch in self.chunks
+            ]
+            snapshot_obj = {
+                "schema_version": 1,
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+                "note": note,
+                "hidden_builtins": sorted(self._hidden_builtins),
+                "documents": docs_payload,
+                "chunks": chunks_payload,
+            }
+            out_path.write_text(json.dumps(snapshot_obj, ensure_ascii=False), encoding="utf-8")
+            total_chars = sum(int(d.get("char_count", 0)) for d in docs_payload)
+
+        rel_path = str(out_path.relative_to(self.root)).replace("\\", "/") if out_path.is_relative_to(self.root) else str(out_path)
+        return {
+            "mem_path": rel_path,
+            "doc_count": len(docs_payload),
+            "chunk_count": len(chunks_payload),
+            "tokens_est": max(1, total_chars // 4),
+        }
+
+    def restore_memory_snapshot(self, snapshot_path: Path) -> Dict[str, Any]:
+        """Restores the complete SA-CMS knowledge base, L1/L2/L3 memory, BM25 & vector index from a backup file."""
+        p = Path(snapshot_path)
+        if not p.is_absolute():
+            p = self.root / p
+        if not p.exists():
+            raise FileNotFoundError(f"Không tìm thấy tệp sao lưu bộ nhớ: {snapshot_path}")
+
+        data = json.loads(p.read_text(encoding="utf-8"))
+        docs_raw = data.get("documents", [])
+        chunks_raw = data.get("chunks", [])
+
+        with self.cms_memory.lock:
+            for existing_id in list(self.documents.keys()):
+                self.cms_memory.remove_document(existing_id)
+                self.vector_store.delete_by_doc_id(existing_id)
+            self.documents.clear()
+            self.chunks.clear()
+            self._self_study_cache.clear()
+
+            self._hidden_builtins = set(data.get("hidden_builtins", []))
+            self._save_hidden_builtins()
+
+            for d in docs_raw:
+                rec = DocumentRecord(
+                    doc_id=str(d["doc_id"]),
+                    name=str(d["name"]),
+                    source_path=str(d.get("source_path", "")),
+                    category=str(d.get("category", "uploaded")),
+                    num_chunks=int(d.get("num_chunks", 0)),
+                    char_count=int(d.get("char_count", 0)),
+                    added_at=str(d.get("added_at", "")),
+                    enabled=bool(d.get("enabled", True)),
+                    warnings=list(d.get("warnings", [])),
+                    version=int(d.get("version", 1)),
+                    updated_at=str(d.get("updated_at", "")),
+                    self_study_consolidated=bool(d.get("self_study_consolidated", False)),
+                    self_study_qa_count=int(d.get("self_study_qa_count", 0)),
+                )
+                self.documents[rec.doc_id] = rec
+
+            chunks_by_doc: Dict[str, List[DocChunk]] = {}
+            for c in chunks_raw:
+                ch = DocChunk(
+                    chunk_id=str(c["chunk_id"]),
+                    doc_id=str(c["doc_id"]),
+                    doc_name=str(c["doc_name"]),
+                    section=str(c.get("section", "Tổng quan")),
+                    text=str(c.get("text", "")),
+                    section_id=str(c.get("section_id", "")),
+                    parent_section_id=c.get("parent_section_id"),
+                    node_id=str(c.get("node_id", "")),
+                    parent_id=c.get("parent_id"),
+                    section_path=str(c.get("section_path", "")),
+                    level=int(c.get("level", 4)),
+                    order_index=int(c.get("order_index", 0)),
+                    is_heading=bool(c.get("is_heading", False)),
+                    page_number=c.get("page_number"),
+                    start_position=int(c.get("start_position", 0)),
+                    end_position=int(c.get("end_position", 0)),
+                    embedding_id=str(c.get("embedding_id", "")),
+                )
+                ch.tokens = tokenize(ch.section + " " + ch.text)
+                counts: Dict[str, int] = {}
+                for t in ch.tokens:
+                    counts[t] = counts.get(t, 0) + 1
+                ch.token_counts = counts
+                self.chunks.append(ch)
+                chunks_by_doc.setdefault(ch.doc_id, []).append(ch)
+
+            for did, rec in self.documents.items():
+                doc_chs = chunks_by_doc.get(did, [])
+                rec.num_chunks = len(doc_chs)
+                self.cms_memory.index_document(did, rec.name, doc_chs, warnings=rec.warnings)
+
+            self._rebuild_index()
+
+        return {
+            "restored_documents": len(self.documents),
+            "restored_chunks": len(self.chunks),
+            "documents": self.list_documents(),
+        }
 
     def delete_document(self, doc_id: str) -> bool:
         """
@@ -426,19 +874,23 @@ class DocumentRAGEngine:
         - Built-in project documents: removed from memory index & persisted as hidden
           (without deleting actual source files on disk; can be restored anytime).
         """
-        rec = self.documents.get(doc_id)
-        if not rec:
-            return False
-        self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
-        del self.documents[doc_id]
-        if rec.category == "uploaded":
-            fpath = self.root / rec.source_path
-            if fpath.exists():
-                fpath.unlink(missing_ok=True)
-        else:
-            self._hidden_builtins.add(doc_id)
-            self._save_hidden_builtins()
-        self._rebuild_index()
+        with self.cms_memory.lock:
+            rec = self.documents.get(doc_id)
+            if not rec:
+                return False
+            self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
+            del self.documents[doc_id]
+            if rec.category == "uploaded":
+                fpath = self.root / rec.source_path
+                if fpath.exists():
+                    fpath.unlink(missing_ok=True)
+            else:
+                self._hidden_builtins.add(doc_id)
+                self._save_hidden_builtins()
+            self.cms_memory.remove_document(doc_id)
+            self._recompute_bm25_stats()
+            self.vector_store.delete_by_doc_id(doc_id)
+            self._self_study_cache.clear()
         return True
 
     def clear_all_documents(self) -> int:
@@ -475,7 +927,7 @@ class DocumentRAGEngine:
     # -------------------------------------------------------------------------
     # BM25 + Phrase Boost Retrieval
     # -------------------------------------------------------------------------
-    def _rebuild_index(self) -> None:
+    def _recompute_bm25_stats(self) -> None:
         df: Dict[str, int] = {}
         total_len = 0
         for ch in self.chunks:
@@ -483,7 +935,46 @@ class DocumentRAGEngine:
             for term in ch.token_counts.keys():
                 df[term] = df.get(term, 0) + 1
         self._df = df
+        self._total_tokens_len = total_len
         self._avg_dl = max(1.0, total_len / max(1, len(self.chunks)))
+
+    def _index_incremental_chunks(self, new_chunks: List[DocChunk]) -> None:
+        """Incrementally updates BM25 stats and upserts only new chunks to VectorStore."""
+        if not new_chunks:
+            return
+        for ch in new_chunks:
+            self._total_tokens_len += len(ch.tokens)
+            for term in ch.token_counts.keys():
+                self._df[term] = self._df.get(term, 0) + 1
+        self._avg_dl = max(1.0, self._total_tokens_len / max(1, len(self.chunks)))
+        self._self_study_cache.clear()
+        self.vector_store.upsert_chunks([
+            {
+                "chunk_id": ch.chunk_id,
+                "doc_id": ch.doc_id,
+                "doc_name": ch.doc_name,
+                "section": ch.section_path or ch.section,
+                "text": ch.text,
+            }
+            for ch in new_chunks
+        ])
+
+    def _rebuild_index(self) -> None:
+        with self.cms_memory.lock:
+            self._recompute_bm25_stats()
+            self._self_study_cache.clear()
+            self.vector_store.clear()
+            if self.chunks:
+                self.vector_store.upsert_chunks([
+                    {
+                        "chunk_id": ch.chunk_id,
+                        "doc_id": ch.doc_id,
+                        "doc_name": ch.doc_name,
+                        "section": ch.section_path or ch.section,
+                        "text": ch.text,
+                    }
+                    for ch in self.chunks
+                ])
 
     def retrieve(
         self,
@@ -496,76 +987,272 @@ class DocumentRAGEngine:
             return []
 
         norm_query = strip_accents(query.lower())
-        n_docs = max(1, len(self.chunks))
-        k1, b = 1.5, 0.75
+        with self.cms_memory.lock:
+            n_docs = max(1, len(self.chunks))
+            k1, b = 1.5, 0.75
 
-        allowed_ids = (
-            set(active_doc_ids)
-            if active_doc_ids is not None
-            else {d.doc_id for d in self.documents.values() if d.enabled}
-        )
+            allowed_ids = (
+                set(active_doc_ids)
+                if active_doc_ids is not None
+                else {d.doc_id for d in self.documents.values() if d.enabled}
+            )
 
-        # Detect explicit table / figure queries to boost exact heading match
-        table_nums = re.findall(r"(?:table|bang)\s*(\d+)", norm_query)
-        fig_nums = re.findall(r"(?:figure|fig|hinh)\s*(\d+)", norm_query)
-        eq_nums = re.findall(r"(?:eq|equation|cong thuc|phuong trinh)\.?\s*\(?(\d+)\)?", norm_query)
+            # Detect explicit table / figure / chapter / section queries
+            table_nums = re.findall(r"(?:table|bang)\s*(\d+)", norm_query)
+            fig_nums = re.findall(r"(?:figure|fig|hinh)\s*(\d+)", norm_query)
+            eq_nums = re.findall(r"(?:eq|equation|cong thuc|phuong trinh)\.?\s*\(?(\d+)\)?", norm_query)
+            chap_nums = re.findall(r"(?:chuong|chapter|phan)\s*(\d+)", norm_query)
+            wants_all = any(
+                kw in norm_query
+                for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "overview", "summarize", "all")
+            )
 
-        scored: List[Tuple[float, DocChunk]] = []
-        q_unique = list(dict.fromkeys(q_tokens))
+            # Step 1 (Level 1 — Đoạn): score individual chunks via BM25
+            scored: List[Tuple[float, DocChunk]] = []
+            q_unique = list(dict.fromkeys(q_tokens))
 
-        for ch in self.chunks:
-            if ch.doc_id not in allowed_ids:
-                continue
-            dl = max(1, len(ch.tokens))
-            score = 0.0
-            for term in q_unique:
-                tf = ch.token_counts.get(term, 0)
-                if tf == 0:
+            for ch in self.chunks:
+                if ch.doc_id not in allowed_ids:
                     continue
-                df = self._df.get(term, 1)
-                idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
-                score += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / self._avg_dl))
+                dl = max(1, len(ch.tokens))
+                score = 0.0
+                for term in q_unique:
+                    tf = ch.token_counts.get(term, 0)
+                    if tf == 0:
+                        continue
+                    df = self._df.get(term, 1)
+                    idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+                    score += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / self._avg_dl))
 
-            if score <= 0.0:
+                if score <= 0.0:
+                    continue
+
+                sec_norm = strip_accents(ch.section.lower())
+                txt_norm = strip_accents(ch.text.lower())
+
+                # Strong heading/entity boost for Table N, Figure N, Equation N, Chapter N
+                for cn in chap_nums:
+                    is_target_chap = bool(
+                        re.search(rf"(?:chuong|chapter|phan)\s*{cn}\b", sec_norm)
+                        or re.match(rf"^{cn}(?:\.\d+)*\b", sec_norm)
+                    )
+                    if is_target_chap:
+                        score *= 6.0
+                    else:
+                        score *= 0.2
+                # Filter/strongly suppress administrative boilerplate, TOC & abbreviation lists
+                # unless the user explicitly asks about them (e.g. "mục lục", "tài liệu tham khảo")
+                asks_boilerplate = any(
+                    kw in norm_query
+                    for kw in ("muc luc", "loi cam on", "loi cam doan", "viet tat", "ky hieu", "tai lieu tham khao")
+                )
+                if not asks_boilerplate and (
+                    "muc luc" in sec_norm
+                    or txt_norm.count("....") >= 2
+                    or is_boilerplate_paragraph(ch.text, section_title=ch.section)
+                ):
+                    score *= 0.05
+
+                for tn in table_nums:
+                    if f"table {tn}" in sec_norm:
+                        score *= 4.5
+                    elif f"table {tn}" in txt_norm:
+                        score *= 1.3
+                for fn in fig_nums:
+                    if f"figure {fn}" in sec_norm or f"fig. {fn}" in sec_norm:
+                        score *= 4.0
+                    elif f"figure {fn}" in txt_norm:
+                        score *= 1.3
+                for en in eq_nums:
+                    if f"({en})" in ch.text or f"eq. {en}" in txt_norm or f"equation {en}" in txt_norm:
+                        score *= 2.2
+
+                # Prefer structured complete report when asking for Tables/Figures/Numbers
+                if (table_nums or fig_nums) and ch.doc_id == "builtin_report":
+                    score *= 1.45
+                # Prefer live AI Handoff Report when asking about training progress, RTX GPU, or checkpoints
+                if any(kw in norm_query for kw in ("checkpoint", "tien do", "rtx", "huan luyen")) and ch.doc_id == "builtin_handoff":
+                    score *= 1.65
+
+                # Boost user-uploaded files fairly so custom uploads are never overshadowed
+                if ch.doc_id.startswith("upload_"):
+                    score *= 1.35
+                elif ch.doc_id in ("builtin_report", "builtin_mapping", "builtin_handoff"):
+                    is_vi_query = any(ord(c) > 127 for c in query) or any(
+                        w in norm_query for w in ("la gi", "so sanh", "ket qua", "bang", "huan luyen")
+                    )
+                    if is_vi_query:
+                        score *= 1.15
+
+                scored.append((score, ch))
+
+            vec_hits = self.vector_store.search(query=query, top_k=max(top_k * 2, 10), allowed_doc_ids=allowed_ids)
+            vec_score_map: Dict[str, float] = {h["chunk_id"]: float(h["vector_score"]) for h in vec_hits}
+            raw_bm25_map: Dict[str, float] = {}
+            l1_candidates: List[Tuple[float, DocChunk]] = []
+            bm25_map: Dict[str, Tuple[float, DocChunk]] = {}
+            for sc, ch in scored:
+                raw_bm25_map[ch.chunk_id] = sc
+                v_sc = vec_score_map.get(ch.chunk_id, 0.0)
+                l1_sc = sc * (1.0 + 0.5 * v_sc)
+                l1_candidates.append((l1_sc, ch))
+
+            # Include strong vector-evidence hits even if BM25 had zero exact token overlap
+            chunk_by_id = {ch.chunk_id: ch for ch in self.chunks if ch.doc_id in allowed_ids}
+            seen_l1 = {ch.chunk_id for _, ch in l1_candidates}
+            for cid, v_sc in vec_score_map.items():
+                if cid not in seen_l1 and cid in chunk_by_id and v_sc >= 0.22:
+                    l1_candidates.append((v_sc * 4.0, chunk_by_id[cid]))
+
+            # Step 2 & 3 (Đoạn -> Mục -> Tài liệu): bottom-up consolidation with Dynamic Weights
+            qa_info = QueryUnderstanding.analyze(query)
+            dyn_weights = compute_dynamic_weights(qa_info["cms_weight_mode"])
+            routing = self.cms_memory.route_bottom_up(query, l1_candidates, allowed_ids, weights=dyn_weights)
+            sec_boost = routing["section_boost"]
+            doc_boost = routing["document_boost"]
+            w1, w2, w3 = dyn_weights["w1"], dyn_weights["w2"], dyn_weights["w3"]
+            for l1_sc, ch in l1_candidates:
+                sb = sec_boost.get((ch.doc_id, ch.section), 0.0)
+                db = doc_boost.get(ch.doc_id, 0.0)
+                final_sc = l1_sc * (0.4 + w1 + w2 * sb + w3 * db)
+                bm25_map[ch.chunk_id] = (final_sc, ch)
+
+        fused = sorted(bm25_map.values(), key=lambda x: x[0], reverse=True)
+
+        # Reranker: deduplicate near-identical chunks & diversify sections for `compare` queries
+        reranked: List[Tuple[float, DocChunk]] = []
+        seen_tok_sets: List[set] = []
+        seen_sections_cmp: Dict[str, int] = {}
+        for sc, ch in fused:
+            tok_set = set(ch.tokens)
+            is_dup = False
+            for prev_t in seen_tok_sets:
+                if tok_set and prev_t:
+                    jacc = len(tok_set & prev_t) / max(1, len(tok_set | prev_t))
+                    if jacc >= 0.85:
+                        is_dup = True
+                        break
+            if is_dup:
                 continue
+            adj_sc = sc
+            sec_lower = strip_accents(ch.section.lower())
+            if any(noise in sec_lower for noise in ("tai lieu tham khao", "references", "bibliography", "muc luc")):
+                adj_sc *= 0.35
+            if qa_info["is_compare"]:
+                cnt = seen_sections_cmp.get(ch.section, 0)
+                if cnt >= 2:
+                    adj_sc *= 0.65
+                seen_sections_cmp[ch.section] = cnt + 1
+            seen_tok_sets.append(tok_set)
+            reranked.append((adj_sc, ch))
 
-            sec_norm = strip_accents(ch.section.lower())
-            txt_norm = strip_accents(ch.text.lower())
+        reranked.sort(key=lambda x: x[0], reverse=True)
 
-            # Strong heading/entity boost for Table N, Figure N, Equation N
-            for tn in table_nums:
-                if f"table {tn}" in sec_norm:
-                    score *= 4.5
-                elif f"table {tn}" in txt_norm:
-                    score *= 1.3
-            for fn in fig_nums:
-                if f"figure {fn}" in sec_norm or f"fig. {fn}" in sec_norm:
-                    score *= 4.0
-                elif f"figure {fn}" in txt_norm:
-                    score *= 1.3
-            for en in eq_nums:
-                if f"({en})" in ch.text or f"eq. {en}" in txt_norm or f"equation {en}" in txt_norm:
-                    score *= 2.2
-
-            # Prefer structured complete report when asking for Tables/Figures/Numbers
-            if (table_nums or fig_nums) and ch.doc_id == "builtin_report":
-                score *= 1.45
-            # Prefer live AI Handoff Report when asking about training progress, RTX GPU, or checkpoints
-            if any(kw in norm_query for kw in ("checkpoint", "tien do", "rtx", "huan luyen")) and ch.doc_id == "builtin_handoff":
-                score *= 1.65
-
-            # Prefer Vietnamese structured reports slightly when question is in Vietnamese
-            is_vi_query = any(ord(c) > 127 for c in query) or any(w in norm_query for w in ("la gi", "so sanh", "ket qua", "bang", "huan luyen"))
-            if is_vi_query and ch.doc_id in ("builtin_report", "builtin_mapping", "builtin_handoff"):
-                score *= 1.25
-            # Boost user-uploaded files when enabled so user's custom files are always surfaced
-            if ch.doc_id.startswith("upload_"):
-                score *= 1.20
-
-            scored.append((score, ch))
-
-        scored.sort(key=lambda x: x[0], reverse=True)
-        top = scored[:top_k]
+        matched_section_exact = False
+        token_budget_fallback = False
+        TOKEN_BUDGET = 3500
+        if chap_nums and wants_all:
+            with self.cms_memory.lock:
+                target_chap_chunks: List[Tuple[float, DocChunk]] = []
+                for ch in self.chunks:
+                    if ch.doc_id not in allowed_ids:
+                        continue
+                    sec_norm = strip_accents((ch.section_path or ch.section).lower())
+                    if "muc luc" in sec_norm or ch.text.count("....") >= 2:
+                        continue
+                    if any(
+                        re.search(rf"(?:chuong|chapter|phan)\s*{cn}\b", sec_norm)
+                        or re.match(rf"^{cn}(?:\.\d+)*\b", strip_accents(ch.section.lower()))
+                        for cn in chap_nums
+                    ):
+                        sc_val = bm25_map[ch.chunk_id][0] if ch.chunk_id in bm25_map else 1.0
+                        target_chap_chunks.append((sc_val, ch))
+            target_chap_chunks.sort(key=lambda x: x[1].order_index)
+            total_tok = sum(max(1, len(c.text) // 4) for _, c in target_chap_chunks)
+            if target_chap_chunks and total_tok <= TOKEN_BUDGET:
+                top = target_chap_chunks
+                matched_section_exact = True
+            elif target_chap_chunks:
+                # Exceeded Token Budget: fall back to Level-2 Section Memory summaries
+                token_budget_fallback = True
+                matched_section_exact = True
+                seen_sec_rep: set = set()
+                summary_chunks: List[Tuple[float, DocChunk]] = []
+                for sc_val, ch in target_chap_chunks:
+                    s_key = (ch.doc_id, ch.section)
+                    if s_key in seen_sec_rep:
+                        continue
+                    seen_sec_rep.add(s_key)
+                    sums = self.cms_memory.get_section_summaries(ch.doc_id, section_prefix=ch.section)
+                    sum_txt = sums[0]["summary"] if sums else ch.text[:320]
+                    summary_chunks.append((
+                        sc_val,
+                        DocChunk(
+                            chunk_id=ch.chunk_id,
+                            doc_id=ch.doc_id,
+                            doc_name=ch.doc_name,
+                            section=ch.section,
+                            text=sum_txt,
+                            section_id=ch.section_id,
+                            parent_section_id=ch.parent_section_id,
+                            node_id=ch.node_id,
+                            parent_id=ch.parent_id,
+                            section_path=ch.section_path,
+                            level=2,
+                            order_index=ch.order_index,
+                            page_number=ch.page_number,
+                        ),
+                    ))
+                top = summary_chunks[:20]
+            else:
+                top = reranked[:top_k]
+        else:
+            # Subtree Expansion: match section title strongly (even without explicit "tất cả"/"phần"/"mục")
+            q_set = set(q_tokens)
+            best_sec_key: Optional[Tuple[str, str]] = None
+            best_sec_id: Optional[str] = None
+            best_sec_score = 0.0
+            with self.cms_memory.lock:
+                for ch in self.chunks:
+                    if ch.doc_id not in allowed_ids:
+                        continue
+                    sec_norm = strip_accents(ch.section.lower())
+                    if "muc luc" in sec_norm or ch.text.count("....") >= 2:
+                        continue
+                    sec_toks = set(tokenize(ch.section))
+                    if len(sec_toks) < 2:
+                        continue
+                    cov = len(sec_toks & q_set) / len(sec_toks)
+                    if cov >= 0.72 and len(sec_toks & q_set) >= 2:
+                        sc = cov + 0.1 * len(sec_toks & q_set) + (0.05 if ch.doc_id.startswith("upload_") else 0.0)
+                        if sc > best_sec_score:
+                            best_sec_score = sc
+                            best_sec_key = (ch.doc_id, ch.section)
+                            best_sec_id = ch.section_id
+                if best_sec_key is not None and (cov_trigger := (best_sec_score >= 0.85 or qa_info["is_section_list"] or qa_info["is_overview"] or any(w in norm_query for w in ("phan ", "muc ", "chuong ", "section ", "la gi")))):
+                    exact_sec_chunks: List[Tuple[float, DocChunk]] = []
+                    for ch in self.chunks:
+                        if ch.doc_id != best_sec_key[0]:
+                            continue
+                        if (
+                            (ch.doc_id, ch.section) == best_sec_key
+                            or (best_sec_id and (ch.parent_section_id == best_sec_id or ch.parent_id == best_sec_id))
+                        ):
+                            sc_val = bm25_map[ch.chunk_id][0] if ch.chunk_id in bm25_map else 1.0
+                            exact_sec_chunks.append((sc_val, ch))
+                    exact_sec_chunks.sort(key=lambda x: x[1].order_index)
+                    if exact_sec_chunks:
+                        total_tok = sum(max(1, len(c.text) // 4) for _, c in exact_sec_chunks)
+                        if total_tok <= TOKEN_BUDGET:
+                            top = exact_sec_chunks
+                        else:
+                            token_budget_fallback = True
+                            top = exact_sec_chunks[:12]
+                        matched_section_exact = True
+                    else:
+                        top = reranked[:top_k]
+                else:
+                    top = reranked[:top_k]
         max_s = top[0][0] if top else 1.0
 
         results = []
@@ -574,10 +1261,28 @@ class DocumentRAGEngine:
             results.append({
                 "index": rank,
                 "chunk_id": ch.chunk_id,
+                "node_id": ch.node_id,
+                "parent_id": ch.parent_id,
                 "doc_id": ch.doc_id,
                 "doc_name": ch.doc_name,
                 "section": ch.section,
+                "section_path": ch.section_path,
+                "level": ch.level,
+                "order_index": ch.order_index,
+                "section_id": ch.section_id,
+                "parent_section_id": ch.parent_section_id,
+                "page_number": ch.page_number,
+                "start_position": ch.start_position,
+                "end_position": ch.end_position,
+                "embedding_id": ch.embedding_id,
+                "source_type": "local",
+                "is_section_exact": matched_section_exact,
+                "token_budget_fallback": token_budget_fallback,
+                "cms_weights": dyn_weights,
                 "score": round(sc, 3),
+                "bm25_score": round(raw_bm25_map.get(ch.chunk_id, 0.0), 3),
+                "vector_score": round(vec_score_map.get(ch.chunk_id, 0.0), 4),
+                "vector_backend": self.vector_store.backend,
                 "relevance_pct": rel_pct,
                 "text": ch.text,
                 "snippet": ch.text[:320].replace("\n", " ").strip() + ("..." if len(ch.text) > 320 else ""),
@@ -606,60 +1311,19 @@ class DocumentRAGEngine:
         return self._hope_cms_model
 
     def _synthesize_cms_rag_answer(self, query: str, citations: List[Dict[str, Any]]) -> str:
-        if not citations:
-            return (
-                "Không tìm thấy thông tin phù hợp trong các tài liệu đang bật.\n\n"
-                "**Gợi ý:**\n"
-                "- Kiểm tra xem bạn đã bật tài liệu liên quan ở cột **Kho Tài Liệu** bên trái chưa.\n"
-                "- Hoặc tải thêm tài liệu `.pdf`, `.md`, `.txt` mới bằng nút **📎** ngay khung nhập liệu."
-            )
-
         q_tokens = set(expand_query_tokens(query))
-        primary = citations[0]
-        parts: List[str] = []
-
-        # If the top hit is a structured Markdown table or structured report section, present it cleanly!
-        if "| :---" in primary["text"] or "| :-:" in primary["text"]:
-            parts.append(f"Dựa trên tài liệu **{primary['doc_name']}** (*{primary['section']}*) `[1]`, dưới đây là nội dung & số liệu chính xác:\n")
-            parts.append(primary["text"])
-            if len(citations) > 1:
-                parts.append("\n### Thông tin bổ sung từ các nguồn liên quan")
-                for c in citations[1:3]:
-                    key_lines = self._extract_best_sentences(c["text"], q_tokens, max_items=2)
-                    if key_lines:
-                        parts.append(f"- **{c['section']}** `[{c['index']}]`: " + " ".join(key_lines))
-            return "\n\n".join(parts)
-
-        # General structured answer grounded strictly in retrieved passages
-        parts.append(f"Dựa trên phân tích các tài liệu đang hoạt động, dưới đây là câu trả lời tổng hợp cho câu hỏi của bạn:\n")
-
-        # Lead summary from top 1-2 passages
-        lead_sents = self._extract_best_sentences(primary["text"], q_tokens, max_items=3)
-        if lead_sents:
-            parts.append(f"### Tóm tắt chính `[{primary['index']}]`")
-            parts.append(" ".join(lead_sents))
-
-        # Detailed structured breakdown across top retrieved sources
-        detail_bullets: List[str] = []
-        for c in citations[:4]:
-            sents = self._extract_best_sentences(c["text"], q_tokens, max_items=2)
-            if not sents:
-                continue
-            excerpt = " ".join(sents)
-            # Avoid duplicating exact lead text
-            if c["index"] == 1 and excerpt == " ".join(lead_sents):
-                continue
-            detail_bullets.append(f"- **{c['section']}** (*{c['doc_name'].split(' (')[0]}*) `[{c['index']}]`: {excerpt}")
-
-        if detail_bullets:
-            parts.append("### Chi tiết trích xuất từ tài liệu")
-            parts.append("\n".join(detail_bullets))
-
-        parts.append(
-            f"> *Ghi chú: Câu trả lời được tổng hợp hoàn toàn từ **{len(citations)} đoạn trích** trong kho tài liệu "
-            f"(độ khớp cao nhất: **{primary['relevance_pct']}%**). Bấm vào các thẻ nguồn bên dưới để xem nguyên văn.*"
+        norm_q = strip_accents(query.lower())
+        is_chap_overview = bool(re.findall(r"(?:chuong|chapter|phan)\s*\d+", norm_q)) and any(
+            kw in norm_q
+            for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "overview", "summarize", "all")
         )
-        return "\n\n".join(parts)
+        res = self.synthesizer.synthesize(
+            query=query,
+            citations=citations,
+            q_tokens=q_tokens,
+            extra={"is_chapter_overview": is_chap_overview},
+        )
+        return res.answer
 
     @staticmethod
     def _extract_best_sentences(text: str, q_tokens: set, max_items: int = 3) -> List[str]:
@@ -771,30 +1435,539 @@ class DocumentRAGEngine:
         }
         return combined, telemetry
 
+    # -------------------------------------------------------------------------
+    # SA-CMS Observability: Gate Activations (RQ2) & Self-Study QA Log (L2/L3)
+    # -------------------------------------------------------------------------
+    def _compute_gate_activations(
+        self,
+        query: str,
+        citations: List[Dict[str, Any]],
+        mode: str,
+        cms_model: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """
+        Computes mean gate activations (g1: Paragraph, g2: Section, g3: Document) for RQ2.
+        Uses real CMS level weights when a neural CMS model is active, modulated by query scope
+        and evidence dispersion across sections/documents.
+        """
+        norm_q = strip_accents(query.lower())
+        global_kws = (
+            "tong quan", "tom tat", "toan bo", "toan bai", "ket luan", "muc tieu",
+            "overview", "summary", "summarize", "overall", "compare all", "so sanh", "chinh",
+        )
+        section_kws = (
+            "muc", "phan", "bang", "hinh", "phuong phap", "kien truc", "ablation",
+            "table", "figure", "section", "method", "architecture", "algorithm", "thuat toan",
+        )
+        local_kws = (
+            "bao nhieu", "gia tri", "con so", "dong nao", "cong thuc", "eq", "vram",
+            "epoch", "exact", "chi tiet", "cu the", "step", "parameter", "tham so",
+        )
+
+        # Base logits for [g1 (Paragraph), g2 (Section), g3 (Document)]
+        l1, l2, l3 = 0.25, 0.35, 0.20
+
+        if cms_model is not None:
+            try:
+                import torch
+                agg_vals = []
+                for cms in cms_model.get_cms_modules():
+                    if getattr(cms, "agg_logits", None) is not None and cms.agg_logits.numel() >= 3:
+                        w = torch.softmax(cms.agg_logits.detach().float(), dim=0)[:3].cpu().tolist()
+                        agg_vals.append(w)
+                if agg_vals:
+                    l1 = sum(v[0] for v in agg_vals) / len(agg_vals)
+                    l2 = sum(v[1] for v in agg_vals) / len(agg_vals)
+                    l3 = sum(v[2] for v in agg_vals) / len(agg_vals)
+            except Exception:
+                pass
+
+        if any(k in norm_q for k in global_kws):
+            l3 += 0.95
+            l2 += 0.25
+        if any(k in norm_q for k in section_kws):
+            l2 += 0.65
+        if any(k in norm_q for k in local_kws):
+            l1 += 0.85
+
+        if citations:
+            uniq_secs = len({c["section"] for c in citations})
+            uniq_docs = len({c["doc_id"] for c in citations})
+            top1_rel = citations[0].get("relevance_pct", 50)
+            if uniq_docs >= 2 or uniq_secs >= 4:
+                l3 += 0.45
+            elif uniq_secs >= 2:
+                l2 += 0.35
+            if top1_rel >= 85 and uniq_secs <= 2:
+                l1 += 0.45
+
+        if mode == "pure_sa_cms":
+            # Without Level-0 RAG, higher-level parametric memory (L2/L3) carries more weight
+            l2 += 0.30
+            l3 += 0.55
+            l1 = max(0.05, l1 * 0.45)
+        elif mode == "full_context":
+            l3 += 0.35
+
+        # Softmax-like positive normalization to exact 100%
+        raw = [math.exp(l1), math.exp(l2), math.exp(l3)]
+        tot = sum(raw)
+        g1 = round(100.0 * raw[0] / tot, 1)
+        g2 = round(100.0 * raw[1] / tot, 1)
+        g3 = round(max(0.0, 100.0 - g1 - g2), 1)
+
+        m0_active = mode != "pure_sa_cms" and len(citations) > 0
+        m0_score = citations[0].get("relevance_pct", 0) if m0_active else 0
+        return {
+            "g1_paragraph_pct": g1,
+            "g2_section_pct": g2,
+            "g3_document_pct": g3,
+            "m0_evidence_active": m0_active,
+            "m0_top_relevance_pct": m0_score,
+            "source": "cms_weights_plus_scope" if cms_model is not None else "scope_routing_estimator",
+        }
+
+    def get_self_study_qa(self, doc_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Generates & caches inspectable Level-2 (Section) and Level-3 (Document) Self-Study QA
+        pairs for a document so the user can audit auto-generated memory consolidation questions.
+        """
+        rec = self.documents.get(doc_id)
+        if rec is None:
+            return None
+        if doc_id in self._self_study_cache:
+            return self._self_study_cache[doc_id]
+
+        doc_chunks = [ch for ch in self.chunks if ch.doc_id == doc_id and "_ss_" not in ch.chunk_id]
+        sections_map: Dict[str, List[DocChunk]] = {}
+        for ch in doc_chunks:
+            sections_map.setdefault(ch.section, []).append(ch)
+
+        sections_out: List[Dict[str, Any]] = []
+        all_section_titles = list(sections_map.keys())
+
+        for sec_idx, (sec_title, ch_list) in enumerate(sections_map.items()):
+            joined = "\n".join(c.text for c in ch_list)
+            lines = [
+                ln.strip()
+                for ln in joined.splitlines()
+                if ln.strip() and not ln.strip().startswith("#") and not ln.strip().startswith("```")
+            ]
+            prose = [re.sub(r"^[-*•]\s+", "", ln) for ln in lines if not ln.startswith("|") and len(ln) > 30]
+            has_table = any("| :---" in c.text or "| :-:" in c.text for c in ch_list)
+
+            qa_pairs: List[Dict[str, Any]] = []
+            # Level 2 (Section-level) QA 1: Core concept / claim of this section
+            ans_main = " ".join(prose[:2])[:320] if prose else joined[:260].replace("\n", " ")
+            q_quality = min(98, max(35, int(45 + min(len(ans_main), 250) * 0.2)))
+            qa_pairs.append({
+                "level": "L2",
+                "level_label": "Mức 2 (Mục)",
+                "question": f"Nội dung chính và đóng góp cốt lõi của mục '{sec_title}' là gì?",
+                "answer": ans_main or "(Đoạn văn ngắn — ít thông tin trích xuất)",
+                "quality_pct": q_quality,
+                "quality_flag": "ok" if q_quality >= 60 else "low_info",
+            })
+
+            # Level 2 (Section-level) QA 2: Quantitative / Table or Detail check
+            num_sents = [s for s in prose if re.search(r"\d+(?:\.\d+)?%?", s)]
+            if has_table or num_sents:
+                ans_num = (num_sents[0] if num_sents else "Chứa bảng số liệu đối chiếu trực tiếp.")[:300]
+                qa_pairs.append({
+                    "level": "L2",
+                    "level_label": "Mức 2 (Mục)",
+                    "question": f"Các số liệu hoặc bảng định lượng quan trọng trong mục '{sec_title}' thể hiện điều gì?",
+                    "answer": ans_num,
+                    "quality_pct": 88 if num_sents else 72,
+                    "quality_flag": "ok",
+                })
+
+            # Level 3 (Document-level) QA: Cross-section link
+            next_sec = all_section_titles[(sec_idx + 1) % len(all_section_titles)] if len(all_section_titles) > 1 else sec_title
+            qa_pairs.append({
+                "level": "L3",
+                "level_label": "Mức 3 (Tài liệu)",
+                "question": f"Mục '{sec_title}' liên kết như thế nào với tổng thể tài liệu '{rec.name}' (đặc biệt mục '{next_sec}')?",
+                "answer": (prose[-1][:280] if len(prose) >= 2 else ans_main[:240]) or "(Cần thêm ngữ cảnh liên mục)",
+                "quality_pct": 82 if len(prose) >= 2 else 52,
+                "quality_flag": "ok" if len(prose) >= 2 else "low_info",
+            })
+
+            sections_out.append({
+                "section_index": sec_idx + 1,
+                "section_title": sec_title,
+                "chunk_count": len(ch_list),
+                "char_count": len(joined),
+                "qa_pairs": qa_pairs,
+            })
+
+        payload = {
+            "doc_id": rec.doc_id,
+            "doc_name": rec.name,
+            "total_sections": len(sections_out),
+            "sections": sections_out,
+        }
+        self._self_study_cache[doc_id] = payload
+        return payload
+
+    @staticmethod
+    def _build_web_citation(web_res: Dict[str, Any]) -> Dict[str, Any]:
+        title = str(web_res.get("title") or "Wikipedia")
+        url = str(web_res.get("url") or "")
+        ans = str(web_res.get("answer") or "")
+        return {
+            "index": 1,
+            "chunk_id": "web_wiki_1",
+            "doc_id": "web_wikipedia",
+            "doc_name": "Tra cứu Web (Wikipedia)",
+            "section": title,
+            "section_path": f"Web > Wikipedia > {title}",
+            "source_type": "web",
+            "url": url,
+            "relevance_pct": 85,
+            "text": ans,
+            "snippet": ans[:320].replace("\n", " ").strip(),
+        }
+
     def answer_question(
         self,
         query: str,
-        mode: str = "cms_rag",
+        mode: str = "hybrid_sa_cms",
         top_k: int = 5,
         active_doc_ids: Optional[List[str]] = None,
+        allow_online: bool = False,
+        history: Optional[List[Dict[str, Any]]] = None,
+        conv_state: Optional[Dict[str, Any]] = None,
+        user_ctx: Optional[Dict[str, Any]] = None,
+        ui_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
-        citations = self.retrieve(query=query, top_k=top_k, active_doc_ids=active_doc_ids)
+        resolution = ContextResolver.resolve(
+            query=query,
+            history=history,
+            conv_state=conv_state,
+            user_ctx=user_ctx,
+            ui_context=ui_context,
+        )
+        retrieval_query = resolution["resolved_query"]
+        was_contextualized = bool(resolution["was_contextualized"])
+        norm_mode = (mode or "hybrid_sa_cms").strip().lower()
+        if norm_mode == "cms_rag":
+            norm_mode = "hybrid_sa_cms"
 
-        telemetry: Dict[str, Any] = {}
-        if mode == "hope_smollm":
-            answer, telemetry = self._synthesize_hope_cms_gpu_answer(query, citations)
-        else:
-            answer = self._synthesize_cms_rag_answer(query, citations)
+        if resolution.get("clarification_needed"):
+            gates = self._compute_gate_activations(query, [], mode=norm_mode)
+            return {
+                "answer": resolution["clarification_question"],
+                "citations": [],
+                "clarification_needed": True,
+                "resolution": resolution,
+                "context_fusion": ContextFusion.fuse(query, resolution, conv_state, user_ctx, []),
+                "telemetry": {
+                    "engine": "SA-CMS Context Resolver (Clarification)",
+                    "mode": norm_mode,
+                    "clarification_needed": True,
+                    "latency_sec": round(time.perf_counter() - t0, 3),
+                },
+                "gate_activations": gates,
+            }
+
+        allowed_ids = (
+            set(active_doc_ids)
+            if active_doc_ids is not None
+            else {d.doc_id for d in self.documents.values() if d.enabled}
+        )
+
+        # --- RQ3 Mode 1: Full Context (stuff full enabled docs into context, no selective RAG) ---
+        if norm_mode == "full_context":
+            full_chunks = [ch for ch in self.chunks if ch.doc_id in allowed_ids]
+            full_text = "\n\n".join(f"[{ch.section}]\n{ch.text}" for ch in full_chunks)[:12000]
+            q_tokens = set(expand_query_tokens(query))
+            min_hits = 2 if len(q_tokens) >= 2 else 1
+            best_chunk_hits = max(
+                (sum(1 for t in q_tokens if t in ch.token_counts) for ch in full_chunks),
+                default=0,
+            )
+            has_content_match = bool(q_tokens) and best_chunk_hits >= min_hits
+            citations = self.retrieve(query=query, top_k=min(3, top_k), active_doc_ids=active_doc_ids) if has_content_match else []
+            refused_fc = False
+            if not full_chunks:
+                answer = "Không có tài liệu nào đang bật để nạp vào Full Context."
+                refused_fc = True
+            elif not has_content_match:
+                web_res = None
+                if allow_online and len(q_tokens) >= 2:
+                    from src.struct_hope.docx_inference import fetch_online_wikipedia_summary
+
+                    web_res = fetch_online_wikipedia_summary(query, max_sentences=5)
+                if web_res is not None:
+                    answer = web_res["answer"]
+                    citations = [self._build_web_citation(web_res)]
+                    refused_fc = False
+                else:
+                    refused_fc = True
+                    answer = (
+                        "### Từ chối trả lời (Không tìm thấy nội dung liên quan trong tài liệu)\n\n"
+                        "Không có đoạn nào trong các tài liệu đang bật khớp đủ ngữ cảnh cho câu hỏi này.\n\n"
+                        "> *Chế độ Full Context đã chặn việc đổ nhầm đoạn mở đầu tài liệu khác.*"
+                    )
+            else:
+                extracted = self._extract_best_sentences(full_text, q_tokens, max_items=5)
+                bullets = "\n".join(f"- {s}" for s in extracted) if extracted else full_text[:600]
+                answer = (
+                    f"### [Full Context] Đọc toàn văn trực tiếp ({len(full_text):,} ký tự / {len(full_chunks)} đoạn)\n\n"
+                    f"{bullets}\n\n"
+                    f"> *Chế độ Full Context (RQ3): nạp thẳng toàn bộ văn bản vào cửa sổ ngữ cảnh mà không lọc qua nhánh RAG chọn lọc.*"
+                )
+            gates = self._compute_gate_activations(query, citations, mode="full_context")
             telemetry = {
-                "engine": "HOPE CMS-RAG Hybrid (BM25 + Bilingual Synthesis)",
-                "device": "CPU/RAM Instant",
-                "retrieved_chunks": len(citations),
+                "engine": "Full Context Window (Online Web Fallback)" if (not has_content_match and not refused_fc) else "Full Context Window (RQ3 Baseline)",
+                "mode": "full_context",
+                "refused": refused_fc,
+                "context_chars": len(full_text),
+                "retrieved_chunks": len(full_chunks),
                 "latency_sec": round(time.perf_counter() - t0, 3),
             }
+            return {"answer": answer, "citations": citations, "telemetry": telemetry, "gate_activations": gates}
+
+        # --- RQ3 Mode 2: Pure SA-CMS Memory (ZERO RAG & ZERO document context in prompt!) ---
+        if norm_mode == "pure_sa_cms":
+            # Strictly disable M0 raw-chunk RAG & prompt context; answer from consolidated SA-CMS memory (L2/L3 + adapter)
+            active_chunks = [
+                ch for ch in self.chunks
+                if ch.doc_id in allowed_ids and not is_boilerplate_paragraph(ch.text, section_title=ch.section)
+            ] or [ch for ch in self.chunks if ch.doc_id in allowed_ids]
+
+            # Gather consolidated L2 (Section) & L3 (Document) Self-Study Memory (no M0 raw-chunk retrieval)
+            q_toks = set(tokenize(query))
+            q_accent_toks = {
+                w for w in re.findall(r"[^\W_]{2,}", query.lower())
+                if strip_accents(w) not in STOPWORDS
+            }
+            is_def_query = bool(re.search(r"\b(?:la\s+gi|khai\s+niem|dinh\s+nghia|what\s+is)\b", strip_accents(query.lower())))
+            memory_candidates: List[Tuple[float, str, str, str]] = []
+            for did in sorted(allowed_ids):
+                ss_payload = self.get_self_study_qa(did)
+                if not ss_payload:
+                    continue
+                doc_title = ss_payload.get("doc_name", did)
+                for sec in ss_payload.get("sections", []):
+                    sec_title = sec.get("section_title", "")
+                    for qa in sec.get("qa_pairs", []):
+                        ans_txt = (qa.get("answer") or "").strip()
+                        if not ans_txt or is_boilerplate_paragraph(ans_txt, section_title=sec_title):
+                            continue
+                        # Match strictly against memorized section title & consolidated answer (never template question)
+                        hay = f"{sec_title} {ans_txt}"
+                        h_toks = set(tokenize(hay))
+                        h_accent_toks = {
+                            w for w in re.findall(r"[^\W_]{2,}", hay.lower())
+                            if strip_accents(w) not in STOPWORDS
+                        }
+                        if not q_toks or not h_toks:
+                            continue
+                        norm_ov = len(q_toks & h_toks) / max(1, len(q_toks))
+                        accent_ov = (
+                            len(q_accent_toks & h_accent_toks) / max(1, len(q_accent_toks))
+                            if q_accent_toks else norm_ov
+                        )
+                        if norm_ov < 0.40 or accent_ov < 0.30:
+                            continue
+                        def_bonus = 0.0
+                        if is_def_query and re.search(r"(?:co\s+so\s+ly\s+thuyet|dinh\s+nghia|khai\s+niem|:)", strip_accents(hay.lower())):
+                            def_bonus = 0.12
+                        score = 0.65 * accent_ov + 0.35 * norm_ov + def_bonus
+                        memory_candidates.append((score, qa.get("level_label", "Mức 2 (Mục)"), f"{doc_title} › {sec_title}", ans_txt))
+
+            memory_candidates.sort(key=lambda x: x[0], reverse=True)
+            recalled_lines: List[str] = []
+            seen_ans: Set[str] = set()
+            for sc, lvl, sec_lbl, ans_txt in memory_candidates:
+                if sc < 0.38:
+                    continue
+                sig = ans_txt[:90].lower()
+                if sig in seen_ans:
+                    continue
+                seen_ans.add(sig)
+                recalled_lines.append(f"- **[{lvl} — {sec_lbl}]**: {ans_txt}")
+                if len(recalled_lines) >= 3:
+                    break
+
+            # Run real CMS online adaptation on GPU/CPU to measure CMS PPL & adapter gates (g1, g2, g3)
+            cms_model = None
+            neural_text = ""
+            cms_stats: Dict[str, Any] = {}
+            is_vi_query = bool(re.search(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", query.lower()))
+            try:
+                import torch
+                cms_model = self._ensure_hope_cms_loaded()
+                if active_chunks:
+                    adapt_text = "\n\n".join(c.text[:400] for c in active_chunks[:4])
+                    adapt_ids = cms_model.tokenizer(adapt_text, return_tensors="pt", truncation=True, max_length=320).input_ids
+                    cms_stats = cms_model.stream_context_online(
+                        adapt_ids, step_chunk_size=16, update_cms=True, reset_before=True, flush_remainder=True
+                    )
+                if not is_vi_query:
+                    # SmolLM2-135M is an English-only 135M LM; only decode it for English queries
+                    prompt = f"Question: {query}\nAnswer from memory:"
+                    p_ids = cms_model.tokenizer(prompt, return_tensors="pt", truncation=True, max_length=128).input_ids.to(cms_model.device_obj)
+                    gen_tokens: List[int] = []
+                    curr_ids = p_ids
+                    with torch.no_grad():
+                        for _ in range(64):
+                            logits, _, _ = cms_model.forward(curr_ids)
+                            next_logits = logits[0, -1, :].float()
+                            for prev_t in set(gen_tokens[-16:]):
+                                next_logits[prev_t] -= 1.5
+                            nxt = int(next_logits.argmax().item())
+                            if nxt == cms_model.tokenizer.eos_token_id:
+                                break
+                            gen_tokens.append(nxt)
+                            curr_ids = torch.cat([curr_ids, torch.tensor([[nxt]], device=cms_model.device_obj)], dim=1)
+                    cand_text = cms_model.tokenizer.decode(gen_tokens, skip_special_tokens=True).split("\nQuestion:")[0].strip()
+                    # Reject degenerate repetition loops
+                    words_cand = cand_text.lower().split()
+                    if len(words_cand) >= 6 and (len(set(words_cand)) / len(words_cand)) >= 0.45:
+                        neural_text = cand_text
+                gates = self._compute_gate_activations(query, [], mode="pure_sa_cms", cms_model=cms_model)
+                cms_model.reset_memories()
+            except Exception:
+                gates = self._compute_gate_activations(query, [], mode="pure_sa_cms", cms_model=None)
+
+            if recalled_lines:
+                recalled_body = "\n".join(recalled_lines)
+                if neural_text:
+                    recalled_body += f"\n\n**Diễn giải từ trọng số CMS (SmolLM2-135M):** {neural_text}"
+                answer = (
+                    f"### [Pure SA-CMS Memory] Hồi tưởng từ bộ nhớ tham số & củng cố Mức 2–3 (RAG Mức 0 = TẮT)\n\n"
+                    f"{recalled_body}\n\n"
+                    f"> *Chế độ Pure SA-CMS (RQ3): đã tắt hoàn toàn truy hồi đoạn gốc Mức 0 (RAG = OFF, không trích dẫn đoạn thô), chỉ hồi tưởng từ bộ nhớ củng cố Mức 2–3 và trọng số thích nghi CMS.*"
+                )
+            elif neural_text:
+                answer = (
+                    f"### [Pure SA-CMS Memory] Trả lời thuần từ trọng số bộ nhớ (RAG = TẮT, Context = RỖNG)\n\n"
+                    f"{neural_text}\n\n"
+                    f"> *Chế độ Pure SA-CMS (RQ3): đã tắt hoàn toàn RAG (Mức 0) và xóa toàn bộ tài liệu khỏi prompt để kiểm chứng trí nhớ tham số thuần túy.*"
+                )
+            else:
+                answer = (
+                    "### [Pure SA-CMS Memory] Không tìm thấy ký ức khớp trong bộ nhớ củng cố Mức 2–3\n\n"
+                    "Tài liệu được cung cấp không có tri thức củng cố phù hợp trong bộ nhớ SA-CMS cho câu hỏi này "
+                    "(hoặc cần chuyển sang chế độ **SA-CMS Grounded (Qwen2.5)** / **Hybrid SA-CMS + RAG** để tra cứu chứng cứ Mức 0)."
+                )
+
+            telemetry = {
+                "engine": "Pure SA-CMS Memory (L2/L3 + CMS Weights, No M0 RAG)",
+                "mode": "pure_sa_cms",
+                "device": self._hope_cms_device,
+                "cms_tokens_adapted": cms_stats.get("tokens_processed", 0),
+                "cms_stream_ppl": round(cms_stats.get("perplexity", 0.0), 3),
+                "latency_sec": round(time.perf_counter() - t0, 3),
+            }
+            return {"answer": answer, "citations": [], "telemetry": telemetry, "gate_activations": gates}
+
+        # --- RQ3 Mode 3: Hybrid SA-CMS + RAG (or legacy hope_smollm) ---
+        t_ret0 = time.perf_counter()
+        citations = self.retrieve(query=retrieval_query, top_k=top_k, active_doc_ids=active_doc_ids)
+        retrieve_ms = round((time.perf_counter() - t_ret0) * 1000.0, 2)
+        context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, citations)
+        # Strict Refusal Guard for Hybrid SA-CMS + RAG when evidence is absent or too weak
+        base_q_toks = set(tokenize(retrieval_query))
+        q_tok_set = set(expand_query_tokens(retrieval_query))
+        min_tok_hits = 2 if len(q_tok_set) >= 2 else 1
+        top_chunk_hits = 0
+        base_chunk_hits = 0
+        if citations:
+            top_cid = citations[0]["chunk_id"]
+            top_ch = next((c for c in self.chunks if c.chunk_id == top_cid), None)
+            if top_ch is not None:
+                top_chunk_hits = sum(1 for t in q_tok_set if t in top_ch.token_counts)
+                base_chunk_hits = sum(1 for t in base_q_toks if t in top_ch.token_counts)
+
+        top_score = citations[0]["score"] if citations else 0.0
+        top_bm25 = citations[0].get("bm25_score", top_score) if citations else 0.0
+        top_vec = citations[0].get("vector_score", 0.0) if citations else 0.0
+        base_coverage = (base_chunk_hits / max(1, len(base_q_toks))) if base_q_toks else 1.0
+        weak_lexical_coverage = len(base_q_toks) >= 4 and base_coverage < 0.35 and top_vec < 0.30
+        if norm_mode == "hybrid_sa_cms" and (
+            not citations
+            or top_bm25 <= 0.0
+            or top_chunk_hits < min_tok_hits
+            or (top_bm25 < 2.0 and top_vec < 0.22)
+            or weak_lexical_coverage
+        ):
+            gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
+            web_res = None
+            if allow_online and len(q_tok_set) >= 2:
+                from src.struct_hope.docx_inference import fetch_online_wikipedia_summary
+
+                web_res = fetch_online_wikipedia_summary(query, max_sentences=5)
+            if web_res is not None:
+                return {
+                    "answer": web_res["answer"],
+                    "citations": [self._build_web_citation(web_res)],
+                    "telemetry": {
+                        "engine": "Hybrid SA-CMS + RAG (Online Web Fallback)",
+                        "mode": "hybrid_sa_cms",
+                        "source_type": "web",
+                        "refused": False,
+                        "latency_sec": round(time.perf_counter() - t0, 3),
+                    },
+                    "gate_activations": gates,
+                }
+            refusal = (
+                "### Từ chối trả lời (Không đủ chứng cứ trong tài liệu)\n\n"
+                "Không tìm thấy đoạn chứng cứ có độ tin cậy đủ cao trong các tài liệu đang bật để trả lời câu hỏi này "
+                f"(điểm khớp cao nhất: BM25=`{top_bm25}`, Vector=`{top_vec}`).\n\n"
+                "> *Cơ chế chống bịa đặt (Refusal Guard) của chế độ **Hybrid SA-CMS + RAG** đã kích hoạt.*"
+            )
+            return {
+                "answer": refusal,
+                "citations": [],
+                "telemetry": {
+                    "engine": "Hybrid SA-CMS + RAG (Refusal Guard)",
+                    "mode": "hybrid_sa_cms",
+                    "refused": True,
+                    "latency_sec": round(time.perf_counter() - t0, 3),
+                },
+                "gate_activations": gates,
+            }
+
+        telemetry: Dict[str, Any] = {}
+        if norm_mode == "hope_smollm":
+            answer, telemetry = self._synthesize_hope_cms_gpu_answer(query, citations)
+            gates = self._compute_gate_activations(query, citations, mode="hybrid_sa_cms", cms_model=self._hope_cms_model)
+        else:
+            answer = self._synthesize_cms_rag_answer(retrieval_query, citations)
+            ram_mb = 0.0
+            try:
+                import psutil  # type: ignore[import-not-found]
+                ram_mb = round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
+            except Exception:
+                pass
+            telemetry = {
+                "engine": f"Hybrid SA-CMS + RAG ({self.vector_store.backend})",
+                "mode": "hybrid_sa_cms",
+                "device": "CPU/RAM + Vector L0",
+                "retrieved_chunks": len(citations),
+                "retrieve_ms": retrieve_ms,
+                "contextualized": was_contextualized,
+                "resolved_entity": resolution.get("resolved_entity", ""),
+                "intent": resolution.get("analysis", {}).get("intent", "lookup"),
+                "cms_weights": citations[0].get("cms_weights") if citations else compute_dynamic_weights("detail"),
+                "subtree_expanded": bool(citations and citations[0].get("is_section_exact")),
+                "token_budget_fallback": bool(citations and citations[0].get("token_budget_fallback")),
+                "peak_ram_mb": ram_mb,
+                "memory_stats": self.cms_memory.get_stats(),
+                "latency_sec": round(time.perf_counter() - t0, 3),
+            }
+            gates = self._compute_gate_activations(query, citations, mode="hybrid_sa_cms")
 
         return {
             "answer": answer,
             "citations": citations,
+            "resolution": resolution,
+            "context_fusion": context_fusion,
             "telemetry": telemetry,
+            "gate_activations": gates,
         }

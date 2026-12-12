@@ -16,8 +16,8 @@
     },
     "memory": {
       "ram_total_gb": 15.71,
-      "ram_available_gb": 7.68,
-      "disk_free_gb": 238.83
+      "ram_available_gb": 5.28,
+      "disk_free_gb": 202.8
     },
     "accelerator": {
       "type": "cuda",
@@ -51,10 +51,16 @@
   "recommended_preset_for_machine": "small_gpu",
   "training_params": {
     "batch_size": 8,
+    "grad_accum_steps": 2,
     "seq_len": 96,
+    "effective_batch_tokens": 1536,
     "train_steps": 160,
+    "max_steps": 160,
     "baseline_steps": 100,
+    "target_tokens": 60000000,
     "precision": "tf32",
+    "safe_vram_cap_mb": 2712.2,
+    "vram_memory_fraction": 0.75,
     "pin_memory": true,
     "cpu_workers": 4,
     "torch_num_threads": 7,
@@ -62,33 +68,19 @@
       "n_tinystories": 280,
       "n_fineweb": 180,
       "n_wikitext_val": 80
+    },
+    "struct_hope_params": {
+      "micro_batch_size": 8,
+      "grad_accum_steps": 2,
+      "chunk_size": 512,
+      "target_tokens": 60000000,
+      "max_vram_mb": 2712.2,
+      "vram_memory_fraction": 0.75
     }
   },
-  "existing_checkpoints": {
-    "small_gpu": {
-      "path": "checkpoints/small_gpu/hope_lm_real_latest.pt",
-      "size_mb": 165.67,
-      "step": 160,
-      "best_holdout_ppl": 532.929,
-      "config": {
-        "mode": "improved",
-        "vocab_size": 49152,
-        "d_model": 192,
-        "n_layers": 4,
-        "n_heads": 4,
-        "d_ff": 512,
-        "d_mem": 96,
-        "cms_num_levels": 3,
-        "cms_lowest_freq_chunk": 64,
-        "dropout": 0.01,
-        "elastic_anchor": true,
-        "structure_aligned_cms": true,
-        "tokenizer": "HuggingFaceTB/SmolLM2-135M"
-      }
-    }
-  },
+  "existing_checkpoints": {},
   "hardware_migration": null,
-  "rationale": "Phát hiện GPU NVIDIA GeForce RTX 3050 Laptop GPU (4.0GB VRAM, còn trống 3.23GB). Chọn preset `small_gpu` + dọn VRAM giữa các stage + TF32 để chạy trọn vẹn 10/10 giai đoạn trong giới hạn 4–6GB VRAM.",
+  "rationale": "Phát hiện GPU NVIDIA GeForce RTX 3050 Laptop GPU (4.0GB VRAM, còn trống 3.23GB). Chọn preset `small_gpu`, trần VRAM an toàn 3072.0 MB (75%) + precision=tf32 để chạy ổn định không tràn VRAM.",
   "resume_note": null,
   "warnings": [],
   "recommended_commands": {

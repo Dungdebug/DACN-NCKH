@@ -39,4 +39,6 @@ htmlcov/
 *.zip
 _archive_legacy_nckh/
 logs/
+webapp/data/
 webapp/uploads/
+*.sqlite3*

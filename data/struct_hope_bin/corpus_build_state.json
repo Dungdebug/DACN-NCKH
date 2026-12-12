@@ -1,0 +1,10 @@
+{
+  "hotpot_offset": 8300,
+  "openalex_round": 1981,
+  "wiki_rounds": 7892,
+  "en_tokens": 18940478,
+  "vi_tokens": 979482,
+  "doc_tokens": 14297976,
+  "qa_tokens": 5621984,
+  "leakage_blocked_count": 18
+}
