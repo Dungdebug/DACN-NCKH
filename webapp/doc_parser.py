@@ -202,95 +202,152 @@ def _format_word_paragraph(txt: str, style_name: str = "") -> str:
 
 
 def _extract_docx_via_xml(fpath: Path) -> str:
-    """Pure-Python `.docx` parser using zipfile + ElementTree (preserves headings & tables)."""
+    """
+    Recursive pure-Python `.docx` OOXML parser (zipfile + ElementTree).
+    Walks w:body, w:sdt (content controls), w:txbxContent (textboxes/shapes),
+    nested w:tbl (tables), and word/footnotes.xml so zero content is dropped.
+    """
     w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    p_tag = f"{w_ns}p"
+    tbl_tag = f"{w_ns}tbl"
+    sdt_tag = f"{w_ns}sdt"
+    sdt_content_tag = f"{w_ns}sdtContent"
+    txbx_tag = f"{w_ns}txbxContent"
+    t_tag = f"{w_ns}t"
+
     with zipfile.ZipFile(str(fpath), "r") as zf:
-        if "word/document.xml" not in zf.namelist():
+        names = set(zf.namelist())
+        if "word/document.xml" not in names:
             raise ValueError("Tệp .docx không hợp lệ (thiếu word/document.xml).")
         root = ET.fromstring(zf.read("word/document.xml"))
+        style_map: Dict[str, str] = {}
+        if "word/styles.xml" in names:
+            try:
+                s_root = ET.fromstring(zf.read("word/styles.xml"))
+                for st in s_root.findall(f"{w_ns}style"):
+                    sid = st.attrib.get(f"{w_ns}styleId", "")
+                    nm_el = st.find(f"{w_ns}name")
+                    if sid and nm_el is not None:
+                        style_map[sid] = nm_el.attrib.get(f"{w_ns}val", sid) or sid
+            except Exception:
+                pass
+        footnotes_root = None
+        if "word/footnotes.xml" in names:
+            try:
+                footnotes_root = ET.fromstring(zf.read("word/footnotes.xml"))
+            except Exception:
+                footnotes_root = None
 
     body = root.find(f"{w_ns}body")
     if body is None:
         return ""
 
     parts: List[str] = []
-    for child in list(body):
-        if child.tag == f"{w_ns}p":
-            texts = [t.text for t in child.iter(f"{w_ns}t") if t.text]
-            txt = "".join(texts).strip()
-            if not txt:
-                continue
-            style_name = ""
-            p_pr = child.find(f"{w_ns}pPr")
+    seen_txbx: set = set()
+
+    def _direct_p_text(p_el: ET.Element) -> str:
+        """Collects text in paragraph excluding nested textbox content (handled separately)."""
+        buf: List[str] = []
+
+        def _walk_r(node: ET.Element) -> None:
+            for ch in list(node):
+                if ch.tag == txbx_tag:
+                    continue
+                if ch.tag == t_tag and ch.text:
+                    buf.append(ch.text)
+                else:
+                    _walk_r(ch)
+
+        _walk_r(p_el)
+        return "".join(buf).strip()
+
+    def _emit_paragraph(p_el: ET.Element) -> None:
+        txt = _direct_p_text(p_el)
+        if txt:
+            style_id = ""
+            p_pr = p_el.find(f"{w_ns}pPr")
             if p_pr is not None:
                 p_style = p_pr.find(f"{w_ns}pStyle")
                 if p_style is not None:
-                    style_name = p_style.attrib.get(f"{w_ns}val", "") or ""
+                    style_id = p_style.attrib.get(f"{w_ns}val", "") or ""
+            style_name = style_map.get(style_id, style_id)
             formatted = _format_word_paragraph(txt, style_name)
             if formatted:
                 parts.append(formatted)
-        elif child.tag == f"{w_ns}tbl":
-            rows_md: List[str] = []
-            for r_idx, tr in enumerate(child.findall(f"{w_ns}tr")):
-                cells: List[str] = []
-                for tc in tr.findall(f"{w_ns}tc"):
-                    cell_paras = []
-                    for p in tc.findall(f"{w_ns}p"):
-                        p_txt = "".join(t.text for t in p.iter(f"{w_ns}t") if t.text).strip()
+        # Also extract any embedded textboxes/shapes (`w:txbxContent`) inside this paragraph
+        for tb in p_el.iter(txbx_tag):
+            tid = id(tb)
+            if tid in seen_txbx:
+                continue
+            seen_txbx.add(tid)
+            _walk_container(tb)
+
+    def _emit_table(tbl_el: ET.Element) -> None:
+        rows_md: List[str] = []
+        nested_tables: List[ET.Element] = []
+        for tr in tbl_el.findall(f"{w_ns}tr"):
+            cells: List[str] = []
+            for tc in tr.findall(f"{w_ns}tc"):
+                cell_paras: List[str] = []
+                for ch in list(tc):
+                    if ch.tag == p_tag:
+                        p_txt = _direct_p_text(ch)
                         if p_txt:
                             cell_paras.append(p_txt)
-                    cells.append(" ".join(cell_paras).replace("\n", " ").strip())
-                if not any(cells):
-                    continue
-                rows_md.append("| " + " | ".join(cells) + " |")
-                if r_idx == 0:
-                    rows_md.append("| " + " | ".join([":---"] * len(cells)) + " |")
-            if rows_md:
-                parts.append("\n".join(rows_md))
+                    elif ch.tag == tbl_tag:
+                        nested_tables.append(ch)
+                    elif ch.tag == sdt_tag:
+                        sc = ch.find(sdt_content_tag)
+                        if sc is not None:
+                            for sp in sc.iter(p_tag):
+                                stxt = _direct_p_text(sp)
+                                if stxt:
+                                    cell_paras.append(stxt)
+                cells.append(" ".join(cell_paras).replace("\n", " ").replace("|", "/").strip())
+            if not any(cells):
+                continue
+            rows_md.append("| " + " | ".join(cells) + " |")
+            if len(rows_md) == 1:
+                rows_md.append("| " + " | ".join([":---"] * len(cells)) + " |")
+        if rows_md:
+            parts.append("\n".join(rows_md))
+        for nt in nested_tables:
+            _emit_table(nt)
+
+    def _walk_container(container: ET.Element) -> None:
+        for child in list(container):
+            if child.tag == p_tag:
+                _emit_paragraph(child)
+            elif child.tag == tbl_tag:
+                _emit_table(child)
+            elif child.tag == sdt_tag:
+                sc = child.find(sdt_content_tag)
+                if sc is not None:
+                    _walk_container(sc)
+            elif child.tag in (sdt_content_tag, txbx_tag):
+                _walk_container(child)
+
+    _walk_container(body)
+
+    if footnotes_root is not None:
+        fn_lines: List[str] = []
+        for fn in footnotes_root.findall(f"{w_ns}footnote"):
+            fn_type = fn.attrib.get(f"{w_ns}type", "")
+            if fn_type in ("separator", "continuationSeparator"):
+                continue
+            fn_txt = " ".join(_direct_p_text(p) for p in fn.findall(p_tag) if _direct_p_text(p)).strip()
+            if fn_txt:
+                fn_lines.append(f"- {fn_txt}")
+        if fn_lines:
+            parts.append("### Ghi chú (Footnotes)\n" + "\n".join(fn_lines))
 
     return "\n\n".join(parts)
 
 
 def extract_docx_text(fpath: Path) -> Tuple[str, List[str]]:
-    """Extracts structured Markdown-like text from a `.docx` file."""
+    """Extracts structured Markdown-like text from a `.docx` file (including textboxes, content controls, nested tables & footnotes)."""
     warnings: List[str] = []
-    try:
-        from docx import Document  # type: ignore[import-not-found]
-        from docx.oxml.table import CT_Tbl  # type: ignore[import-not-found]
-        from docx.oxml.text.paragraph import CT_P  # type: ignore[import-not-found]
-        from docx.table import Table  # type: ignore[import-not-found]
-        from docx.text.paragraph import Paragraph  # type: ignore[import-not-found]
-
-        doc = Document(str(fpath))
-        parts: List[str] = []
-        for child in doc.element.body.iterchildren():
-            if isinstance(child, CT_P):
-                p = Paragraph(child, doc)
-                txt = (p.text or "").strip()
-                if not txt:
-                    continue
-                style_name = (p.style.name if p.style else "") or ""
-                formatted = _format_word_paragraph(txt, style_name)
-                if formatted:
-                    parts.append(formatted)
-            elif isinstance(child, CT_Tbl):
-                tbl = Table(child, doc)
-                rows_md: List[str] = []
-                for r_idx, row in enumerate(tbl.rows):
-                    cells = [c.text.strip().replace("\n", " ") for c in row.cells]
-                    if not any(cells):
-                        continue
-                    rows_md.append("| " + " | ".join(cells) + " |")
-                    if r_idx == 0:
-                        rows_md.append("| " + " | ".join([":---"] * len(cells)) + " |")
-                if rows_md:
-                    parts.append("\n".join(rows_md))
-        return "\n\n".join(parts), warnings
-    except ImportError:
-        return _extract_docx_via_xml(fpath), warnings
-    except Exception:
-        # Retry with pure-Python XML parser if python-docx hits a malformed style/part
-        return _extract_docx_via_xml(fpath), warnings
+    return _extract_docx_via_xml(fpath), warnings
 
 
 def _strip_rtf(rtf_text: str) -> str:

@@ -20,7 +20,7 @@ import asyncio
 import json
 import time
 
-from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -224,6 +224,35 @@ async def upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Không thể đọc tệp: {exc}")
     return {"document": rec.to_dict(), "warnings": rec.warnings, "total_chunks": len(engine.chunks)}
+
+
+@app.post("/api/documents/upload-batch")
+async def upload_documents_batch(
+    files: List[UploadFile] = File(...),
+    relative_paths: Optional[List[str]] = Form(default=None),
+) -> Dict[str, Any]:
+    if not files:
+        raise HTTPException(status_code=400, detail="Không có tệp nào được chọn.")
+    items: List[tuple] = []
+    for idx, f in enumerate(files):
+        rel = (
+            relative_paths[idx]
+            if (relative_paths and idx < len(relative_paths) and relative_paths[idx])
+            else (f.filename or f"document_{idx}.txt")
+        )
+        content = await f.read()
+        items.append((rel, content))
+    try:
+        async with _HEAVY_SEM:
+            res = await asyncio.wait_for(
+                asyncio.to_thread(engine.upload_documents_batch, items),
+                timeout=300.0,
+            )
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="Quá thời gian nạp thư mục tài liệu (300s).")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Không thể nạp lô tài liệu: {exc}")
+    return res
 
 
 @app.post("/api/documents/{doc_id}/update-version")

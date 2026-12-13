@@ -10,6 +10,7 @@ v2.1 High-Speed Offline Document Engine for Struct-HOPE / HOPE (GTX 1650 Ti 4GB)
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import nullcontext
 import hashlib
 import json
@@ -384,52 +385,96 @@ def _embed_384d_content(text: str) -> torch.Tensor:
     return torch.from_numpy(embed_text_local(payload, dim=384)).float()
 
 
+def _verbalize_table_rows(table_lines: List[str]) -> List[str]:
+    """Converts Markdown table rows inside a `[TABLE]` block into searchable factual sentences."""
+    parsed_rows: List[List[str]] = []
+    for ln in table_lines:
+        s = ln.strip()
+        if not s.startswith("|"):
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if not any(cells) or all(re.match(r"^:?-{2,}:?$", c) for c in cells if c):
+            continue
+        parsed_rows.append(cells)
+    if not parsed_rows:
+        return []
+    if len(parsed_rows) == 1:
+        row_txt = "; ".join(c for c in parsed_rows[0] if c)
+        return [f"Bảng dữ liệu: {row_txt}."] if len(row_txt) >= 20 else []
+    headers = parsed_rows[0]
+    out: List[str] = []
+    for row in parsed_rows[1:25]:
+        pairs = []
+        for idx, val in enumerate(row):
+            if not val:
+                continue
+            hdr = headers[idx] if idx < len(headers) and headers[idx] else f"Cột {idx + 1}"
+            pairs.append(f"{hdr}: {val}")
+        if pairs:
+            out.append("Bảng — " + "; ".join(pairs) + ".")
+    return out
+
+
 def _split_clean_sentences(stream: str, exclude_boilerplate: bool = True) -> List[str]:
-    """Extracts complete, clean prose sentences from a structured block stream (never chops mid-word/mid-sentence)."""
+    """Extracts complete prose & verbalized table sentences from a structured block stream."""
     para_lines: List[str] = []
+    table_buf: List[str] = []
     in_table = False
+
+    def _flush_table() -> None:
+        nonlocal table_buf
+        if table_buf:
+            para_lines.extend(_verbalize_table_rows(table_buf))
+            table_buf = []
+
     for raw_ln in (stream or "").splitlines():
         s = raw_ln.strip()
         if not s or s in ("[DOC]", "[/DOC]"):
             continue
         if s.startswith("[TABLE]"):
+            _flush_table()
             in_table = True
             continue
         if s.startswith("[H1]") or s.startswith("[H2]"):
+            _flush_table()
             in_table = False
             continue
         if s.startswith("[PARA]"):
+            _flush_table()
             in_table = False
             para_lines.append(s[6:].strip())
-        elif not in_table:
+        elif in_table:
+            table_buf.append(s)
+        else:
             para_lines.append(s)
+    _flush_table()
 
     if not para_lines:
         return []
-    table_junk = set("✗✓✘✔|")
+    table_junk = set("✗✓✘✔")
     clean: List[str] = []
     seen_norm = set()
 
     for p_ln in para_lines:
+        is_tbl_fact = p_ln.startswith("Bảng")
         text = re.sub(r"\s+", " ", p_ln).strip()
         if not text:
             continue
-        # Split strictly on sentence-ending punctuation (never cut mid-word or mid-year)
-        raw_sents = re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-Ỹ0-9(\[\"'“])", text)
+        raw_sents = [text] if is_tbl_fact else re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-Ỹ0-9(\[\"'“])", text)
         for sent in raw_sents:
             s = sent.strip()
-            if len(s) < 28 or len(s) > 650:
+            if len(s) < 24 or len(s) > 650:
                 continue
             if any(ch in table_junk for ch in s):
                 continue
-            if _latin_alpha_ratio(s) < 0.60:
+            min_alpha = 0.25 if is_tbl_fact else 0.60
+            if _latin_alpha_ratio(s) < min_alpha:
                 continue
-            if re.match(r"^(?:\[\d+\]|\(\d+\)|Table\s+\d+|Figure\s+\d+|Fig\.\s*\d+|Eq\.\s*\(?\d+|\d+\))", s, re.I):
+            if not is_tbl_fact and re.match(r"^(?:\[\d+\]|\(\d+\)|Table\s+\d+|Figure\s+\d+|Fig\.\s*\d+|Eq\.\s*\(?\d+|\d+\))", s, re.I):
                 continue
             if exclude_boilerplate and _is_boilerplate_sentence(s):
                 continue
-            # Ensure clean sentence ending (skip dangling fragments cut by block overlap)
-            if s[-1] not in ".!?:;)" and len(s.split()) < 8:
+            if not is_tbl_fact and s[-1] not in ".!?:;)" and len(s.split()) < 8:
                 continue
             norm_k = _strip_accents_lower(s)[:90]
             if norm_k in seen_norm:
@@ -463,68 +508,13 @@ def _iter_docx_blocks(doc: DocxDocument):
 
 
 def parse_docx_to_structured_stream(docx_path: Path, title_override: Optional[str] = None) -> Dict[str, Any]:
+    """Unified recursive OOXML `.docx` parser (preserves textboxes, content controls, nested tables, footnotes & Vietnamese headings)."""
     docx_path = Path(docx_path)
     title = (title_override or docx_path.stem).strip()
-    if not _HAS_PYTHON_DOCX:
-        md_text, _ = extract_docx_text(docx_path)
-        stream = markdown_to_structured_stream(title, md_text)
-        stats, headings = _count_stream_stats(stream)
-        return {"title": title, "stream": stream, "stats": stats, "headings": headings}
-
-    doc = Document(str(docx_path))
-
-    lines: List[str] = ["[DOC]"]
-    h1_count = h2_count = para_count = table_count = 0
-    headings: List[str] = []
-    has_explicit_h1 = False
-
-    for blk in _iter_docx_blocks(doc):
-        if isinstance(blk, Paragraph):
-            txt = " ".join(blk.text.split()).strip()
-            if not txt:
-                continue
-            style_name = (blk.style.name if blk.style else "").lower()
-            if "heading 1" in style_name or style_name == "title":
-                lines.append(f"[H1] {txt}")
-                headings.append(txt)
-                h1_count += 1
-                has_explicit_h1 = True
-            elif "heading" in style_name:
-                lines.append(f"[H2] {txt}")
-                headings.append(txt)
-                h2_count += 1
-            else:
-                lines.append(f"[PARA] {txt}")
-                para_count += 1
-        elif isinstance(blk, Table):
-            rows_md = []
-            for row in blk.rows:
-                cells = [" ".join(c.text.split()).strip() for c in row.cells]
-                if any(cells):
-                    rows_md.append("| " + " | ".join(cells) + " |")
-            if rows_md:
-                lines.append("[TABLE]")
-                lines.extend(rows_md)
-                table_count += 1
-
-    if not has_explicit_h1 and title:
-        lines.insert(1, f"[H1] {title}")
-        h1_count += 1
-
-    lines.append("[/DOC]")
-    stream = "\n".join(lines)
-    return {
-        "title": title,
-        "stream": stream,
-        "stats": {
-            "h1_count": h1_count,
-            "h2_count": h2_count,
-            "para_count": para_count,
-            "table_count": table_count,
-            "char_count": len(stream),
-        },
-        "headings": headings,
-    }
+    md_text, _ = extract_docx_text(docx_path)
+    stream = markdown_to_structured_stream(title, md_text)
+    stats, headings = _count_stream_stats(stream)
+    return {"title": title, "stream": stream, "stats": stats, "headings": headings}
 
 
 def _extract_pdf_text(pdf_path: Path) -> str:
@@ -1415,8 +1405,10 @@ class DocumentMemoryBank:
         self.engine = engine
         self.index_path = self.bank_dir / "bank_index.json"
 
-        # RAM cache: parent_doc_id -> full loaded `.bank.pt` dict
+        # Lightweight metadata + streams cache (always in RAM) + LRU cache for heavy per-block `memory_states`
         self._doc_cache: Dict[str, Dict[str, Any]] = {}
+        self._state_lru: "OrderedDict[str, List[List[Dict[str, Any]]]]" = OrderedDict()
+        self._max_lru_docs: int = 4
         # Flattened block catalog aligned with GPU matrices `[N_blocks, D]` & CPU 384-d matrix `[N_blocks, 384]`
         self._block_refs: List[Dict[str, Any]] = []
         self._gpu_low_mat: Optional[torch.Tensor] = None
@@ -1430,8 +1422,15 @@ class DocumentMemoryBank:
 
         self._load_all_persisted_banks()
 
+    def _cache_doc_states(self, pid: str, states_per_block: List[List[Dict[str, Any]]]) -> None:
+        self._state_lru[pid] = states_per_block
+        self._state_lru.move_to_end(pid)
+        while len(self._state_lru) > self._max_lru_docs:
+            self._state_lru.popitem(last=False)
+
     def _load_all_persisted_banks(self) -> None:
         self._doc_cache.clear()
+        self._state_lru.clear()
         self.entries.clear()
         for bp in sorted(self.bank_dir.glob("*.bank.pt")):
             try:
@@ -1439,6 +1438,11 @@ class DocumentMemoryBank:
                 pid = str(payload.get("doc_id") or bp.stem.replace(".bank", ""))
                 payload["bank_path"] = str(bp)
                 payload["memory_bytes"] = int(bp.stat().st_size)
+                # Strip heavy tensor `memory_states` from permanent RAM cache; reload lazily via LRU on demand
+                light_blocks = []
+                for blk in payload.get("blocks") or []:
+                    light_blocks.append({k: v for k, v in blk.items() if k != "memory_states"})
+                payload["blocks"] = light_blocks
                 self._doc_cache[pid] = payload
             except Exception:
                 continue
@@ -1606,6 +1610,9 @@ class DocumentMemoryBank:
         os.replace(str(tmp), str(bank_path))
         payload["memory_bytes"] = int(bank_path.stat().st_size)
 
+        # Keep lightweight metadata/text in `_doc_cache` and heavy states in bounded LRU cache
+        self._cache_doc_states(base_id, states_list)
+        payload["blocks"] = [{k: v for k, v in blk.items() if k != "memory_states"} for blk in payload["blocks"]]
         self._doc_cache[base_id] = payload
         self._rebuild_gpu_index()
 
@@ -1627,7 +1634,83 @@ class DocumentMemoryBank:
             "stats": parsed["stats"],
         }
 
+    def add_documents_batch(
+        self,
+        file_paths: List[Path],
+        consolidation_passes: int = 2,
+        max_block_tokens: int = 512,
+        overlap_tokens: int = 64,
+        batch_size: int = 16,
+    ) -> List[Dict[str, Any]]:
+        """Batch-ingests multiple files and rebuilds the GPU routing index ONCE at the end."""
+        results: List[Dict[str, Any]] = []
+        for fp in file_paths:
+            p = Path(fp)
+            if p.name.startswith("~$") or p.name.startswith("."):
+                continue
+            parsed = parse_document_to_structured_stream(p)
+            blocks = split_stream_into_section_blocks(
+                parsed["stream"],
+                self.engine.tokenizer,
+                max_block_tokens=max_block_tokens,
+                target_block_tokens=min(480, max_block_tokens),
+                overlap_tokens=overlap_tokens,
+            )
+            states_list, low_mat, mid_mat, ingest_stats = self.engine.ingest_blocks_batched(
+                [b["stream"] for b in blocks],
+                batch_size=batch_size,
+                consolidation_passes=consolidation_passes,
+            )
+            sem_mat = torch.stack([_embed_384d_content(b["stream"]) for b in blocks], dim=0)
+            title_mat = torch.stack([_embed_384d_content(b["section_title"]) for b in blocks], dim=0)
+            base_id = hashlib.sha1(f"{p.as_posix()}:{p.stat().st_size}".encode("utf-8")).hexdigest()[:12]
+            bank_path = self.bank_dir / f"{base_id}.bank.pt"
+            payload = {
+                "doc_id": base_id,
+                "title": parsed["title"],
+                "file_name": p.name,
+                "bank_path": str(bank_path),
+                "consolidation_passes": int(consolidation_passes),
+                "tokens_ingested": int(ingest_stats["tokens_ingested"]),
+                "ingest_ms": float(ingest_stats["ingest_ms"]),
+                "ingest_tok_per_sec": float(ingest_stats["tokens_per_sec"]),
+                "stats": parsed["stats"],
+                "low_vecs": low_mat,
+                "mid_vecs": mid_mat,
+                "sem_vecs": sem_mat,
+                "title_vecs": title_mat,
+                "blocks": [
+                    {
+                        "section_index": b["section_index"],
+                        "section_title": b["section_title"],
+                        "tokens": b["tokens"],
+                        "is_reference": bool(b.get("is_reference", False)),
+                        "stream": b["stream"],
+                        "memory_states": states_list[i],
+                    }
+                    for i, b in enumerate(blocks)
+                ],
+            }
+            tmp = bank_path.with_suffix(".pt.tmp")
+            torch.save(payload, str(tmp))
+            os.replace(str(tmp), str(bank_path))
+            payload["memory_bytes"] = int(bank_path.stat().st_size)
+            self._cache_doc_states(base_id, states_list)
+            payload["blocks"] = [{k: v for k, v in blk.items() if k != "memory_states"} for blk in payload["blocks"]]
+            self._doc_cache[base_id] = payload
+            results.append({
+                "doc_id": base_id,
+                "file_name": p.name,
+                "section_blocks": len(blocks),
+                "tokens_ingested": payload["tokens_ingested"],
+                "memory_bytes": payload["memory_bytes"],
+            })
+        if results:
+            self._rebuild_gpu_index()
+        return results
+
     def delete_document(self, parent_doc_id: str) -> int:
+        self._state_lru.pop(parent_doc_id, None)
         payload = self._doc_cache.pop(parent_doc_id, None)
         removed = 0
         if payload is not None:
@@ -1660,9 +1743,25 @@ class DocumentMemoryBank:
             })
         return out
 
-    def _get_block_data(self, ref: Dict[str, Any]) -> Dict[str, Any]:
-        payload = self._doc_cache[ref["parent_doc_id"]]
-        return payload["blocks"][int(ref["block_idx"])]
+    def _get_block_data(self, ref: Dict[str, Any], include_states: bool = True) -> Dict[str, Any]:
+        pid = ref["parent_doc_id"]
+        bidx = int(ref["block_idx"])
+        payload = self._doc_cache[pid]
+        blk = dict(payload["blocks"][bidx])
+        if include_states and "memory_states" not in blk:
+            if pid in self._state_lru:
+                self._state_lru.move_to_end(pid)
+                blk["memory_states"] = self._state_lru[pid][bidx]
+            else:
+                bp = Path(payload.get("bank_path", ""))
+                if bp.exists():
+                    full_p = torch.load(str(bp), map_location="cpu", weights_only=False)
+                    st_list = [b.get("memory_states") for b in full_p.get("blocks") or []]
+                    self._cache_doc_states(pid, st_list)
+                    blk["memory_states"] = st_list[bidx]
+                else:
+                    blk["memory_states"] = self.engine.model.init_memory_states(1, torch.device("cpu"))
+        return blk
 
     def route(
         self,
@@ -1890,12 +1989,27 @@ class DocumentMemoryBank:
             if matched_ch:
                 valid_chapters = matched_ch
 
-        max_ch = max(1, min(12, int(max_sections)))
-        if len(valid_chapters) <= max_ch:
-            picked_chapters = valid_chapters
+        # Per-Document Chapter Quota when summarizing multiple documents (ensures all 8-20+ files are covered)
+        n_unique_docs = len({ch["parent_doc_id"] for ch in valid_chapters})
+        if n_unique_docs >= 2 and not chapter_filter:
+            per_doc_cap = max(2, min(4, max(12, int(max_sections)) // n_unique_docs))
+            picked_chapters = []
+            by_pid: Dict[str, List[Dict[str, Any]]] = {}
+            for ch in valid_chapters:
+                by_pid.setdefault(ch["parent_doc_id"], []).append(ch)
+            for pid_chs in by_pid.values():
+                if len(pid_chs) <= per_doc_cap:
+                    picked_chapters.extend(pid_chs)
+                else:
+                    idxs = sorted({round(i * (len(pid_chs) - 1) / max(1, per_doc_cap - 1)) for i in range(per_doc_cap)})
+                    picked_chapters.extend(pid_chs[i] for i in idxs[:per_doc_cap])
         else:
-            idxs = sorted({round(i * (len(valid_chapters) - 1) / max(1, max_ch - 1)) for i in range(max_ch)})
-            picked_chapters = [valid_chapters[i] for i in idxs[:max_ch]]
+            max_ch = max(1, min(12, int(max_sections)))
+            if len(valid_chapters) <= max_ch:
+                picked_chapters = valid_chapters
+            else:
+                idxs = sorted({round(i * (len(valid_chapters) - 1) / max(1, max_ch - 1)) for i in range(max_ch)})
+                picked_chapters = [valid_chapters[i] for i in idxs[:max_ch]]
 
         # 3. Build Document Structure Overview header
         doc_names = ", ".join(m["file_name"] for m in doc_meta_seen.values())
@@ -1915,9 +2029,13 @@ class DocumentMemoryBank:
         picked_refs: List[Dict[str, Any]] = []
         total_words = len(overview_md.split())
 
-        # 4. Per-chapter TextRank + Struct-HOPE LSS + MMR (3-5 sentences, or 5-7 when summarizing 1 targeted chapter)
-        per_chap_k = 6 if (chapter_filter and len(picked_chapters) == 1) else 4
+        # 4. Per-chapter TextRank + Struct-HOPE LSS + MMR (grouped by document when multi-doc)
+        per_chap_k = 6 if (chapter_filter and len(picked_chapters) == 1) else (3 if n_unique_docs >= 3 else 4)
+        last_doc_header = None
         for ch in picked_chapters:
+            if n_unique_docs >= 2 and ch["file_name"] != last_doc_header:
+                last_doc_header = ch["file_name"]
+                parts.append(f"## Tài liệu: {ch['file_name']}")
             ref0 = ch["refs"][0]
             picked_refs.append(ref0)
             blk0 = self._get_block_data(ref0)
