@@ -1268,10 +1268,23 @@ def split_stream_into_section_blocks(
     """Splits a structured stream along `[H1]`/`[H2]`/`[PARA]` boundaries into 512-token blocks with 64-token overlap."""
     total_toks = len(tokenizer.encode(stream))
     if total_toks <= max_block_tokens:
+        # Extract the real [H1]/[H2] heading title instead of generic "Full Document"
+        first_title = "Full Document"
+        for ln in stream.splitlines():
+            s_ln = ln.strip()
+            if s_ln.startswith("[H1]"):
+                cand_t = s_ln[4:].strip()
+                if cand_t:
+                    first_title = cand_t
+                    break
+            elif s_ln.startswith("[H2]") and first_title == "Full Document":
+                cand_t = s_ln[4:].strip()
+                if cand_t:
+                    first_title = cand_t
         return [
             {
                 "section_index": 0,
-                "section_title": "Full Document",
+                "section_title": first_title,
                 "stream": stream,
                 "tokens": total_toks,
                 "is_reference": False,
@@ -1862,7 +1875,7 @@ class DocumentMemoryBank:
             return [], 0.0
 
         mode = (router_mode or "hybrid_384d").strip().lower()
-        if mode in ("hybrid_384d", "hybrid_bm25_384d") and self._cpu_sem_mat is not None:
+        if mode in ("hybrid_384d", "hybrid_bm25_384d", "struct_bridge_rrf") and self._cpu_sem_mat is not None:
             t_mat0 = time.perf_counter()
             q_sem = _embed_384d_content(query)
             cos_body = torch.mv(self._cpu_sem_mat, q_sem)
@@ -1871,22 +1884,83 @@ class DocumentMemoryBank:
                 sem_scores = 0.70 * cos_body + 0.30 * cos_title
             else:
                 sem_scores = cos_body
-            if mode == "hybrid_bm25_384d" and len(self._bm25_tf) == len(self._block_refs):
-                q_toks = list(dict.fromkeys(self._bm25_tokens(query)))
-                n_blk = max(1, len(self._bm25_tf))
+            cos_low_t: Optional[torch.Tensor] = None
+            cos_mid_t: Optional[torch.Tensor] = None
+
+            def _bm25_vec(q_str: str) -> np.ndarray:
+                n_blk = len(self._bm25_tf)
+                bm = np.zeros(n_blk, dtype=np.float32)
+                if n_blk == 0:
+                    return bm
+                q_toks_local = list(dict.fromkeys(self._bm25_tokens(q_str)))
                 k1, b_param = 1.5, 0.75
-                bm25_raw = np.zeros(n_blk, dtype=np.float32)
-                if q_toks:
-                    for term in q_toks:
-                        df = self._bm25_df.get(term, 0)
-                        if df == 0:
-                            continue
-                        idf = math.log(1.0 + (n_blk - df + 0.5) / (df + 0.5))
-                        for idx_b, tf_map in enumerate(self._bm25_tf):
-                            tf = tf_map.get(term, 0)
-                            if tf:
-                                dl = max(1, self._bm25_dl[idx_b])
-                                bm25_raw[idx_b] += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b_param + b_param * dl / self._bm25_avg_dl))
+                for term in q_toks_local:
+                    df = self._bm25_df.get(term, 0)
+                    if df == 0:
+                        continue
+                    idf = math.log(1.0 + (n_blk - df + 0.5) / (df + 0.5))
+                    for idx_b, tf_map in enumerate(self._bm25_tf):
+                        tf = tf_map.get(term, 0)
+                        if tf:
+                            dl = max(1, self._bm25_dl[idx_b])
+                            bm[idx_b] += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b_param + b_param * dl / self._bm25_avg_dl))
+                return bm
+
+            if mode == "struct_bridge_rrf" and len(self._bm25_tf) == len(self._block_refs):
+                # Tri-Modal RRF (k=60): BM25-IDF + Neural (s_low, s_mid) + 384-d + 2-Hop Bridge-Entity Expansion
+                n_blk = len(self._block_refs)
+                bm25_raw = _bm25_vec(query)
+                # Neural s_low/s_mid signal from StructHOPE/HOPE states
+                q_low, q_mid = self.engine.encode_query_multiscale_vecs(query)
+                q_low_g = q_low.to(self.engine.device)
+                q_mid_g = q_mid.to(self.engine.device)
+                if self._use_mean_centering and self._gpu_low_mean is not None and self._gpu_mid_mean is not None:
+                    q_low_g = F.normalize(q_low_g - self._gpu_low_mean, p=2, dim=-1, eps=1e-6)
+                    q_mid_g = F.normalize(q_mid_g - self._gpu_mid_mean, p=2, dim=-1, eps=1e-6)
+                else:
+                    q_low_g = F.normalize(q_low_g, p=2, dim=-1, eps=1e-6)
+                    q_mid_g = F.normalize(q_mid_g, p=2, dim=-1, eps=1e-6)
+                cos_low_t = torch.mv(self._gpu_low_mat, q_low_g).cpu()
+                cos_mid_t = torch.mv(self._gpu_mid_mat, q_mid_g).cpu()
+                neural_np = (0.4 * cos_low_t + 0.6 * cos_mid_t).numpy()
+                sem_np = sem_scores.numpy()
+
+                def _rrf_ranks(arr: np.ndarray, k_rrf: float = 10.0) -> np.ndarray:
+                    order = np.argsort(-arr)
+                    ranks = np.empty_like(order, dtype=np.float32)
+                    ranks[order] = np.arange(1, len(arr) + 1, dtype=np.float32)
+                    return 1.0 / (k_rrf + ranks)
+
+                max_b = float(bm25_raw.max()) if bm25_raw.size else 0.0
+                bm25_norm = (bm25_raw / max_b) if max_b > 1e-6 else np.zeros_like(bm25_raw)
+                hop1_rrf = 0.50 * bm25_norm + 0.25 * _rrf_ranks(bm25_raw, k_rrf=10.0) + 0.15 * np.clip(sem_np, 0.0, 1.0) + 0.10 * _rrf_ranks(neural_np, k_rrf=10.0)
+                # 2-Hop Bridge-Entity Expansion: keep Hop-1 winner locked at #1, boost complementary Hop-2 blocks into #2..#K
+                top1_idx = int(np.argmax(hop1_rrf))
+                q_tok_set = set(self._bm25_tokens(query))
+                hop1_tf = self._bm25_tf[top1_idx]
+                bridge_scored = []
+                for t_cand, tf_c in hop1_tf.items():
+                    if t_cand in q_tok_set or len(t_cand) < 3:
+                        continue
+                    df_c = self._bm25_df.get(t_cand, 1)
+                    if df_c <= max(2, int(0.35 * n_blk)):
+                        idf_c = math.log(1.0 + (n_blk - df_c + 0.5) / (df_c + 0.5))
+                        bridge_scored.append((idf_c * (1.0 + 0.2 * min(3, tf_c)), t_cand))
+                bridge_scored.sort(reverse=True)
+                bridge_terms = [t for _, t in bridge_scored[:6]]
+                fused_np = hop1_rrf.copy()
+                if bridge_terms and n_blk >= 2:
+                    bm25_hop2 = _bm25_vec(" ".join(bridge_terms))
+                    bm25_hop2[top1_idx] = 0.0
+                    max_h2 = float(bm25_hop2.max())
+                    if max_h2 > 1e-6:
+                        fused_np = fused_np + 0.22 * (bm25_hop2 / max_h2)
+                        # Preserve Hop-1 primary winner strictly above Hop-2 expansions
+                        fused_np[top1_idx] = max(float(fused_np[top1_idx]), float(fused_np.max()) + 0.02)
+                max_f = float(fused_np.max()) if fused_np.size else 1.0
+                scores = torch.from_numpy((fused_np / max(max_f, 1e-6)).astype(np.float32))
+            elif mode == "hybrid_bm25_384d" and len(self._bm25_tf) == len(self._block_refs):
+                bm25_raw = _bm25_vec(query)
                 max_b = float(bm25_raw.max()) if bm25_raw.size else 0.0
                 bm25_norm = torch.from_numpy(bm25_raw / max_b) if max_b > 1e-6 else torch.zeros_like(sem_scores)
                 scores = 0.55 * bm25_norm + 0.45 * sem_scores
@@ -1901,8 +1975,6 @@ class DocumentMemoryBank:
                     yr_adj.append(0.10 if any(y in b_stream for y in q_years) else -0.06)
                 scores = scores + torch.tensor(yr_adj, dtype=scores.dtype, device=scores.device)
             dev_mask = torch.device("cpu")
-            cos_low_t: Optional[torch.Tensor] = None
-            cos_mid_t: Optional[torch.Tensor] = None
         else:
             mode = "pure_struct_hope"
             q_low, q_mid = self.engine.encode_query_multiscale_vecs(query)
