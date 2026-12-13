@@ -177,6 +177,8 @@ def health() -> Dict[str, Any]:
             "sqlite": storage_l0.get_stats(),
             "vector_store": engine.vector_store.info(),
         },
+        "neural_bridge": engine.neural_bridge.info(),
+        "memory_stats": engine.cms_memory.get_stats(),
         "modes": [
             {
                 "id": "hybrid_sa_cms",
@@ -312,10 +314,21 @@ async def update_document_version(
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Không thể cập nhật phiên bản tài liệu: {exc}")
+    deltas = engine.cms_memory.get_version_deltas({doc_id})
+    latest_delta = deltas[0] if deltas else None
+    if latest_delta is not None:
+        storage_l0.save_version_delta(
+            doc_id=doc_id,
+            doc_name=rec.name,
+            from_version=int(latest_delta.get("from_version", old_rec.version)),
+            to_version=int(latest_delta.get("to_version", rec.version)),
+            delta=latest_delta,
+        )
     return {
         "document": rec.to_dict(),
         "warnings": rec.warnings,
         "backup_snapshot": backup_snap,
+        "version_delta": latest_delta,
         "total_chunks": len(engine.chunks),
     }
 
@@ -543,6 +556,14 @@ def _persist_context_memory(
             ents.append(e)
     cits = res.get("citations") or []
     topic = (cits[0].get("section") if cits else "") or qa.get("raw_query", "")[:80]
+    if cits and cits[0].get("doc_id") and cits[0].get("section_id"):
+        storage_l0.record_episodic_hit(
+            doc_id=str(cits[0]["doc_id"]),
+            section_id=str(cits[0]["section_id"]),
+            section_name=str(cits[0].get("section") or ""),
+            user_id=uid,
+            conversation_id=conversation_id,
+        )
     storage_l0.upsert_conversation_state(
         conversation_id=conversation_id,
         active_topic=topic,
@@ -580,7 +601,8 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
         c_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid_local)
         u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=req.conversation_id)
         storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
-        eff_online = bool(req.allow_online) and _check_internet_connectivity()
+        # Never block local Q&A on a live TCP probe; use cached connectivity state (updated by /api/network/status)
+        eff_online = bool(req.allow_online) and (_NET_CACHE_VAL if _NET_CACHE_TS > 0.0 else True)
         return uid_local, hist, c_state, u_ctx, eff_online
 
     uid, history, conv_state, user_ctx, effective_online = await asyncio.to_thread(_prepare_chat)
@@ -635,8 +657,8 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
 
     async def event_generator():
         try:
-            # Run network check, retrieval & persistence off the event loop
-            effective_online = await asyncio.to_thread(lambda: bool(req.allow_online) and _check_internet_connectivity())
+            # Never stall local document Q&A on a synchronous TCP probe
+            effective_online = bool(req.allow_online) and (_NET_CACHE_VAL if _NET_CACHE_TS > 0.0 else True)
             async with _HEAVY_SEM:
                 result = await asyncio.wait_for(
                     asyncio.to_thread(
@@ -844,6 +866,14 @@ def benchmark_compare() -> Dict[str, Any]:
             except Exception:
                 eval_summary = None
 
+    multidoc_longctx = None
+    ml_path = res_dir / "struct_hope_multidoc_longctx_eval.json"
+    if ml_path.exists():
+        try:
+            multidoc_longctx = json.loads(ml_path.read_text(encoding="utf-8"))
+        except Exception:
+            multidoc_longctx = None
+
     return {
         "hardware": _get_hw_info(),
         "vram_cap_mb": 3072,
@@ -856,6 +886,7 @@ def benchmark_compare() -> Dict[str, Any]:
         "same_step_latest": milestones[-1] if milestones else None,
         "milestones": milestones,
         "eval_summary": eval_summary,
+        "multidoc_longctx": multidoc_longctx,
     }
 
 
