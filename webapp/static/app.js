@@ -103,8 +103,8 @@ const webSearchToggleLabel = $("webSearchToggleLabel");
 
 // Network & Web Search State
 state.isOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
-state.allowOnline = true;
-state._prevWebPref = true;
+state.allowOnline = false;
+state._prevWebPref = false;
 state._netInitialized = false;
 
 function syncWebToggleUI() {
@@ -1930,11 +1930,31 @@ function renderBenchmarkDashboard(data) {
         </div>
       `;
     }
+    let paretoHtml = "";
+    const ep = data.edge_pareto;
+    if (ep && Array.isArray(ep.models)) {
+      const pRows = ep.models
+        .map(
+          (m) =>
+            `<div class="eval-mini-cell"><div class="eval-mini-lbl">${escapeHtml(m.name)} (${escapeHtml(m.params)})</div><div class="eval-mini-val ${m.runs_on_4gb_gpu ? "delta-good" : "delta-warn"}">${m.vram_16k_mb} MB @16K • CPU ${m.cpu_ram_mb} MB • ${m.runs_on_4gb_gpu ? "✅ Chạy mượt 4GB" : "❌ OOM 4GB"}</div></div>`
+        )
+        .join("");
+      paretoHtml = `
+        <div class="ablation-item">
+          <div class="ablation-top">
+            <span class="ablation-name">Sovereign Air-Gapped Edge Pareto (NĐ 13/2023/NĐ-CP)</span>
+            <span class="kpi-status-badge ok">0% Cloud</span>
+          </div>
+          <div class="eval-mini-grid">${pRows}</div>
+        </div>
+      `;
+    }
     benchAblationGrid.innerHTML =
       renderAb("Ablation 1: w/o ST-CMS (20M)", ab1) +
       renderAb("Ablation 2: w/o Structure-Gated DGD (20M)", ab2) +
       evalHtml +
-      longCtxHtml;
+      longCtxHtml +
+      paretoHtml;
   }
 }
 
@@ -1978,6 +1998,179 @@ function setupBenchmarkAutoRefresh() {
       fetchBenchmarkCompare();
     }
   }, 30000);
+}
+
+// ==========================================================================
+// Competition Demo Tools: 3-Way Arena, Conflict Auditor, Live Oscilloscope XAI, Audit Export
+// ==========================================================================
+const arenaRunBtn = $("arenaRunBtn");
+const conflictAuditBtn = $("conflictAuditBtn");
+const exportAuditBtn = $("exportAuditBtn");
+const runOscilloscopeBtn = $("runOscilloscopeBtn");
+const oscilloscopeBox = $("oscilloscopeBox");
+
+function appendLocalReportToChat(userPrompt, mdContent, gateActivations = null) {
+  const sess = getActiveSession();
+  if (!sess) return;
+  if (sess.messages.length === 0) {
+    sess.title = userPrompt.slice(0, 46);
+  }
+  sess.messages.push({ role: "user", content: userPrompt });
+  sess.messages.push({
+    role: "assistant",
+    content: mdContent,
+    citations: [],
+    gate_activations: gateActivations,
+    telemetry: { engine: "Struct-HOPE Competition Workbench (100% Air-Gapped)" },
+  });
+  saveSessions();
+  renderHistory();
+  renderActiveSession();
+  if (gateActivations) renderGateVisualizer(gateActivations);
+}
+
+if (conflictAuditBtn) {
+  conflictAuditBtn.addEventListener("click", async () => {
+    showToast("Đang quét mâu thuẫn số liệu & điều khoản giữa các tài liệu đang bật...");
+    try {
+      const res = await fetch("/api/documents/conflicts");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Lỗi kiểm toán");
+      let md = `### [Mức 3 • Cross-Doc Conflict Auditor] Quét ${data.enabled_docs} tài liệu trong \`${data.audit_ms} ms\` (0% LLM ngoài)\n\n`;
+      if (data.conflicts && data.conflicts.length > 0) {
+        md += "| Mức độ | Chủ đề | Tài liệu A | Tài liệu B |\n| :---: | :--- | :--- | :--- |\n";
+        data.conflicts.forEach((cf) => {
+          const sev = cf.severity === "high" ? "🔴 Cao" : "🟡 Trung bình";
+          md += `| ${sev} | **${cf.subject}** | **${cf.doc_a}** › *${cf.section_a}*: \`${cf.val_a}\` | **${cf.doc_b}** › *${cf.section_b}*: \`${cf.val_b}\` |\n`;
+        });
+      } else {
+        md += "Không phát hiện mâu thuẫn số liệu hoặc điều khoản trái ngược giữa các tài liệu đang bật.";
+      }
+      appendLocalReportToChat("Kiểm toán mâu thuẫn liên tài liệu (Mức 3 SA-CMS)", md);
+    } catch (err) {
+      showToast(`Lỗi kiểm toán: ${err.message}`);
+    }
+  });
+}
+
+if (arenaRunBtn) {
+  arenaRunBtn.addEventListener("click", async () => {
+    const q = (promptInput?.value || "").trim() || "So sánh thông số và kết luận chính trong các tài liệu đang bật";
+    const activeDocIds = state.documents.filter((d) => d.enabled).map((d) => d.doc_id);
+    showToast("Đang chạy Live 3-Way Judge Arena (Flat RAG vs BaselineHOPE vs Struct-HOPE)...");
+    try {
+      const res = await fetch("/api/chat/arena", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: q, active_doc_ids: activeDocIds, top_k: 5 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Lỗi Arena");
+      const sh = data.struct_hope_sacms || {};
+      const bh = data.baseline_hope || {};
+      const fl = data.flat_rag || {};
+      const ex = data.audit_extras || {};
+      const shG = sh.gate_activations || {};
+      const md = [
+        `### ⚔️ Live 3-Way Judge Arena (100% Air-Gapped • \`${data.elapsed_ms} ms\` • ${data.active_doc_count} file)`,
+        "",
+        "| Tiêu chí | 1. Flat RAG (Chỉ Mức 0) | 2. BaselineHOPE 15.16M | 3. Struct-HOPE 15.16M + SA-CMS |",
+        "| :--- | :--- | :--- | :--- |",
+        `| **Khóa nguồn / Chống nhiễu** | ${fl.distinct_docs} file lẫn nhau | Không ST-CMS / Không Elastic Anchor | **${(sh.citations || []).length} chứng cứ sạch • Refusal Guard Bật** |`,
+        `| **Tensor thật (LSS / ‖M_slow‖)** | Không có bộ nhớ Neural | ${bh.note || "—"} | **LSS=${shG.lss_context ?? "—"} • ‖M_slow‖=${shG.m_slow_norm ?? "—"} • Mid=${shG.trig_mid_layers ?? 0}/6, Low=${shG.trig_low_layers ?? 0}/6** |`,
+        `| **Kiểm toán Mức 3** | Không hỗ trợ | Không hỗ trợ | **${ex.conflicts_count || 0} mâu thuẫn • ${ex.version_deltas_count || 0} Version-Delta** |`,
+        "",
+        "#### Đáp án cột 3 — Struct-HOPE + SA-CMS:",
+        sh.answer || "",
+        "",
+        "#### Đáp án cột 1 — Flat RAG (đối chứng):",
+        fl.answer || "",
+      ].join("\n");
+      appendLocalReportToChat(`[Arena 3 cột] ${q}`, md, sh.gate_activations || null);
+      if (promptInput) promptInput.value = "";
+    } catch (err) {
+      showToast(`Lỗi Arena: ${err.message}`);
+    }
+  });
+}
+
+if (runOscilloscopeBtn && oscilloscopeBox) {
+  runOscilloscopeBtn.addEventListener("click", async () => {
+    const docId = state.selfStudyDocId || state.documents.find((d) => d.enabled)?.doc_id || state.documents[0]?.doc_id;
+    if (!docId) {
+      showToast("Chưa có tài liệu nào để chạy Oscilloscope.");
+      return;
+    }
+    oscilloscopeBox.classList.remove("hidden");
+    oscilloscopeBox.innerHTML = `<div class="self-study-empty">Đang chạy Struct-HOPE 15.16M qua từng khối văn bản...</div>`;
+    try {
+      const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/oscilloscope?max_blocks=8&compare_baseline=true`);
+      const data = await res.json();
+      if (!res.ok || !data.available) {
+        oscilloscopeBox.innerHTML = `<div class="self-study-empty">${escapeHtml(data.error || "Không tải được checkpoint Struct-HOPE.")}</div>`;
+        return;
+      }
+      const rowsHtml = (data.blocks || [])
+        .map((b) => {
+          const heat = Math.min(100, Math.round((Number(b.lss) || 0) * 65));
+          const bg = `rgba(239, 68, 68, ${(0.08 + (heat / 100) * 0.28).toFixed(2)})`;
+          const baseCmp = b.baseline_m_slow_norm != null ? ` | Base ‖Ms‖=${b.baseline_m_slow_norm}` : "";
+          return `
+            <div style="padding:6px 8px;border-radius:6px;margin-bottom:5px;background:${bg};border:1px solid var(--border-subtle);font-size:11px;line-height:1.35;">
+              <div style="display:flex;justify-content:space-between;font-weight:600;">
+                <span>#${b.index} ${escapeHtml(b.tag)} ${escapeHtml(b.section)}</span>
+                <span>LSS=${b.lss}</span>
+              </div>
+              <div style="color:var(--text-muted);margin-top:2px;">
+                α_f=${b.alpha_fast} • α_s=${b.alpha_slow} • ‖Mf‖=${b.m_fast_norm} • ‖Ms‖=${b.m_slow_norm}${baseCmp} • Mid=${b.trig_mid}/6 Low=${b.trig_low}/6
+              </div>
+            </div>`;
+        })
+        .join("");
+      oscilloscopeBox.innerHTML =
+        `<div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;"><strong>${escapeHtml(data.doc_name)}</strong> (${data.device} • ${data.trace_ms}ms)</div>` +
+        rowsHtml;
+    } catch (err) {
+      oscilloscopeBox.innerHTML = `<div class="self-study-empty">Lỗi Oscilloscope: ${escapeHtml(err.message)}</div>`;
+    }
+  });
+}
+
+if (exportAuditBtn) {
+  exportAuditBtn.addEventListener("click", () => {
+    const sess = getActiveSession();
+    if (!sess || !sess.messages || sess.messages.length === 0) {
+      showToast("Chưa có hội thoại nào để xuất báo cáo.");
+      return;
+    }
+    const lines = [
+      `# Báo Cáo Kiểm Toán Tài Liệu — Struct-HOPE + SA-CMS (Air-Gapped)`,
+      `- **Thời gian xuất:** ${new Date().toLocaleString("vi-VN")}`,
+      `- **Tài liệu đang bật:** ${state.documents.filter((d) => d.enabled).map((d) => d.name).join(", ") || "Không có"}`,
+      "",
+      "---",
+      "",
+    ];
+    sess.messages.forEach((m, idx) => {
+      lines.push(`## ${m.role === "user" ? "Câu hỏi" : "Kết quả"} #${Math.floor(idx / 2) + 1}`);
+      lines.push(m.content || "");
+      if (m.gate_activations && m.gate_activations.source === "struct_hope_sft_tensors") {
+        const g = m.gate_activations;
+        lines.push(`> Telemetry Struct-HOPE 15.16M: g1=${g.g1_paragraph_pct}%, g2=${g.g2_section_pct}%, g3=${g.g3_document_pct}%, LSS=${g.lss_context}, ||M_slow||=${g.m_slow_norm}`);
+      }
+      lines.push("");
+    });
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `struct_hope_audit_report_${Date.now()}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast("Đã tải xuống Báo cáo Kiểm toán (.md).");
+  });
 }
 
 // ==========================================================================

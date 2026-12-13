@@ -35,6 +35,10 @@ class StructHopeNeuralBridge:
         self._checkpoint_name: str = ""
         self._device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self._model = None
+        self._baseline_model = None
+        self._baseline_loaded = False
+        self._baseline_ckpt_name: str = ""
+        self._quantized_int8: bool = False
         self._tokenizer = None
         self._param_count: int = 0
 
@@ -66,11 +70,22 @@ class StructHopeNeuralBridge:
                 cfg = HopeConfig(**cfg_dict) if cfg_dict else HopeConfig(vocab_size=tok.vocab_size)
                 model = build_model("struct_hope", cfg)
                 model.load_state_dict(payload["model_state_dict"], strict=True)
-                model.eval().to(self._device)
+                self._param_count = int(model.count_parameters()["total"])
+                model.eval()
+                if self._device.type == "cpu":
+                    # INT8-Weight / FP32-State Hybrid Quantization on office CPU laptops (~3x smaller, faster)
+                    try:
+                        model = torch.ao.quantization.quantize_dynamic(
+                            model, {torch.nn.Linear}, dtype=torch.qint8
+                        )
+                        self._quantized_int8 = True
+                    except Exception:
+                        self._quantized_int8 = False
+                else:
+                    model = model.to(self._device)
 
                 self._tokenizer = tok
                 self._model = model
-                self._param_count = int(model.count_parameters()["total"])
                 self._checkpoint_name = f"{ckpt_path.parent.name}/{ckpt_path.name}"
                 self._available = True
             except Exception as exc:
@@ -82,13 +97,57 @@ class StructHopeNeuralBridge:
     def available(self) -> bool:
         return self._ensure_loaded()
 
+    def _ensure_baseline_loaded(self) -> bool:
+        if not self._ensure_loaded():
+            return False
+        if self._baseline_loaded:
+            return self._baseline_model is not None
+        with self._lock:
+            if self._baseline_loaded:
+                return self._baseline_model is not None
+            self._baseline_loaded = True
+            try:
+                from src.struct_hope.models import HopeConfig, build_model
+
+                cands = [
+                    self.root / "checkpoints" / "baseline_hope_sft" / "best.pt",
+                    self.root / "checkpoints" / "baseline_hope" / "best.pt",
+                ]
+                bp = next((p for p in cands if p.exists()), None)
+                if bp is None or self._tokenizer is None:
+                    return False
+                payload = torch.load(str(bp), map_location="cpu", weights_only=False)
+                cfg_dict = payload.get("config") or payload.get("model_cfg") or {}
+                cfg = HopeConfig(**cfg_dict) if cfg_dict else HopeConfig(vocab_size=self._tokenizer.vocab_size)
+                bm = build_model("baseline_hope", cfg)
+                bm.load_state_dict(payload["model_state_dict"], strict=True)
+                bm.eval()
+                if self._device.type == "cpu":
+                    try:
+                        bm = torch.ao.quantization.quantize_dynamic(bm, {torch.nn.Linear}, dtype=torch.qint8)
+                    except Exception:
+                        pass
+                else:
+                    bm = bm.to(self._device)
+                self._baseline_model = bm
+                self._baseline_ckpt_name = f"{bp.parent.name}/{bp.name}"
+            except Exception:
+                self._baseline_model = None
+        return self._baseline_model is not None
+
     def info(self) -> Dict[str, Any]:
         ok = self._ensure_loaded()
+        dev_str = (
+            f"CUDA ({torch.cuda.get_device_name(0)}) FP16+FP32-State"
+            if (ok and self._device.type == "cuda")
+            else ("CPU INT8-Weight + FP32-State" if self._quantized_int8 else "CPU (float32)")
+        )
         return {
             "available": ok,
             "checkpoint": self._checkpoint_name if ok else None,
             "params": self._param_count,
-            "device": f"CUDA ({torch.cuda.get_device_name(0)})" if (ok and self._device.type == "cuda") else "CPU (float32)",
+            "quantized_int8": self._quantized_int8,
+            "device": dev_str,
             "error": "" if ok else self._load_error,
         }
 
@@ -230,3 +289,132 @@ class StructHopeNeuralBridge:
             denom = mask.sum(dim=1).clamp(min=1.0)
             nlls = (loss_tok * mask).sum(dim=1) / denom
         return [round(float(v), 4) for v in nlls.detach().cpu().tolist()]
+
+    @torch.inference_mode()
+    def analyze_baseline_for_arena(
+        self,
+        query: str,
+        citations: List[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        """Runs the REAL BaselineHOPE 15.16M checkpoint on the exact same context+query for live 3-Way Judge Arena."""
+        if not self._ensure_baseline_loaded() or self._baseline_model is None or self._tokenizer is None:
+            return None
+        t0 = time.perf_counter()
+        use_amp = self._device.type == "cuda"
+        amp_ctx = torch.cuda.amp.autocast(dtype=torch.float16) if use_amp else nullcontext()
+        ctx_parts = [
+            f"[DOC] [H1] {str(c.get('doc_name') or '').split(' (')[0]} [H2] {c.get('section', '')} [PARA] {str(c.get('text') or '')[:360]}"
+            for c in (citations or [])[:3]
+        ]
+        ctx_ids = self._encode_clipped("\n".join(ctx_parts) if ctx_parts else f"[DOC] [PARA] {query}", max_len=128)
+        q_ids = self._encode_clipped(f"[H1] [H2] [Q] {query}", max_len=48)
+        with self._lock:
+            ctx_t = torch.tensor([ctx_ids], dtype=torch.long, device=self._device)
+            q_t = torch.tensor([q_ids], dtype=torch.long, device=self._device)
+            with amp_ctx:
+                _, _, mem_st, ctx_tel = self._baseline_model(ctx_t, eta_scale=1.0, return_telemetry=True)
+                _, _, _, q_tel = self._baseline_model(q_t, memory_states=mem_st, eta_scale=0.0, return_telemetry=True)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "checkpoint": self._baseline_ckpt_name,
+            "device": "CUDA" if use_amp else "CPU",
+            "neural_ms": elapsed_ms,
+            "lss_context": ctx_tel["lss_mean"],
+            "lss_query": q_tel["lss_mean"],
+            "alpha_fast": ctx_tel["alpha_fast_mean"],
+            "alpha_slow": ctx_tel["alpha_slow_mean"],
+            "m_fast_norm": ctx_tel["m_fast_norm"],
+            "m_slow_norm": ctx_tel["m_slow_norm"],
+            "trig_mid_layers": ctx_tel["trig_mid_layers"],
+            "trig_low_layers": ctx_tel["trig_low_layers"],
+            "cms_energy_share": q_tel["cms_energy_share"],
+        }
+
+    @torch.inference_mode()
+    def trace_document_oscilloscope(
+        self,
+        doc_name: str,
+        chunks: List[Dict[str, Any]],
+        max_blocks: int = 12,
+        compare_baseline: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Live Nested-Memory Oscilloscope & LSS Heatmap (XAI):
+        Streams real document blocks sequentially through Struct-HOPE 15.16M (and optionally BaselineHOPE)
+        while preserving `memory_states`, returning per-block `LSS`, `alpha_fast`, `alpha_slow`,
+        `||M_fast||_F`, `||M_slow||_F`, and ST-CMS `trig_mid`/`trig_low` spikes.
+        """
+        if not self._ensure_loaded() or self._model is None or self._tokenizer is None:
+            return {"available": False, "doc_name": doc_name, "blocks": [], "error": self._load_error}
+
+        t0 = time.perf_counter()
+        use_amp = self._device.type == "cuda"
+        amp_ctx = torch.cuda.amp.autocast(dtype=torch.float16) if use_amp else nullcontext()
+        has_base = compare_baseline and self._ensure_baseline_loaded() and (self._baseline_model is not None)
+
+        sampled = chunks[:max_blocks] if len(chunks) <= max_blocks else [
+            chunks[round(i * (len(chunks) - 1) / max(1, max_blocks - 1))] for i in range(max_blocks)
+        ]
+
+        trace_blocks: List[Dict[str, Any]] = []
+        with self._lock:
+            s_mem = self._model.init_memory_states(1, self._device)
+            b_mem = self._baseline_model.init_memory_states(1, self._device) if has_base else None
+            prev_sec = None
+
+            for idx, ch in enumerate(sampled):
+                sec = str(ch.get("section") or f"Mục {idx + 1}")
+                txt = str(ch.get("text") or "").strip()
+                is_table = ("| :---" in txt) or ("| :-:" in txt)
+                if idx == 0:
+                    tag = "[DOC]/[H1]"
+                    stream = f"[DOC] [H1] {doc_name} [H2] {sec} [PARA] {txt[:320]}"
+                elif is_table:
+                    tag = "[TABLE]"
+                    stream = f"[H2] {sec} [TABLE] {txt[:320]}"
+                elif sec != prev_sec:
+                    tag = "[H2]"
+                    stream = f"[H2] {sec} [PARA] {txt[:320]}"
+                else:
+                    tag = "[PARA]"
+                    stream = f"[PARA] {txt[:320]}"
+                prev_sec = sec
+
+                ids = self._encode_clipped(stream, max_len=128)
+                x = torch.tensor([ids], dtype=torch.long, device=self._device)
+                with amp_ctx:
+                    _, _, s_mem, s_tel = self._model(x, memory_states=s_mem, eta_scale=1.0, return_telemetry=True)
+                    b_tel = None
+                    if has_base and self._baseline_model is not None:
+                        _, _, b_mem, b_tel = self._baseline_model(x, memory_states=b_mem, eta_scale=1.0, return_telemetry=True)
+
+                entry: Dict[str, Any] = {
+                    "index": idx + 1,
+                    "tag": tag,
+                    "section": sec[:64],
+                    "excerpt": txt[:180].replace("\n", " "),
+                    "lss": s_tel["lss_mean"],
+                    "alpha_fast": s_tel["alpha_fast_mean"],
+                    "alpha_slow": s_tel["alpha_slow_mean"],
+                    "m_fast_norm": s_tel["m_fast_norm"],
+                    "m_slow_norm": s_tel["m_slow_norm"],
+                    "trig_mid": s_tel["trig_mid_layers"],
+                    "trig_low": s_tel["trig_low_layers"],
+                    "cms_energy_share": s_tel["cms_energy_share"],
+                }
+                if b_tel is not None:
+                    entry["baseline_lss"] = b_tel["lss_mean"]
+                    entry["baseline_alpha_fast"] = b_tel["alpha_fast_mean"]
+                    entry["baseline_m_fast_norm"] = b_tel["m_fast_norm"]
+                    entry["baseline_m_slow_norm"] = b_tel["m_slow_norm"]
+                trace_blocks.append(entry)
+
+        return {
+            "available": True,
+            "doc_name": doc_name,
+            "checkpoint": self._checkpoint_name,
+            "baseline_checkpoint": self._baseline_ckpt_name if has_base else None,
+            "device": "CUDA" if use_amp else ("CPU-INT8" if self._quantized_int8 else "CPU"),
+            "trace_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "blocks": trace_blocks,
+        }

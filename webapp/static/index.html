@@ -335,10 +335,17 @@
           <button type="button" class="rq3-mode-btn active" role="tab" data-mode="hybrid_sa_cms"
             title="Bộ nhớ đa thang SA-CMS + trích dẫn Mức 0 + từ chối khi thiếu chứng cứ">Hybrid SA-CMS + RAG</button>
           <span class="rq3-divider" aria-hidden="true"></span>
-          <button id="webSearchToggleBtn" type="button" class="web-toggle-btn active" aria-pressed="true"
-            title="Tra Web khi câu hỏi nằm ngoài tài liệu">
+          <button id="arenaRunBtn" type="button" class="rq3-mode-btn"
+            title="Chạy so sánh trực tiếp 3 cột (Flat RAG vs BaselineHOPE vs Struct-HOPE+SA-CMS) 100% offline">Arena 3 cột</button>
+          <button id="conflictAuditBtn" type="button" class="rq3-mode-btn"
+            title="Quét tự động mâu thuẫn số liệu & điều khoản giữa các tài liệu đang bật">Kiểm toán Mâu thuẫn</button>
+          <button id="exportAuditBtn" type="button" class="rq3-mode-btn"
+            title="Tải xuống báo cáo kiểm toán phiên chat (.md) kèm trích dẫn & telemetry">Xuất .md</button>
+          <span class="rq3-divider" aria-hidden="true"></span>
+          <button id="webSearchToggleBtn" type="button" class="web-toggle-btn" aria-pressed="false"
+            title="Mặc định Air-Gap 100% ngoại tuyến (NĐ 13/2023/NĐ-CP). Bấm để mở Tra Web khi cần.">
             <span class="web-toggle-dot"></span>
-            <span id="webSearchToggleLabel">Tra Web: Bật</span>
+            <span id="webSearchToggleLabel">Tra Web: Tắt (Air-Gap)</span>
           </button>
         </div>
 
@@ -594,6 +601,13 @@
         <div id="gateInsightText" class="gate-insight">
           Gửi câu hỏi để xem phân bổ kích hoạt cổng giữa chi tiết cục bộ (g₁) và tổng hợp toàn bài (g₃).
         </div>
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <button id="runOscilloscopeBtn" class="mini-action-btn primary" type="button"
+            title="Chạy Struct-HOPE 15.16M qua từng khối văn bản để vẽ LSS Heatmap & Memory Reset Timeline">
+            <span>Oscilloscope XAI (LSS)</span>
+          </button>
+        </div>
+        <div id="oscilloscopeBox" class="self-study-list hidden" style="max-height:175px;margin-top:6px;"></div>
       </section>
 
       <!-- 2. Level-0 Storage Telemetry & Version Snapshots -->
@@ -633,7 +647,7 @@
     </aside>
   </div>
 
-  <script src="/static/app.js?v=15"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 
 </html>
