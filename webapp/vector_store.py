@@ -30,29 +30,56 @@ def _normalize_for_embed(text: str) -> str:
 def embed_text_local(text: str, dim: int = 384) -> np.ndarray:
     """
     Deterministic CPU-only bilingual (VI + EN) dense embedding (dim=384, L2-normalized float32).
-    Combines word unigrams/bigrams + character 3-grams via signed feature hashing (0 MB VRAM).
+    Uses dual-accent words + bigrams + downweighted (0.2x) char 3-grams with sublinear TF capping
+    to minimize hash collisions across 8-20+ multi-document collections (0 MB VRAM).
     """
     vec = np.zeros(dim, dtype=np.float32)
+    raw_low = unicodedata.normalize("NFC", (text or "").lower())
     norm = _normalize_for_embed(text)
     if not norm:
         return vec
 
     words = re.findall(r"[a-z0-9]+", norm)
-    feats: List[str] = []
-    for w in words:
-        feats.append(f"w:{w}")
-        if len(w) >= 4:
-            for i in range(len(w) - 2):
-                feats.append(f"c:{w[i : i + 3]}")
-    for i in range(len(words) - 1):
-        feats.append(f"b:{words[i]}_{words[i + 1]}")
+    accent_words = re.findall(r"[^\W_]{2,}", raw_low)
 
-    for feat in feats:
+    feat_weights: Dict[str, float] = {}
+    tf_cap: Dict[str, int] = {}
+
+    for w in words:
+        if len(w) < 2 and not w.isdigit():
+            continue
+        c = tf_cap.get(w, 0) + 1
+        tf_cap[w] = c
+        if c <= 3:
+            key = f"w:{w}"
+            feat_weights[key] = feat_weights.get(key, 0.0) + (1.0 / (1.0 + 0.5 * (c - 1)))
+        if c == 1 and len(w) >= 5:
+            for i in range(len(w) - 2):
+                ck = f"c:{w[i : i + 3]}"
+                feat_weights[ck] = feat_weights.get(ck, 0.0) + 0.20
+
+    # Preserve exact Vietnamese diacritics (e.g. bán vs bản vs bàn) at 0.85 weight
+    ac_cap: Dict[str, int] = {}
+    for aw in accent_words:
+        if aw.isascii():
+            continue
+        c = ac_cap.get(aw, 0) + 1
+        ac_cap[aw] = c
+        if c <= 2:
+            ak = f"a:{aw}"
+            feat_weights[ak] = feat_weights.get(ak, 0.0) + 0.85
+
+    for i in range(len(words) - 1):
+        bk = f"b:{words[i]}_{words[i + 1]}"
+        if bk not in feat_weights:
+            feat_weights[bk] = 1.15
+
+    for feat, wgt in feat_weights.items():
         h = hashlib.blake2b(feat.encode("utf-8"), digest_size=8).digest()
         val = int.from_bytes(h, "little")
         idx = val % dim
         sign = 1.0 if ((val >> 63) & 1) == 0 else -1.0
-        vec[idx] += sign
+        vec[idx] += sign * wgt
 
     nrm = float(np.linalg.norm(vec))
     if nrm > 1e-8:

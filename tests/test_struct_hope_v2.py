@@ -282,3 +282,84 @@ def test_cpu_portability_boilerplate_filter_and_textrank_mmr(tmp_path: Path):
     tr = _textrank_scores(e)
     sel = _mmr_select(e, np.array([0.9, 0.8, 0.7, 0.6], dtype=np.float32), k=3)
     assert len(tr) == 4 and sel == [0, 1, 2]
+
+
+def test_folder_batch_upload_multidoc_quota_ooxml_and_lazy_lru(tmp_path: Path):
+    import zipfile
+    from webapp.doc_parser import extract_docx_text
+    from webapp.rag_engine import DocumentRAGEngine
+
+    # 1. Recursive OOXML: verify w:sdt (Content Control), w:txbxContent (TextBox) & table extraction
+    docx_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body>'
+        '<w:p><w:r><w:t>CHƯƠNG 1: TỔNG QUAN</w:t></w:r></w:p>'
+        '<w:sdt><w:sdtContent><w:p><w:r><w:t>Nội dung nằm trong Content Control quan trọng.</w:t></w:r></w:p></w:sdtContent></w:sdt>'
+        '<w:p><w:r><w:drawing><w:txbxContent><w:p><w:r><w:t>Ghi chú nằm trong TextBox sơ đồ hệ thống.</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r></w:p>'
+        '<w:tbl>'
+        '<w:tr><w:tc><w:p><w:r><w:t>Mô hình</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Độ chính xác</w:t></w:r></w:p></w:tc></w:tr>'
+        '<w:tr><w:tc><w:p><w:r><w:t>Struct-HOPE</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>94.5%</w:t></w:r></w:p></w:tc></w:tr>'
+        '</w:tbl>'
+        '</w:body></w:document>'
+    )
+    sample_docx = tmp_path / "complex_ooxml.docx"
+    with zipfile.ZipFile(sample_docx, "w") as zf:
+        zf.writestr("word/document.xml", docx_xml.encode("utf-8"))
+
+    extracted, _ = extract_docx_text(sample_docx)
+    assert "Content Control quan trọng" in extracted
+    assert "TextBox sơ đồ hệ thống" in extracted
+    assert "Struct-HOPE" in extracted and "94.5%" in extracted
+
+    # 2. Folder batch upload (8 files across subfolders + temp lock file skipped + no basename overwrite)
+    eng = DocumentRAGEngine(workspace_root=tmp_path / "ws")
+    batch_items = [
+        ("folderA/~$locked.docx", b"temp lock"),
+        ("folderA/Thumbs.db", b"junk"),
+    ]
+    for i in range(1, 9):
+        sub = "sub1" if i <= 4 else "sub2"
+        # Deliberately reuse same filename across subfolders for i=1 and i=5 to verify collision-free keys
+        fname = "report.md" if i in (1, 5) else f"doc_{i}.md"
+        body = (
+            f"# Tài liệu số {i}\n\n"
+            f"## Chương 1: Kết quả thực nghiệm nhóm {i}\n"
+            f"Hệ thống quản lý tài liệu số {i} đạt hiệu năng tối ưu với độ trễ {10 + i}ms trên tập kiểm thử.\n"
+        )
+        batch_items.append((f"BaoCao/{sub}/{fname}", body.encode("utf-8")))
+
+    res_batch = eng.upload_documents_batch(batch_items)
+    assert res_batch["uploaded_count"] == 8
+    assert res_batch["skipped_count"] == 2
+
+    # 2-Stage Multi-Doc Quota: overview query must return citations spanning multiple uploaded docs, not just 1
+    uploaded_ids = [d["doc_id"] for d in res_batch["uploaded"]]
+    cits = eng.retrieve("tóm tắt kết quả thực nghiệm hệ thống quản lý tài liệu", top_k=5, active_doc_ids=uploaded_ids)
+    distinct_docs = {c["doc_id"] for c in cits}
+    assert len(distinct_docs) >= 4, f"Expected multi-doc diversity across 8 files, got {len(distinct_docs)}"
+
+    # 3. Lazy LRU DocumentMemoryBank + Per-Document Summary across 6 docs (max LRU = 4)
+    tok = StructBPETokenizer.load(TOK_PATH)
+    torch.manual_seed(33)
+    model = _tiny_model(tok).eval()
+    doc_eng = StructHopeDocEngine(model=model, tokenizer=tok, device=torch.device("cpu"), chunk_size=256)
+    bank = DocumentMemoryBank(tmp_path / "lazy_bank", doc_eng)
+    md_paths = []
+    for i in range(1, 7):
+        p = tmp_path / f"multi_{i}.md"
+        p.write_text(
+            f"# Báo cáo {i}\n\n## Chương 1: Nội dung {i}\n"
+            f"Báo cáo số {i} trình bày giải pháp tối ưu bộ nhớ phân cấp cho dữ liệu học thuật tiếng Việt. "
+            f"Kết quả thực nghiệm của báo cáo số {i} xác nhận độ ổn định cao và không mất dữ liệu.\n",
+            encoding="utf-8",
+        )
+        md_paths.append(p)
+    bank.add_documents_batch(md_paths, consolidation_passes=1, max_block_tokens=256, overlap_tokens=32)
+    assert len(bank.list_grouped_documents()) == 6
+    assert len(bank._state_lru) <= bank._max_lru_docs
+
+    # Multi-doc summary must represent ALL 6 documents (not drop half via global 12-section cap)
+    out_sum, _ = bank.summarize_hierarchical(max_sections=12)
+    for i in range(1, 7):
+        assert f"multi_{i}.md" in out_sum["answer"], f"Missing multi_{i}.md in multi-doc summary"

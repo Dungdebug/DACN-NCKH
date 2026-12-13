@@ -287,27 +287,47 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             parts.append(f"### Tóm tắt chính `[{primary['index']}]`")
             parts.append(" ".join(lead_sents))
 
+        matched_docs = list(dict.fromkeys(c["doc_name"] for c in citations))
+        max_cits = min(15, max(5, 2 * len(matched_docs)))
         detail_bullets: List[str] = []
         seen_sections: set = set()
-        for c in citations[:5]:
-            sents = _filter_unique(self.extract_best_sentences(c["text"], q_tokens, max_items=2))
-            if not sents:
-                continue
-            excerpt = " ".join(sents)
-            sec_key = (c["doc_name"], c["section"])
-            if sec_key in seen_sections:
-                detail_bullets.append(f"- `[{c['index']}]`: {excerpt}")
-            else:
-                seen_sections.add(sec_key)
-                pg = c.get("page_number")
-                pg_tag = f" • Trang {pg}" if pg else ""
-                detail_bullets.append(
-                    f"- **{c['section']}** (*{c['doc_name'].split(' (')[0]}{pg_tag}*) `[{c['index']}]`: {excerpt}"
-                )
+        if len(matched_docs) >= 2:
+            # Group multi-document evidence cleanly by document so every matched file is represented
+            by_doc: Dict[str, List[Dict[str, Any]]] = {}
+            for c in citations[:max_cits]:
+                by_doc.setdefault(c["doc_name"], []).append(c)
+            for d_name, d_cits in by_doc.items():
+                short_d = d_name.split(" (")[0]
+                d_lines: List[str] = []
+                for c in d_cits:
+                    sents = _filter_unique(self.extract_best_sentences(c["text"], q_tokens, max_items=2))
+                    if not sents:
+                        continue
+                    pg = c.get("page_number")
+                    pg_tag = f" • Trang {pg}" if pg else ""
+                    d_lines.append(f"- **{c['section']}**{pg_tag} `[{c['index']}]`: {' '.join(sents)}")
+                if d_lines:
+                    parts.append(f"### Tài liệu: {short_d}\n" + "\n".join(d_lines))
+        else:
+            for c in citations[:max_cits]:
+                sents = _filter_unique(self.extract_best_sentences(c["text"], q_tokens, max_items=2))
+                if not sents:
+                    continue
+                excerpt = " ".join(sents)
+                sec_key = (c["doc_name"], c["section"])
+                if sec_key in seen_sections:
+                    detail_bullets.append(f"- `[{c['index']}]`: {excerpt}")
+                else:
+                    seen_sections.add(sec_key)
+                    pg = c.get("page_number")
+                    pg_tag = f" • Trang {pg}" if pg else ""
+                    detail_bullets.append(
+                        f"- **{c['section']}** (*{c['doc_name'].split(' (')[0]}{pg_tag}*) `[{c['index']}]`: {excerpt}"
+                    )
 
-        if detail_bullets:
-            parts.append("### Chi tiết trích xuất từ tài liệu")
-            parts.append("\n".join(detail_bullets))
+            if detail_bullets:
+                parts.append("### Chi tiết trích xuất từ tài liệu")
+                parts.append("\n".join(detail_bullets))
 
         parts.append(
             f"> *Ghi chú: Câu trả lời được tổng hợp hoàn toàn từ **{len(citations)} đoạn trích** trong kho tài liệu "

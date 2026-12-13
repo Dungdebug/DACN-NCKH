@@ -313,8 +313,6 @@ class SQLiteStorageL0:
         if user_id is not None:
             clauses.append("user_id = ?")
             params.append(int(user_id))
-        else:
-            clauses.append("user_id IS NULL")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(max(1, min(int(limit), 200)))
         with self._connect() as conn:

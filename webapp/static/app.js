@@ -35,6 +35,8 @@ const chatHistoryList = $("chatHistoryList");
 const docList = $("docList");
 const docCountBadge = $("docCountBadge");
 const sidebarUploadBtn = $("sidebarUploadBtn");
+const sidebarFolderBtn = $("sidebarFolderBtn");
+const folderInput = $("folderInput");
 const clearAllDocsBtn = $("clearAllDocsBtn");
 const restoreDocsBtn = $("restoreDocsBtn");
 const hwStatusText = $("hwStatusText");
@@ -564,40 +566,149 @@ restoreDocsBtn.addEventListener("click", async () => {
   }
 });
 
-async function handleUploadFiles(files) {
-  if (!files || files.length === 0) return;
-  for (const file of files) {
+const SUPPORTED_UPLOAD_EXTS = new Set([".pdf", ".docx", ".doc", ".md", ".txt", ".json", ".csv"]);
+
+function isValidUploadFile(file) {
+  if (!file || !file.name) return false;
+  const base = file.name.split("/").pop().split("\\").pop();
+  if (!base || base.startsWith("~$") || base.startsWith(".") || base.toLowerCase() === "thumbs.db") return false;
+  const dot = base.lastIndexOf(".");
+  if (dot < 0) return false;
+  return SUPPORTED_UPLOAD_EXTS.has(base.slice(dot).toLowerCase());
+}
+
+async function collectFilesFromDataTransfer(dataTransfer) {
+  const collected = [];
+  const items = dataTransfer?.items ? Array.from(dataTransfer.items) : [];
+  const entries = items
+    .map((it) => (typeof it.webkitGetAsEntry === "function" ? it.webkitGetAsEntry() : null))
+    .filter(Boolean);
+
+  if (entries.length > 0) {
+    const readAllEntries = (dirReader) =>
+      new Promise((resolve) => {
+        const all = [];
+        const step = () => {
+          dirReader.readEntries(
+            (batch) => {
+              if (!batch || batch.length === 0) resolve(all);
+              else {
+                all.push(...batch);
+                step();
+              }
+            },
+            () => resolve(all)
+          );
+        };
+        step();
+      });
+
+    const walk = async (entry, prefix = "") => {
+      if (entry.isFile) {
+        await new Promise((resolve) => {
+          entry.file(
+            (f) => {
+              const rel = prefix ? `${prefix}/${f.name}` : f.name;
+              collected.push({ file: f, relPath: rel });
+              resolve();
+            },
+            () => resolve()
+          );
+        });
+      } else if (entry.isDirectory) {
+        const sub = await readAllEntries(entry.createReader());
+        const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+        for (const child of sub) {
+          await walk(child, nextPrefix);
+        }
+      }
+    };
+
+    for (const ent of entries) {
+      await walk(ent, "");
+    }
+    return collected;
+  }
+
+  for (const f of Array.from(dataTransfer?.files || [])) {
+    collected.push({ file: f, relPath: f.webkitRelativePath || f.name });
+  }
+  return collected;
+}
+
+async function handleUploadFiles(filesOrItems) {
+  if (!filesOrItems || filesOrItems.length === 0) return;
+  const rawList = Array.from(filesOrItems).map((item) =>
+    item && item.file ? item : { file: item, relPath: item.webkitRelativePath || item.name }
+  );
+  const valid = rawList.filter((it) => isValidUploadFile(it.file));
+  const ignoredCount = rawList.length - valid.length;
+  if (valid.length === 0) {
+    showToast("Không có tệp hợp lệ (.pdf, .docx, .doc, .md, .txt, .json, .csv) trong lựa chọn.");
+    return;
+  }
+
+  // Batch upload (single index rebuild on server — fast & collision-free for folders of 8-20+ files)
+  if (valid.length >= 2 || valid.some((v) => v.relPath.includes("/"))) {
+    showToast(`Đang nạp lô ${valid.length} tài liệu (bỏ qua ${ignoredCount} tệp tạm/không hỗ trợ)...`);
     const fd = new FormData();
-    fd.append("file", file);
-    showToast(`Đang nạp tài liệu "${file.name}"...`);
+    valid.forEach((it) => {
+      fd.append("files", it.file, it.file.name);
+      fd.append("relative_paths", it.relPath);
+    });
     try {
-      const res = await fetch("/api/documents/upload", { method: "POST", body: fd });
+      const res = await fetch("/api/documents/upload-batch", { method: "POST", body: fd });
       const data = await res.json();
       if (!res.ok) {
-        showToast(`Lỗi: ${data.detail || "Không thể tải lên"}`);
+        showToast(`Lỗi nạp thư mục: ${data.detail || "Không thể tải lên"}`);
       } else {
-        const warns = data.warnings || data.document?.warnings || [];
-        if (warns.length > 0) {
-          showToast(`Đã nạp "${data.document.name}" (${data.document.num_chunks} đoạn) — Cảnh báo: ${warns[0]}`);
-        } else {
-          showToast(`Đã nạp "${data.document.name}" (${data.document.num_chunks} đoạn)`);
-        }
+        showToast(`Đã nạp xong ${data.uploaded_count}/${valid.length} tài liệu (${data.total_chunks} đoạn).`);
         await fetchHealthAndDocs();
       }
     } catch {
-      showToast(`Lỗi mạng khi tải "${file.name}"`);
+      showToast("Lỗi mạng khi nạp thư mục tài liệu.");
     }
+    return;
+  }
+
+  const single = valid[0];
+  const fd = new FormData();
+  fd.append("file", single.file);
+  showToast(`Đang nạp tài liệu "${single.file.name}"...`);
+  try {
+    const res = await fetch("/api/documents/upload", { method: "POST", body: fd });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(`Lỗi: ${data.detail || "Không thể tải lên"}`);
+    } else {
+      const warns = data.warnings || data.document?.warnings || [];
+      if (warns.length > 0) {
+        showToast(`Đã nạp "${data.document.name}" (${data.document.num_chunks} đoạn) — Cảnh báo: ${warns[0]}`);
+      } else {
+        showToast(`Đã nạp "${data.document.name}" (${data.document.num_chunks} đoạn)`);
+      }
+      await fetchHealthAndDocs();
+    }
+  } catch {
+    showToast(`Lỗi mạng khi tải "${single.file.name}"`);
   }
 }
 
 attachBtn.addEventListener("click", () => fileInput.click());
 sidebarUploadBtn.addEventListener("click", () => fileInput.click());
+if (sidebarFolderBtn && folderInput) {
+  sidebarFolderBtn.addEventListener("click", () => folderInput.click());
+  folderInput.addEventListener("change", () => {
+    handleUploadFiles(folderInput.files);
+    folderInput.value = "";
+  });
+}
 fileInput.addEventListener("change", () => {
   handleUploadFiles(fileInput.files);
   fileInput.value = "";
 });
 
-// Drag & Drop across entire window
+// Drag & Drop across entire window (supports recursive folder drop!)
 let dragDepth = 0;
 window.addEventListener("dragenter", (e) => {
   e.preventDefault();
@@ -609,12 +720,13 @@ window.addEventListener("dragleave", () => {
   dragDepth = Math.max(0, dragDepth - 1);
   if (dragDepth === 0) dropOverlay.classList.add("hidden");
 });
-window.addEventListener("drop", (e) => {
+window.addEventListener("drop", async (e) => {
   e.preventDefault();
   dragDepth = 0;
   dropOverlay.classList.add("hidden");
-  if (e.dataTransfer?.files?.length) {
-    handleUploadFiles(e.dataTransfer.files);
+  const collected = await collectFilesFromDataTransfer(e.dataTransfer);
+  if (collected.length > 0) {
+    handleUploadFiles(collected);
   }
 });
 

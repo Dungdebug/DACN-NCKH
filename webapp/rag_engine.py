@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+import hashlib
 import json
 import math
 import re
@@ -279,9 +280,31 @@ class DocumentRAGEngine:
                 idx += 1
             else:
                 paras = sec.split("\n\n")
+                # Split oversized Markdown tables by row groups while preserving table header on every piece
+                expanded_paras: List[str] = []
+                for p in paras:
+                    if "| :---" in p and len(p) > max_chars:
+                        t_lines = [ln for ln in p.splitlines() if ln.strip()]
+                        hdr_idx = next((i for i, ln in enumerate(t_lines) if "| :---" in ln), -1)
+                        if hdr_idx >= 1:
+                            hdr_block = "\n".join(t_lines[: hdr_idx + 1])
+                            row_buf: List[str] = [hdr_block]
+                            cur_len = len(hdr_block)
+                            for rln in t_lines[hdr_idx + 1 :]:
+                                if len(row_buf) > 1 and cur_len + len(rln) + 1 > max_chars:
+                                    expanded_paras.append("\n".join(row_buf))
+                                    row_buf = [hdr_block, rln]
+                                    cur_len = len(hdr_block) + len(rln) + 1
+                                else:
+                                    row_buf.append(rln)
+                                    cur_len += len(rln) + 1
+                            if len(row_buf) > 1:
+                                expanded_paras.append("\n".join(row_buf))
+                            continue
+                    expanded_paras.append(p)
                 buf = ""
                 sub_start = sec_start
-                for p in paras:
+                for p in expanded_paras:
                     if buf and len(buf) + len(p) + 2 > max_chars:
                         chunks.append(DocChunk(
                             chunk_id=f"{doc_id}_{idx}",
@@ -559,6 +582,85 @@ class DocumentRAGEngine:
     def _extract_file_text(cls, fpath: Path) -> str:
         text, _ = cls._extract_file_text_with_warnings(fpath)
         return text
+
+    def upload_documents_batch(
+        self,
+        items: List[Tuple[str, bytes]],
+    ) -> Dict[str, Any]:
+        """
+        Batch-ingests multiple files (e.g. a whole folder of 8-20+ Word/PDF docs):
+        - Skips temporary Word lock files (`~$*`), dotfiles, and `Thumbs.db`
+        - Preserves relative folder display path without basename overwrite collisions
+        - Rebuilds/updates BM25 + Vector + SA-CMS index ONCE at the end of the batch
+        """
+        uploaded: List[Dict[str, Any]] = []
+        skipped: List[Dict[str, str]] = []
+        all_new_chunks: List[DocChunk] = []
+
+        with self.cms_memory.lock:
+            for raw_rel_name, content_bytes in items:
+                rel_norm = (raw_rel_name or "").replace("\\", "/").strip("/")
+                base_name = Path(rel_norm).name if rel_norm else ""
+                if not base_name or base_name.startswith("~$") or base_name.startswith(".") or base_name.lower() == "thumbs.db":
+                    skipped.append({"file": raw_rel_name, "reason": "Tệp tạm/ẩn hệ thống"})
+                    continue
+                ext = Path(base_name).suffix.lower()
+                if ext not in (".pdf", ".docx", ".doc", ".txt", ".md", ".json", ".csv"):
+                    skipped.append({"file": raw_rel_name, "reason": f"Định dạng '{ext}' không hỗ trợ"})
+                    continue
+                if len(content_bytes) > 25 * 1024 * 1024:
+                    skipped.append({"file": raw_rel_name, "reason": "Vượt quá 25 MB"})
+                    continue
+
+                safe_base = re.sub(r"[^a-zA-Z0-9._\-\u00C0-\u024F\u1E00-\u1EFF ]+", "_", base_name).strip()
+                if not safe_base:
+                    safe_base = f"document_{uuid.uuid4().hex[:6]}{ext or '.txt'}"
+                h8 = hashlib.sha1(f"{rel_norm}:{len(content_bytes)}".encode("utf-8")).hexdigest()[:8]
+                stored_name = f"{h8}_{safe_base}"
+                dest = self.uploads_dir / stored_name
+                dest.write_bytes(content_bytes)
+
+                try:
+                    text, warnings = self._extract_file_text_with_warnings(dest)
+                except Exception as exc:
+                    dest.unlink(missing_ok=True)
+                    skipped.append({"file": raw_rel_name, "reason": f"Lỗi đọc tệp: {exc}"})
+                    continue
+
+                if not text.strip():
+                    dest.unlink(missing_ok=True)
+                    skipped.append({"file": raw_rel_name, "reason": "Không trích xuất được văn bản"})
+                    continue
+
+                display_name = rel_norm if "/" in rel_norm else safe_base
+                doc_id = f"upload_{h8}_{Path(safe_base).stem[:32]}"
+                has_md_headings = ext == ".md" or (
+                    ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", text))
+                )
+                before_count = len(self.chunks)
+                rec = self._add_document_from_text(
+                    doc_id=doc_id,
+                    name=display_name,
+                    source_path=f"webapp/uploads/{stored_name}",
+                    text=text,
+                    category="uploaded",
+                    is_markdown=has_md_headings,
+                    is_paper_pages=(ext == ".pdf"),
+                    warnings=warnings,
+                )
+                all_new_chunks.extend(self.chunks[before_count:])
+                uploaded.append(rec.to_dict())
+
+            if all_new_chunks:
+                self._index_incremental_chunks(all_new_chunks)
+
+        return {
+            "uploaded": uploaded,
+            "uploaded_count": len(uploaded),
+            "skipped": skipped,
+            "skipped_count": len(skipped),
+            "total_chunks": len(self.chunks),
+        }
 
     def upload_document(self, filename: str, content_bytes: bytes) -> DocumentRecord:
         safe_name = re.sub(r"[^a-zA-Z0-9._\-\u00C0-\u024F\u1E00-\u1EFF ]+", "_", filename).strip()
@@ -1116,14 +1218,14 @@ class DocumentRAGEngine:
 
         fused = sorted(bm25_map.values(), key=lambda x: x[0], reverse=True)
 
-        # Reranker: deduplicate near-identical chunks & diversify sections for `compare` queries
+        # Reranker: deduplicate near-identical chunks WITHIN the same document (never drop other docs!)
         reranked: List[Tuple[float, DocChunk]] = []
-        seen_tok_sets: List[set] = []
+        seen_tok_sets: Dict[str, List[set]] = {}
         seen_sections_cmp: Dict[str, int] = {}
         for sc, ch in fused:
             tok_set = set(ch.tokens)
             is_dup = False
-            for prev_t in seen_tok_sets:
+            for prev_t in seen_tok_sets.get(ch.doc_id, []):
                 if tok_set and prev_t:
                     jacc = len(tok_set & prev_t) / max(1, len(tok_set | prev_t))
                     if jacc >= 0.85:
@@ -1140,8 +1242,42 @@ class DocumentRAGEngine:
                 if cnt >= 2:
                     adj_sc *= 0.65
                 seen_sections_cmp[ch.section] = cnt + 1
-            seen_tok_sets.append(tok_set)
+            seen_tok_sets.setdefault(ch.doc_id, []).append(tok_set)
             reranked.append((adj_sc, ch))
+
+        # 2-Stage Multi-Doc Quota Reranking: prevent 1 verbose document from starving 7-19 other files
+        def _select_multidoc_top(candidates: List[Tuple[float, DocChunk]], base_k: int) -> List[Tuple[float, DocChunk]]:
+            if not candidates:
+                return []
+            doc_buckets: Dict[str, List[Tuple[float, DocChunk]]] = {}
+            for sc, ch in candidates:
+                doc_buckets.setdefault(ch.doc_id, []).append((sc, ch))
+            if len(doc_buckets) <= 1:
+                return candidates[:base_k]
+            # Stage 1: rank matched documents by their strongest hit (keep up to 8 relevant docs)
+            doc_ranked = sorted(
+                doc_buckets.items(),
+                key=lambda kv: kv[1][0][0],
+                reverse=True,
+            )
+            best_doc_score = doc_ranked[0][1][0][0]
+            min_doc_ratio = 0.28 if (wants_all or qa_info["is_compare"]) else 0.45
+            selected_docs = [
+                (did, chs)
+                for did, chs in doc_ranked[:8]
+                if chs[0][0] >= best_doc_score * min_doc_ratio
+            ] or doc_ranked[:1]
+            # Stage 2: allocate per-document quota (at least 2 chunks per matched doc when multi-doc)
+            eff_k = min(15, max(base_k, 2 * len(selected_docs))) if (wants_all or qa_info["is_compare"] or len(selected_docs) >= 3) else base_k
+            per_doc_quota = max(2, math.ceil(eff_k / max(1, len(selected_docs))))
+            picked: List[Tuple[float, DocChunk]] = []
+            # Round-robin pick 1st best from each matched doc, then 2nd, etc.
+            for slot in range(per_doc_quota):
+                for _, chs in selected_docs:
+                    if slot < len(chs) and len(picked) < eff_k:
+                        picked.append(chs[slot])
+            picked.sort(key=lambda x: x[0], reverse=True)
+            return picked[:eff_k]
 
         reranked.sort(key=lambda x: x[0], reverse=True)
 
@@ -1226,7 +1362,13 @@ class DocumentRAGEngine:
                             best_sec_score = sc
                             best_sec_key = (ch.doc_id, ch.section)
                             best_sec_id = ch.section_id
-                if best_sec_key is not None and (cov_trigger := (best_sec_score >= 0.85 or qa_info["is_section_list"] or qa_info["is_overview"] or any(w in norm_query for w in ("phan ", "muc ", "chuong ", "section ", "la gi")))):
+                # Do NOT lock onto 1 single doc via Subtree Expansion when summarizing across multiple active docs
+                multi_doc_overview = len(allowed_ids) >= 2 and (wants_all or qa_info["is_overview"]) and not chap_nums
+                if (
+                    not multi_doc_overview
+                    and best_sec_key is not None
+                    and (best_sec_score >= 0.85 or qa_info["is_section_list"] or qa_info["is_overview"] or any(w in norm_query for w in ("phan ", "muc ", "chuong ", "section ", "la gi")))
+                ):
                     exact_sec_chunks: List[Tuple[float, DocChunk]] = []
                     for ch in self.chunks:
                         if ch.doc_id != best_sec_key[0]:
@@ -1247,9 +1389,9 @@ class DocumentRAGEngine:
                             top = exact_sec_chunks[:12]
                         matched_section_exact = True
                     else:
-                        top = reranked[:top_k]
+                        top = _select_multidoc_top(reranked, top_k)
                 else:
-                    top = reranked[:top_k]
+                    top = _select_multidoc_top(reranked, top_k)
         max_s = top[0][0] if top else 1.0
 
         results = []
@@ -1576,6 +1718,47 @@ class DocumentRAGEngine:
             if active_doc_ids is not None
             else {d.doc_id for d in self.documents.values() if d.enabled}
         )
+
+        # --- RQ3 Mode 0: Full Context (explicit baseline mode preserved for RQ3 evaluation & tests) ---
+        if norm_mode == "full_context":
+            full_chunks = [ch for ch in self.chunks if ch.doc_id in allowed_ids]
+            full_text = "\n\n".join(f"[{ch.section}]\n{ch.text}" for ch in full_chunks)[:14000]
+            q_tokens = set(expand_query_tokens(retrieval_query))
+            min_hits = 2 if len(q_tokens) >= 2 else 1
+            best_chunk_hits = max(
+                (sum(1 for t in q_tokens if t in ch.token_counts) for ch in full_chunks),
+                default=0,
+            )
+            has_content_match = bool(q_tokens) and best_chunk_hits >= min_hits
+            citations = self.retrieve(query=retrieval_query, top_k=min(5, top_k), active_doc_ids=active_doc_ids) if has_content_match else []
+            refused_fc = False
+            if not full_chunks:
+                answer = "Không có tài liệu nào đang bật để nạp vào Full Context."
+                refused_fc = True
+            elif not has_content_match:
+                refused_fc = True
+                answer = (
+                    "### Từ chối trả lời (Không tìm thấy nội dung liên quan trong tài liệu)\n\n"
+                    "Không có đoạn nào trong các tài liệu đang bật khớp đủ ngữ cảnh cho câu hỏi này."
+                )
+            else:
+                extracted = self.synthesizer.extract_best_sentences(full_text, q_tokens, max_items=5)
+                bullets = "\n".join(f"- {s}" for s in extracted) if extracted else full_text[:600]
+                answer = (
+                    f"### [Full Context] Đọc toàn văn trực tiếp ({len(full_text):,} ký tự / {len(full_chunks)} đoạn)\n\n"
+                    f"{bullets}\n\n"
+                    f"> *Chế độ Full Context (RQ3): nạp thẳng toàn bộ văn bản vào cửa sổ ngữ cảnh mà không lọc qua nhánh RAG chọn lọc.*"
+                )
+            gates = self._compute_gate_activations(query, citations, mode="full_context")
+            telemetry = {
+                "engine": "Full Context Window (RQ3 Baseline)",
+                "mode": "full_context",
+                "refused": refused_fc,
+                "context_chars": len(full_text),
+                "retrieved_chunks": len(full_chunks),
+                "latency_sec": round(time.perf_counter() - t0, 3),
+            }
+            return {"answer": answer, "citations": citations, "telemetry": telemetry, "gate_activations": gates}
 
         # --- RQ3 Mode 1: Pure SA-CMS Memory (100% internal L2/L3 SA-CMS Memory, ZERO M0 RAG, ZERO external LLM) ---
         if norm_mode == "pure_sa_cms":
