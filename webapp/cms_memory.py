@@ -94,7 +94,7 @@ class QueryUnderstanding:
         if not text:
             return []
         entities: List[str] = []
-        # Match acronyms / technical names (HOPE, SA-CMS, SmolLM2-135M, BM25, Titans, React, Spring Boot)
+        # Match acronyms / technical names (HOPE, Struct-HOPE, SA-CMS, BM25, Titans, React, Spring Boot)
         for m in re.finditer(r"\b(?:[A-Z][A-Za-z0-9\-]{1,24}|[A-Z]{2,}[0-9\-]*)\b", text):
             cand = m.group(0).strip(".,:;!?()")
             if len(cand) >= 2 and cand not in _STOP_ENTITIES and not cand.isdigit():

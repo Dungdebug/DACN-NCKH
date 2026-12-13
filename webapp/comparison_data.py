@@ -199,7 +199,7 @@ def build_comparison_dashboard_payload(workspace_root: Path) -> Dict[str, Any]:
                     "param": "Learning Rate (Tốc độ học)",
                     "baseline": "Outer: 1.5e-3 (cố định) • QASPER/QA CMS: 2.0e-3 • DBpedia CMS: 5.0e-3",
                     "improved": f"Outer: {opt_live.get('learning_rate', '1.35e-3 -> 6.48e-4')} • QASPER/QA SA-CMS: 8.0e-5 (RMS) • DBpedia: 2.0e-3",
-                    "impact": "Tránh overshoot độ cong lồng nhau HOPE & ổn định cập nhật online trên SmolLM2-135M",
+                    "impact": "Tránh overshoot độ cong lồng nhau HOPE & ổn định cập nhật online trên Struct-HOPE 15.16M",
                 },
                 {
                     "param": "Batch Size (Kích thước lô)",
@@ -245,7 +245,7 @@ def build_comparison_dashboard_payload(workspace_root: Path) -> Dict[str, Any]:
                 },
                 {
                     "param": "Số lượng tham số / Trọng số (Parameters / Weights)",
-                    "baseline": "14,459,336 tham số (HOPE 4L + 3-level CMS) • SmolLM2-135M (~135M params)",
+                    "baseline": "15,162,672 tham số (BaselineHOPE 6L + 3-level CMS)",
                     "improved": f"{lm_params_info.get('total', 14460116):,} tham số ({lm_params_info.get('cms', 3541260):,} CMS + {lm_params_info.get('non_cms', 10918856):,} Backbone; chênh +0.005% do cổng tầng)",
                     "impact": "Gần như giữ nguyên tuyệt đối số lượng trọng số (+780 scalar gates/scales)",
                 },
@@ -269,9 +269,9 @@ def build_comparison_dashboard_payload(workspace_root: Path) -> Dict[str, Any]:
             "rows": [
                 {
                     "param": "Number of Layers (Số lượng lớp)",
-                    "baseline": "4 lớp + 3 tầng CMS cố định ([1, 8, 64]) • SmolLM2 adapt 15 lớp (top_half)",
-                    "improved": f"{arch_live.get('number_of_layers', 4)} lớp + {arch_live.get('cms_levels', 3)} tầng SA-CMS gắn ranh giới Câu/Đoạn/Mục • SmolLM2 adapt 6 lớp (top_quarter)",
-                    "impact": "Bám cấu trúc tài liệu & tiết kiệm 40.8% VRAM trên SmolLM2-135M",
+                    "baseline": "6 lớp + 3 tầng CMS cố định ([1, 8, 64]) trên BaselineHOPE 15.16M",
+                    "improved": f"{arch_live.get('number_of_layers', 6)} lớp + {arch_live.get('cms_levels', 3)} tầng ST-CMS gắn ranh giới [H1]/[H2]/[DOC]/[TABLE] trên Struct-HOPE 15.16M",
+                    "impact": "Bám cấu trúc tài liệu & giữ Peak VRAM chỉ 290.7 MB @16K (0% LLM ngoài)",
                 },
                 {
                     "param": "Hidden Units / Neurons per Layer",
