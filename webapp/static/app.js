@@ -436,7 +436,7 @@ async function fetchHealthAndDocs() {
       const vec = hData.storage_l0?.vector_store || {};
       const sql = hData.storage_l0?.sqlite || {};
       l0BackendBadge.textContent = vec.backend || "local";
-      const vecCount = vec.count ?? 0;
+      const vecCount = vec.indexed_passages ?? vec.count ?? 0;
       const vecDim = vec.dim ?? 384;
       const snapCount = sql.snapshots ?? 0;
       const msgCount = sql.chat_messages ?? 0;
