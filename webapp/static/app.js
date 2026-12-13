@@ -121,7 +121,7 @@ function syncWebToggleUI() {
   webSearchToggleBtn.classList.toggle("active", state.allowOnline);
   webSearchToggleBtn.setAttribute("aria-pressed", String(state.allowOnline));
   webSearchToggleBtn.title = "Tra Web khi câu hỏi nằm ngoài tài liệu";
-  webSearchToggleLabel.textContent = state.allowOnline ? "Tra Web: Bật" : "Tra Web: Tắt";
+  webSearchToggleLabel.textContent = state.allowOnline ? "Tra Web: Bật" : "Tra Web: Tắt (Air-Gap)";
 }
 
 function applyNetworkStatus(isOnline, notify = true) {
@@ -823,8 +823,8 @@ function renderMarkdown(md) {
       continue;
     }
 
-    // Headings
-    const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    // Headings (H1–H4)
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (hMatch) {
       const lvl = hMatch[1].length;
       out.push(`<h${lvl}>${renderInlineMarkdown(hMatch[2])}</h${lvl}>`);
@@ -1860,9 +1860,10 @@ function renderBenchmarkDashboard(data) {
       `;
     };
     let evalHtml = `<div class="ablation-item"><div class="ablation-top"><span class="ablation-name">Đánh giá Tổng hợp (--phase eval)</span><span class="kpi-status-badge">Chờ 100M</span></div><div class="ablation-desc">Chưa xuất struct_hope_eval_comparison.json.</div></div>`;
-    if (ev && ev.models) {
-      const eb = ev.models.baseline_hope || {};
-      const es = ev.models.struct_hope || {};
+    const evModels = ev?.models || ev?.table_1_main || null;
+    if (ev && evModels) {
+      const eb = evModels.baseline_hope || {};
+      const es = evModels.struct_hope || {};
       const lk = ev.leakage_audit || {};
       const pplDiff = eb.val_ppl && es.val_ppl ? (((es.val_ppl - eb.val_ppl) / eb.val_ppl) * 100).toFixed(2) : "—";
       evalHtml = `
@@ -1894,20 +1895,23 @@ function renderBenchmarkDashboard(data) {
     }
     let longCtxHtml = "";
     const ml = data.multidoc_longctx;
-    if (ml && ml.long_context_16k && ml.multidoc_streaming) {
+    const mc = ml?.multidoc_continual || null;
+    if (ml && ml.long_context_16k && mc) {
       const b16 = ml.long_context_16k.baseline_hope || {};
       const s16 = ml.long_context_16k.struct_hope || {};
-      const n16 = (ml.multidoc_streaming.results || []).find((r) => Number(r.n_docs) === 16);
+      const n16 = mc["16"] || mc[16] || null;
+      const n20 = mc["20"] || mc[20] || null;
       const bPpl16 = b16.buckets?.["8K-16K"]?.ppl ?? "—";
       const sPpl16 = s16.buckets?.["8K-16K"]?.ppl ?? "—";
-      const sNorm = s16.max_m_slow_norm ?? "—";
-      const em16 = n16 ? `${n16.struct_flat_em}% vs ${n16.baseline_flat_em}%` : "—";
-      const f116 = n16 ? `${n16.struct_flat_f1}% vs ${n16.baseline_flat_f1}%` : "—";
+      const sCos16 = s16.m_slow_cos_drift_16k != null ? `${s16.m_slow_cos_drift_16k} vs ${b16.m_slow_cos_drift_16k ?? "—"}` : (s16.m_slow_norm_max ?? "—");
+      const em16 = n16 ? `${n16.struct_flat_stream?.em_pct ?? "—"}% vs ${n16.baseline_flat_stream?.em_pct ?? "—"}%` : "—";
+      const route20 = n20?.struct_isolated_bank_384?.route_acc_pct != null ? `${n20.struct_isolated_bank_384.route_acc_pct}% (N=20)` : "—";
+      const bwt16 = n16 ? `+${n16.struct_flat_stream?.bwt_delta_nll ?? "—"} vs +${n16.baseline_flat_stream?.bwt_delta_nll ?? "—"}` : "—";
       longCtxHtml = `
         <div class="ablation-item">
           <div class="ablation-top">
             <span class="ablation-name">16K Long-Context &amp; Multi-Doc Streaming (GTX 1650 Ti)</span>
-            <span class="kpi-status-badge ok">5/5 Buckets Win</span>
+            <span class="kpi-status-badge ok">5/5 Buckets • Route@20 = 100%</span>
           </div>
           <div class="eval-mini-grid">
             <div class="eval-mini-cell">
@@ -1915,16 +1919,16 @@ function renderBenchmarkDashboard(data) {
               <div class="eval-mini-val delta-good">${sPpl16} vs ${bPpl16}</div>
             </div>
             <div class="eval-mini-cell">
-              <div class="eval-mini-lbl">Multi-Doc N=16 EM</div>
-              <div class="eval-mini-val delta-good">${em16}</div>
+              <div class="eval-mini-lbl">Multi-Doc N=16 EM • BWT ΔNLL</div>
+              <div class="eval-mini-val delta-good">${em16} • ${bwt16}</div>
             </div>
             <div class="eval-mini-cell">
-              <div class="eval-mini-lbl">Multi-Doc N=16 F1</div>
-              <div class="eval-mini-val delta-good">${f116}</div>
+              <div class="eval-mini-lbl">Struct-Bridge RRF Route Acc</div>
+              <div class="eval-mini-val delta-good">${route20}</div>
             </div>
             <div class="eval-mini-cell">
-              <div class="eval-mini-lbl">Elastic Anchor max ‖M_slow‖</div>
-              <div class="eval-mini-val">${sNorm} (Peak ${ml.peak_vram_mb ?? "—"} MB)</div>
+              <div class="eval-mini-lbl">cos(M_slow 16K) • Peak VRAM</div>
+              <div class="eval-mini-val delta-good">${sCos16} • ${ml.peak_vram_mb ?? "—"} MB</div>
             </div>
           </div>
         </div>
@@ -2009,10 +2013,16 @@ const exportAuditBtn = $("exportAuditBtn");
 const runOscilloscopeBtn = $("runOscilloscopeBtn");
 const oscilloscopeBox = $("oscilloscopeBox");
 
-function appendLocalReportToChat(userPrompt, mdContent, gateActivations = null) {
-  const sess = getActiveSession();
-  if (!sess) return;
-  if (sess.messages.length === 0) {
+function escapeMdCell(val) {
+  return String(val ?? "—").replace(/\|/g, "/").replace(/\r?\n+/g, " ").trim();
+}
+
+function appendLocalReportToChat(userPrompt, mdContent, gateActivations = null, latencySec = 0) {
+  if (state.activeView !== "chat") setActiveView("chat");
+  let sess = getActiveSession();
+  if (!sess) {
+    sess = createNewSession(userPrompt.slice(0, 46));
+  } else if (sess.messages.length === 0) {
     sess.title = userPrompt.slice(0, 46);
   }
   sess.messages.push({ role: "user", content: userPrompt });
@@ -2021,7 +2031,10 @@ function appendLocalReportToChat(userPrompt, mdContent, gateActivations = null) 
     content: mdContent,
     citations: [],
     gate_activations: gateActivations,
-    telemetry: { engine: "Struct-HOPE Competition Workbench (100% Air-Gapped)" },
+    telemetry: {
+      engine: "Struct-HOPE Competition Workbench (Air-Gapped)",
+      latency_sec: latencySec,
+    },
   });
   saveSessions();
   renderHistory();
@@ -2031,6 +2044,8 @@ function appendLocalReportToChat(userPrompt, mdContent, gateActivations = null) 
 
 if (conflictAuditBtn) {
   conflictAuditBtn.addEventListener("click", async () => {
+    if (conflictAuditBtn.disabled) return;
+    conflictAuditBtn.disabled = true;
     showToast("Đang quét mâu thuẫn số liệu & điều khoản giữa các tài liệu đang bật...");
     try {
       const res = await fetch("/api/documents/conflicts");
@@ -2041,22 +2056,31 @@ if (conflictAuditBtn) {
         md += "| Mức độ | Chủ đề | Tài liệu A | Tài liệu B |\n| :---: | :--- | :--- | :--- |\n";
         data.conflicts.forEach((cf) => {
           const sev = cf.severity === "high" ? "🔴 Cao" : "🟡 Trung bình";
-          md += `| ${sev} | **${cf.subject}** | **${cf.doc_a}** › *${cf.section_a}*: \`${cf.val_a}\` | **${cf.doc_b}** › *${cf.section_b}*: \`${cf.val_b}\` |\n`;
+          md += `| ${sev} | **${escapeMdCell(cf.subject)}** | **${escapeMdCell(cf.doc_a)}** › *${escapeMdCell(cf.section_a)}*: \`${escapeMdCell(cf.val_a)}\` | **${escapeMdCell(cf.doc_b)}** › *${escapeMdCell(cf.section_b)}*: \`${escapeMdCell(cf.val_b)}\` |\n`;
         });
       } else {
         md += "Không phát hiện mâu thuẫn số liệu hoặc điều khoản trái ngược giữa các tài liệu đang bật.";
       }
-      appendLocalReportToChat("Kiểm toán mâu thuẫn liên tài liệu (Mức 3 SA-CMS)", md);
+      appendLocalReportToChat(
+        "Kiểm toán mâu thuẫn liên tài liệu (Mức 3 SA-CMS)",
+        md,
+        null,
+        Number(((data.audit_ms || 0) / 1000).toFixed(3))
+      );
     } catch (err) {
       showToast(`Lỗi kiểm toán: ${err.message}`);
+    } finally {
+      conflictAuditBtn.disabled = false;
     }
   });
 }
 
 if (arenaRunBtn) {
   arenaRunBtn.addEventListener("click", async () => {
+    if (arenaRunBtn.disabled) return;
     const q = (promptInput?.value || "").trim() || "So sánh thông số và kết luận chính trong các tài liệu đang bật";
     const activeDocIds = state.documents.filter((d) => d.enabled).map((d) => d.doc_id);
+    arenaRunBtn.disabled = true;
     showToast("Đang chạy Live 3-Way Judge Arena (Flat RAG vs BaselineHOPE vs Struct-HOPE)...");
     try {
       const res = await fetch("/api/chat/arena", {
@@ -2076,20 +2100,30 @@ if (arenaRunBtn) {
         "",
         "| Tiêu chí | 1. Flat RAG (Chỉ Mức 0) | 2. BaselineHOPE 15.16M | 3. Struct-HOPE 15.16M + SA-CMS |",
         "| :--- | :--- | :--- | :--- |",
-        `| **Khóa nguồn / Chống nhiễu** | ${fl.distinct_docs} file lẫn nhau | Không ST-CMS / Không Elastic Anchor | **${(sh.citations || []).length} chứng cứ sạch • Refusal Guard Bật** |`,
-        `| **Tensor thật (LSS / ‖M_slow‖)** | Không có bộ nhớ Neural | ${bh.note || "—"} | **LSS=${shG.lss_context ?? "—"} • ‖M_slow‖=${shG.m_slow_norm ?? "—"} • Mid=${shG.trig_mid_layers ?? 0}/6, Low=${shG.trig_low_layers ?? 0}/6** |`,
+        `| **Khóa nguồn / Chống nhiễu** | ${fl.distinct_docs ?? 0} file lẫn nhau | Không ST-CMS / Không Elastic Anchor | **${(sh.citations || []).length} chứng cứ sạch • Refusal Guard Bật** |`,
+        `| **Tensor thật (LSS / ‖M_slow‖)** | Không có bộ nhớ Neural | ${escapeMdCell(bh.note || "—")} | **LSS=${shG.lss_context ?? "—"} • ‖M_slow‖=${shG.m_slow_norm ?? "—"} • Mid=${shG.trig_mid_layers ?? 0}/6, Low=${shG.trig_low_layers ?? 0}/6** |`,
         `| **Kiểm toán Mức 3** | Không hỗ trợ | Không hỗ trợ | **${ex.conflicts_count || 0} mâu thuẫn • ${ex.version_deltas_count || 0} Version-Delta** |`,
         "",
-        "#### Đáp án cột 3 — Struct-HOPE + SA-CMS:",
+        "#### Đáp án cột 3 — Struct-HOPE + SA-CMS",
         sh.answer || "",
         "",
-        "#### Đáp án cột 1 — Flat RAG (đối chứng):",
+        "#### Đáp án cột 1 — Flat RAG (đối chứng)",
         fl.answer || "",
       ].join("\n");
-      appendLocalReportToChat(`[Arena 3 cột] ${q}`, md, sh.gate_activations || null);
-      if (promptInput) promptInput.value = "";
+      appendLocalReportToChat(
+        `[Arena 3 cột] ${q}`,
+        md,
+        sh.gate_activations || null,
+        Number(((data.elapsed_ms || 0) / 1000).toFixed(3))
+      );
+      if (promptInput) {
+        promptInput.value = "";
+        autoResizeTextarea();
+      }
     } catch (err) {
       showToast(`Lỗi Arena: ${err.message}`);
+    } finally {
+      arenaRunBtn.disabled = false;
     }
   });
 }
@@ -2116,7 +2150,7 @@ if (runOscilloscopeBtn && oscilloscopeBox) {
           const bg = `rgba(239, 68, 68, ${(0.08 + (heat / 100) * 0.28).toFixed(2)})`;
           const baseCmp = b.baseline_m_slow_norm != null ? ` | Base ‖Ms‖=${b.baseline_m_slow_norm}` : "";
           return `
-            <div style="padding:6px 8px;border-radius:6px;margin-bottom:5px;background:${bg};border:1px solid var(--border-subtle);font-size:11px;line-height:1.35;">
+            <div style="padding:6px 8px;border-radius:6px;margin-bottom:5px;background:${bg};border:1px solid var(--border);font-size:11px;line-height:1.35;">
               <div style="display:flex;justify-content:space-between;font-weight:600;">
                 <span>#${b.index} ${escapeHtml(b.tag)} ${escapeHtml(b.section)}</span>
                 <span>LSS=${b.lss}</span>

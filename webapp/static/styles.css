@@ -629,10 +629,11 @@ button, select, textarea, input { font-family: inherit; }
 
 .md-content { font-size: 14px; line-height: 1.7; color: var(--text-primary); }
 .md-content > * + * { margin-top: 10px; }
-.md-content h1, .md-content h2, .md-content h3 { font-weight: 600; letter-spacing: -0.015em; line-height: 1.35; margin-top: 16px; }
+.md-content h1, .md-content h2, .md-content h3, .md-content h4 { font-weight: 600; letter-spacing: -0.015em; line-height: 1.35; margin-top: 14px; }
 .md-content h1 { font-size: 18px; }
 .md-content h2 { font-size: 16px; }
 .md-content h3 { font-size: 14.5px; }
+.md-content h4 { font-size: 13.5px; color: var(--accent); }
 .md-content ul, .md-content ol { padding-left: 20px; }
 .md-content li + li { margin-top: 4px; }
 .md-content blockquote {
@@ -739,17 +740,53 @@ button, select, textarea, input { font-family: inherit; }
   align-items: center;
 }
 
+.composer-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  width: 100%;
+}
+
 .rq3-mode-switcher {
   display: inline-flex;
   align-items: center;
   gap: 3px;
   padding: 3px;
-  margin-bottom: 10px;
   border-radius: var(--radius-pill);
   background: var(--bg-surface);
   border: 1px solid var(--border);
   flex-wrap: wrap;
   justify-content: center;
+}
+.competition-tools-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.tool-chip-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 11px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background var(--ease), color var(--ease), border-color var(--ease), opacity var(--ease);
+}
+.tool-chip-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+.tool-chip-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
 }
 .rq3-mode-btn {
   border: 1px solid transparent;
@@ -1323,8 +1360,8 @@ button, select, textarea, input { font-family: inherit; }
   gap: 8px;
   padding: 7px 8px;
   border-radius: 8px;
-  background: var(--surface-subtle, rgba(255, 255, 255, 0.03));
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
 }
 .snapshot-meta {
   min-width: 0;

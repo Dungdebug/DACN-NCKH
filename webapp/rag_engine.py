@@ -2269,8 +2269,13 @@ class DocumentRAGEngine:
         vec_hits = self.vector_store.search(query=query, top_k=3, allowed_doc_ids=allowed_ids)
         flat_ms = round((time.perf_counter() - t_flat0) * 1000.0, 2)
         if vec_hits:
+            def _clean_flat(s: str) -> str:
+                s = re.sub(r"```[\w-]*", "", s)
+                s = re.sub(r"(?m)^\s*#+\s*", "", s)
+                s = re.sub(r"\s+", " ", s).strip()
+                return s[:200]
             flat_lines = [
-                f"- **{h['doc_name'].split(' (')[0]}** › *{h['section']}* (cos={h['vector_score']:.2f}): {h['text'][:200].replace(chr(10), ' ')}..."
+                f"- **{h['doc_name'].split(' (')[0]}** › *{h['section']}* (cos={h['vector_score']:.2f}): {_clean_flat(h['text'])}..."
                 for h in vec_hits
             ]
             flat_ans = "### [Flat RAG • Chỉ Mức 0]\n\n" + "\n".join(flat_lines)
