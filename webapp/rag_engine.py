@@ -16,10 +16,11 @@ Features:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 import hashlib
 import json
 import math
@@ -71,8 +72,8 @@ STOPWORDS = {
     "which", "who", "when", "where", "why", "does", "do", "did", "have", "has", "had", "not",
     "but", "about", "into", "paper", "document", "section",
     "la", "cua", "va", "cac", "nhung", "trong", "cho", "voi", "mot", "duoc", "khong", "co", "hay",
-    "toi", "minh", "ban", "giup", "ve", "la gi", "nhu the nao", "nao", "bao nhieu", "ra sao", "tai sao",
-    "tai", "lieu", "bai", "bao", "nay", "kia", "tu",
+    "toi", "minh", "ban", "giup", "ve", "gi", "nhu", "nao", "nhieu", "sao", "de", "den", "khi",
+    "tai", "lieu", "bai", "nay", "kia", "tu",
 }
 
 
@@ -98,17 +99,33 @@ def tokenize(text: str) -> List[str]:
     return out
 
 
-def expand_query_tokens(query: str) -> List[str]:
+def tokenize_accent(text: str) -> Set[str]:
+    """Extracts NFC-normalized diacritic-bearing Vietnamese tokens (filtered by STOPWORDS)."""
+    low = unicodedata.normalize("NFC", (text or "").lower())
+    return {
+        w for w in re.findall(r"[^\W_]{2,}", low)
+        if not w.isascii() and strip_accents(w) not in STOPWORDS
+    }
+
+
+def make_bigrams(tokens: List[str]) -> Set[str]:
+    if len(tokens) < 2:
+        return set()
+    return {f"{tokens[i]}_{tokens[i + 1]}" for i in range(len(tokens) - 1)}
+
+
+def expand_query_tokens(query: str, include_ml_synonyms: bool = True) -> List[str]:
     base = tokenize(query)
     norm_q = strip_accents(query.lower())
     extra: List[str] = []
-    for vi_phrase, en_terms in VI_EN_SYNONYM_MAP.items():
-        if vi_phrase in norm_q:
-            for term in en_terms:
-                extra.extend(tokenize(term))
+    if include_ml_synonyms:
+        for vi_phrase, en_terms in VI_EN_SYNONYM_MAP.items():
+            if vi_phrase in norm_q:
+                for term in en_terms:
+                    extra.extend(tokenize(term))
     # Detect explicit Table N / Figure N / Eq N references and boost strongly
     for m in re.finditer(r"(?:table|bang)\s*(\d+)", norm_q):
-        extra.extend([f"table", m.group(1), f"table{m.group(1)}"])
+        extra.extend(["table", m.group(1), f"table{m.group(1)}"])
     for m in re.finditer(r"(?:figure|fig|hinh)\s*(\d+)", norm_q):
         extra.extend(["figure", m.group(1), f"figure{m.group(1)}"])
     for m in re.finditer(r"(?:eq|equation|cong thuc|phuong trinh)\.?\s*\(?(\d+)\)?", norm_q):
@@ -137,6 +154,12 @@ class DocChunk:
     start_position: int = 0
     end_position: int = 0
     embedding_id: str = ""
+    norm_text: str = ""
+    norm_section: str = ""
+    section_tokens: Set[str] = field(default_factory=set)
+    accent_tokens: Set[str] = field(default_factory=set)
+    bigrams: Set[str] = field(default_factory=set)
+    is_boilerplate: bool = False
 
     def __post_init__(self) -> None:
         if not self.embedding_id:
@@ -149,6 +172,20 @@ class DocChunk:
             self.parent_id = self.parent_section_id or self.section_id
         if not self.section_path:
             self.section_path = self.section
+        if not self.norm_section:
+            self.norm_section = strip_accents(self.section.lower())
+        if not self.norm_text:
+            self.norm_text = strip_accents(self.text.lower())
+        if not self.section_tokens:
+            self.section_tokens = set(tokenize(self.section))
+        if not self.accent_tokens:
+            self.accent_tokens = tokenize_accent(f"{self.section} {self.text}")
+        if not self.is_boilerplate:
+            self.is_boilerplate = (
+                "muc luc" in self.norm_section
+                or self.norm_text.count("....") >= 2
+                or is_boilerplate_paragraph(self.text, section_title=self.section)
+            )
 
 
 @dataclass
@@ -505,12 +542,16 @@ class DocumentRAGEngine:
         else:
             new_chunks = self._chunk_plain_text(text, doc_id, name)
 
+        if doc_id in self.documents:
+            self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
+
         for ch in new_chunks:
             ch.tokens = tokenize(ch.section + " " + ch.text)
             counts: Dict[str, int] = {}
             for t in ch.tokens:
                 counts[t] = counts.get(t, 0) + 1
             ch.token_counts = counts
+            ch.bigrams = make_bigrams(ch.tokens)
 
         self.chunks.extend(new_chunks)
         self.cms_memory.index_document(doc_id, name, new_chunks, warnings=warnings)
@@ -586,54 +627,74 @@ class DocumentRAGEngine:
     def upload_documents_batch(
         self,
         items: List[Tuple[str, bytes]],
+        isolate_builtins: bool = True,
     ) -> Dict[str, Any]:
         """
         Batch-ingests multiple files (e.g. a whole folder of 8-20+ Word/PDF docs):
         - Skips temporary Word lock files (`~$*`), dotfiles, and `Thumbs.db`
+        - Parses files concurrently OUTSIDE `self.cms_memory.lock` (never freezes concurrent chat)
         - Preserves relative folder display path without basename overwrite collisions
+        - Optionally disables built-in ML paper docs (`isolate_builtins=True`) so uploaded folders stay noise-free
         - Rebuilds/updates BM25 + Vector + SA-CMS index ONCE at the end of the batch
         """
         uploaded: List[Dict[str, Any]] = []
         skipped: List[Dict[str, str]] = []
         all_new_chunks: List[DocChunk] = []
 
+        # Phase 1: Filter & write candidate files outside the lock
+        jobs: List[Tuple[str, str, str, str, Path, str]] = []
+        for raw_rel_name, content_bytes in items:
+            rel_norm = (raw_rel_name or "").replace("\\", "/").strip("/")
+            base_name = Path(rel_norm).name if rel_norm else ""
+            if not base_name or base_name.startswith("~$") or base_name.startswith(".") or base_name.lower() == "thumbs.db":
+                skipped.append({"file": raw_rel_name, "reason": "Tệp tạm/ẩn hệ thống"})
+                continue
+            ext = Path(base_name).suffix.lower()
+            if ext not in (".pdf", ".docx", ".doc", ".txt", ".md", ".json", ".csv"):
+                skipped.append({"file": raw_rel_name, "reason": f"Định dạng '{ext}' không hỗ trợ"})
+                continue
+            if len(content_bytes) > 25 * 1024 * 1024:
+                skipped.append({"file": raw_rel_name, "reason": "Vượt quá 25 MB"})
+                continue
+
+            safe_base = re.sub(r"[^a-zA-Z0-9._\-\u00C0-\u024F\u1E00-\u1EFF ]+", "_", base_name).strip()
+            if not safe_base:
+                safe_base = f"document_{uuid.uuid4().hex[:6]}{ext or '.txt'}"
+            h8 = hashlib.sha1(f"{rel_norm}:{len(content_bytes)}".encode("utf-8")).hexdigest()[:8]
+            stored_name = f"{h8}_{safe_base}"
+            dest = self.uploads_dir / stored_name
+            dest.write_bytes(content_bytes)
+            display_name = rel_norm if "/" in rel_norm else safe_base
+            doc_id = f"upload_{h8}_{Path(safe_base).stem[:32]}"
+            jobs.append((raw_rel_name, display_name, doc_id, stored_name, dest, ext))
+
+        # Phase 2: Parallel text extraction OUTSIDE lock (max 4 workers)
+        def _parse_job(job: Tuple[str, str, str, str, Path, str]):
+            raw_rel_name, display_name, doc_id, stored_name, dest, ext = job
+            try:
+                text, warnings = self._extract_file_text_with_warnings(dest)
+            except Exception as exc:
+                dest.unlink(missing_ok=True)
+                return ("skip", raw_rel_name, f"Lỗi đọc tệp: {exc}")
+            if not text.strip():
+                dest.unlink(missing_ok=True)
+                return ("skip", raw_rel_name, "Không trích xuất được văn bản")
+            return ("ok", raw_rel_name, display_name, doc_id, stored_name, ext, text, warnings)
+
+        parsed_results = []
+        if len(jobs) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(jobs))) as pool:
+                parsed_results = list(pool.map(_parse_job, jobs))
+        else:
+            parsed_results = [_parse_job(j) for j in jobs]
+
+        # Phase 3: Brief critical section to register chunks + single incremental index update
         with self.cms_memory.lock:
-            for raw_rel_name, content_bytes in items:
-                rel_norm = (raw_rel_name or "").replace("\\", "/").strip("/")
-                base_name = Path(rel_norm).name if rel_norm else ""
-                if not base_name or base_name.startswith("~$") or base_name.startswith(".") or base_name.lower() == "thumbs.db":
-                    skipped.append({"file": raw_rel_name, "reason": "Tệp tạm/ẩn hệ thống"})
+            for res in parsed_results:
+                if res[0] == "skip":
+                    skipped.append({"file": res[1], "reason": res[2]})
                     continue
-                ext = Path(base_name).suffix.lower()
-                if ext not in (".pdf", ".docx", ".doc", ".txt", ".md", ".json", ".csv"):
-                    skipped.append({"file": raw_rel_name, "reason": f"Định dạng '{ext}' không hỗ trợ"})
-                    continue
-                if len(content_bytes) > 25 * 1024 * 1024:
-                    skipped.append({"file": raw_rel_name, "reason": "Vượt quá 25 MB"})
-                    continue
-
-                safe_base = re.sub(r"[^a-zA-Z0-9._\-\u00C0-\u024F\u1E00-\u1EFF ]+", "_", base_name).strip()
-                if not safe_base:
-                    safe_base = f"document_{uuid.uuid4().hex[:6]}{ext or '.txt'}"
-                h8 = hashlib.sha1(f"{rel_norm}:{len(content_bytes)}".encode("utf-8")).hexdigest()[:8]
-                stored_name = f"{h8}_{safe_base}"
-                dest = self.uploads_dir / stored_name
-                dest.write_bytes(content_bytes)
-
-                try:
-                    text, warnings = self._extract_file_text_with_warnings(dest)
-                except Exception as exc:
-                    dest.unlink(missing_ok=True)
-                    skipped.append({"file": raw_rel_name, "reason": f"Lỗi đọc tệp: {exc}"})
-                    continue
-
-                if not text.strip():
-                    dest.unlink(missing_ok=True)
-                    skipped.append({"file": raw_rel_name, "reason": "Không trích xuất được văn bản"})
-                    continue
-
-                display_name = rel_norm if "/" in rel_norm else safe_base
-                doc_id = f"upload_{h8}_{Path(safe_base).stem[:32]}"
+                _, _raw_rel, display_name, doc_id, stored_name, ext, text, warnings = res
                 has_md_headings = ext == ".md" or (
                     ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", text))
                 )
@@ -651,6 +712,11 @@ class DocumentRAGEngine:
                 all_new_chunks.extend(self.chunks[before_count:])
                 uploaded.append(rec.to_dict())
 
+            if isolate_builtins and uploaded:
+                for d in self.documents.values():
+                    if d.category == "builtin":
+                        d.enabled = False
+
             if all_new_chunks:
                 self._index_incremental_chunks(all_new_chunks)
 
@@ -659,6 +725,7 @@ class DocumentRAGEngine:
             "uploaded_count": len(uploaded),
             "skipped": skipped,
             "skipped_count": len(skipped),
+            "builtins_disabled": bool(isolate_builtins and uploaded),
             "total_chunks": len(self.chunks),
         }
 
@@ -993,13 +1060,57 @@ class DocumentRAGEngine:
         return True
 
     def clear_all_documents(self) -> int:
-        """Deletes every document currently in the Knowledge Base."""
-        all_ids = list(self.documents.keys())
-        count = 0
-        for did in all_ids:
-            if self.delete_document(did):
-                count += 1
+        """Deletes every document currently in the Knowledge Base in O(1) index rebuild."""
+        with self.cms_memory.lock:
+            count = len(self.documents)
+            if count == 0:
+                return 0
+            builtins_changed = False
+            for did, rec in list(self.documents.items()):
+                if rec.category == "uploaded":
+                    fpath = self.root / rec.source_path
+                    if fpath.exists() and fpath.is_file():
+                        try:
+                            fpath.unlink()
+                        except OSError:
+                            pass
+                elif rec.category == "builtin":
+                    self._hidden_builtins.add(did)
+                    builtins_changed = True
+                self.cms_memory.remove_document(did)
+            if builtins_changed:
+                self._save_hidden_builtins()
+            self.documents.clear()
+            self.chunks.clear()
+            self._df.clear()
+            self._total_tokens_len = 0
+            self._avg_dl = 1.0
+            self._self_study_cache.clear()
+            self.vector_store.clear()
         return count
+
+    def set_documents_enabled(self, mode: str = "all", doc_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Batch-toggles active documents ('uploads_only', 'all', 'none', or explicit `doc_ids`)."""
+        m = (mode or "all").strip().lower()
+        target_set = set(doc_ids or [])
+        with self.cms_memory.lock:
+            for did, rec in self.documents.items():
+                if m == "uploads_only":
+                    rec.enabled = rec.category == "uploaded"
+                elif m == "builtins_only":
+                    rec.enabled = rec.category == "builtin"
+                elif m == "none":
+                    rec.enabled = False
+                elif m == "ids":
+                    rec.enabled = did in target_set
+                else:
+                    rec.enabled = True
+        return {
+            "mode": m,
+            "enabled_count": sum(1 for d in self.documents.values() if d.enabled),
+            "total_documents": len(self.documents),
+            "documents": self.list_documents(),
+        }
 
     def restore_builtin_documents(self) -> int:
         """Restores any previously deleted built-in project documents."""
@@ -1058,10 +1169,15 @@ class DocumentRAGEngine:
             for ch in new_chunks
         ])
 
-    def _rebuild_index(self) -> None:
+    def _rebuild_index(self, force: bool = False) -> None:
         with self.cms_memory.lock:
             self._recompute_bm25_stats()
             self._self_study_cache.clear()
+            if not force:
+                stored_ids = self.vector_store.stored_chunk_ids()
+                current_ids = {ch.chunk_id for ch in self.chunks}
+                if stored_ids is not None and stored_ids == current_ids:
+                    return
             self.vector_store.clear()
             if self.chunks:
                 self.vector_store.upsert_chunks([
@@ -1081,20 +1197,38 @@ class DocumentRAGEngine:
         top_k: int = 5,
         active_doc_ids: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        q_tokens = expand_query_tokens(query)
-        if not q_tokens:
-            return []
-
         norm_query = strip_accents(query.lower())
         with self.cms_memory.lock:
-            n_docs = max(1, len(self.chunks))
-            k1, b = 1.5, 0.75
-
             allowed_ids = (
                 set(active_doc_ids)
                 if active_doc_ids is not None
                 else {d.doc_id for d in self.documents.values() if d.enabled}
             )
+            has_builtin_active = any(did.startswith("builtin_") for did in allowed_ids)
+            has_upload_active = any(not did.startswith("builtin_") for did in allowed_ids)
+
+            q_tokens = expand_query_tokens(query, include_ml_synonyms=has_builtin_active)
+            if not q_tokens:
+                return []
+            q_base_tokens = tokenize(query)
+            q_accent_tokens = tokenize_accent(query)
+            q_bigrams = make_bigrams(q_base_tokens)
+
+            # Detect explicitly mentioned document filenames/stems so queries targeting 1-2 specific files lock cleanly
+            mentioned_doc_ids: Set[str] = set()
+            for did in allowed_ids:
+                rec = self.documents.get(did)
+                if rec is None:
+                    continue
+                raw_name = strip_accents(rec.name.lower())
+                stem = strip_accents(Path(rec.name.split(" (")[0]).stem.lower())
+                stem_clean = re.sub(r"^[0-9a-f]{8}_", "", stem)
+                stem_spaced = re.sub(r"[_\-]+", " ", stem_clean).strip()
+                if (len(stem_clean) >= 4 and stem_clean in norm_query) or (len(stem_spaced) >= 5 and stem_spaced in norm_query) or (len(raw_name.split(" (")[0]) >= 5 and raw_name.split(" (")[0] in norm_query):
+                    mentioned_doc_ids.add(did)
+
+            n_docs = max(1, len(self.chunks))
+            k1, b = 1.5, 0.75
 
             # Detect explicit table / figure / chapter / section queries
             table_nums = re.findall(r"(?:table|bang)\s*(\d+)", norm_query)
@@ -1103,31 +1237,50 @@ class DocumentRAGEngine:
             chap_nums = re.findall(r"(?:chuong|chapter|phan)\s*(\d+)", norm_query)
             wants_all = any(
                 kw in norm_query
-                for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "overview", "summarize", "all")
+                for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "overview", "summarize", "all")
+            )
+            asks_boilerplate = any(
+                kw in norm_query
+                for kw in ("muc luc", "loi cam on", "loi cam doan", "viet tat", "ky hieu", "tai lieu tham khao")
             )
 
-            # Step 1 (Level 1 — Đoạn): score individual chunks via BM25
+            # Step 1 (Level 1 — Đoạn): score individual chunks via BM25 + exact diacritic/bigram/filename boosts
             scored: List[Tuple[float, DocChunk]] = []
             q_unique = list(dict.fromkeys(q_tokens))
+            idf_cache = {
+                term: math.log(1.0 + (n_docs - self._df.get(term, 1) + 0.5) / (self._df.get(term, 1) + 0.5))
+                for term in q_unique
+            }
 
             for ch in self.chunks:
                 if ch.doc_id not in allowed_ids:
                     continue
                 dl = max(1, len(ch.tokens))
                 score = 0.0
+                tc = ch.token_counts
                 for term in q_unique:
-                    tf = ch.token_counts.get(term, 0)
+                    tf = tc.get(term, 0)
                     if tf == 0:
                         continue
-                    df = self._df.get(term, 1)
-                    idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
-                    score += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / self._avg_dl))
+                    score += idf_cache[term] * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / self._avg_dl))
 
                 if score <= 0.0:
                     continue
 
-                sec_norm = strip_accents(ch.section.lower())
-                txt_norm = strip_accents(ch.text.lower())
+                sec_norm = ch.norm_section
+                txt_norm = ch.norm_text
+
+                # Exact Vietnamese diacritic & exact bigram phrase precision boost
+                if q_accent_tokens and ch.accent_tokens:
+                    ac_ov = len(q_accent_tokens & ch.accent_tokens) / len(q_accent_tokens)
+                    if ac_ov > 0.0:
+                        score *= 1.0 + 0.35 * ac_ov
+                if q_bigrams and ch.bigrams:
+                    bg_ov = len(q_bigrams & ch.bigrams) / len(q_bigrams)
+                    if bg_ov > 0.0:
+                        score *= 1.0 + 0.45 * bg_ov
+                if ch.doc_id in mentioned_doc_ids:
+                    score *= 3.0
 
                 # Strong heading/entity boost for Table N, Figure N, Equation N, Chapter N
                 for cn in chap_nums:
@@ -1140,43 +1293,32 @@ class DocumentRAGEngine:
                     else:
                         score *= 0.2
                 # Filter/strongly suppress administrative boilerplate, TOC & abbreviation lists
-                # unless the user explicitly asks about them (e.g. "mục lục", "tài liệu tham khảo")
-                asks_boilerplate = any(
-                    kw in norm_query
-                    for kw in ("muc luc", "loi cam on", "loi cam doan", "viet tat", "ky hieu", "tai lieu tham khao")
-                )
-                if not asks_boilerplate and (
-                    "muc luc" in sec_norm
-                    or txt_norm.count("....") >= 2
-                    or is_boilerplate_paragraph(ch.text, section_title=ch.section)
-                ):
+                if not asks_boilerplate and ch.is_boilerplate:
                     score *= 0.05
 
                 for tn in table_nums:
-                    if f"table {tn}" in sec_norm:
+                    if f"table {tn}" in sec_norm or f"bang {tn}" in sec_norm:
                         score *= 4.5
-                    elif f"table {tn}" in txt_norm:
+                    elif f"table {tn}" in txt_norm or f"bang {tn}" in txt_norm:
                         score *= 1.3
                 for fn in fig_nums:
-                    if f"figure {fn}" in sec_norm or f"fig. {fn}" in sec_norm:
+                    if f"figure {fn}" in sec_norm or f"fig. {fn}" in sec_norm or f"hinh {fn}" in sec_norm:
                         score *= 4.0
-                    elif f"figure {fn}" in txt_norm:
+                    elif f"figure {fn}" in txt_norm or f"fig. {fn}" in txt_norm or f"hinh {fn}" in txt_norm:
                         score *= 1.3
                 for en in eq_nums:
                     if f"({en})" in ch.text or f"eq. {en}" in txt_norm or f"equation {en}" in txt_norm:
                         score *= 2.2
 
-                # Prefer structured complete report when asking for Tables/Figures/Numbers
-                if (table_nums or fig_nums) and ch.doc_id == "builtin_report":
+                # Built-in paper boosts ONLY apply when no user uploads dominate or query explicitly targets paper artifacts
+                if (table_nums or fig_nums) and ch.doc_id == "builtin_report" and not has_upload_active:
                     score *= 1.45
-                # Prefer live AI Handoff Report when asking about training progress, RTX GPU, or checkpoints
-                if any(kw in norm_query for kw in ("checkpoint", "tien do", "rtx", "huan luyen")) and ch.doc_id == "builtin_handoff":
+                if any(kw in norm_query for kw in ("checkpoint", "tien do", "rtx", "huan luyen")) and ch.doc_id == "builtin_handoff" and not has_upload_active:
                     score *= 1.65
 
-                # Boost user-uploaded files fairly so custom uploads are never overshadowed
                 if ch.doc_id.startswith("upload_"):
-                    score *= 1.35
-                elif ch.doc_id in ("builtin_report", "builtin_mapping", "builtin_handoff"):
+                    score *= 1.25
+                elif not has_upload_active and ch.doc_id in ("builtin_report", "builtin_mapping", "builtin_handoff"):
                     is_vi_query = any(ord(c) > 127 for c in query) or any(
                         w in norm_query for w in ("la gi", "so sanh", "ket qua", "bang", "huan luyen")
                     )
@@ -1185,7 +1327,7 @@ class DocumentRAGEngine:
 
                 scored.append((score, ch))
 
-            vec_hits = self.vector_store.search(query=query, top_k=max(top_k * 2, 10), allowed_doc_ids=allowed_ids)
+            vec_hits = self.vector_store.search(query=query, top_k=max(top_k * 2, 12), allowed_doc_ids=allowed_ids)
             vec_score_map: Dict[str, float] = {h["chunk_id"]: float(h["vector_score"]) for h in vec_hits}
             raw_bm25_map: Dict[str, float] = {}
             l1_candidates: List[Tuple[float, DocChunk]] = []
@@ -1196,12 +1338,12 @@ class DocumentRAGEngine:
                 l1_sc = sc * (1.0 + 0.5 * v_sc)
                 l1_candidates.append((l1_sc, ch))
 
-            # Include strong vector-evidence hits even if BM25 had zero exact token overlap
+            # Include ONLY high-confidence vector hits when BM25 had zero exact overlap (prevents hash-collision noise)
             chunk_by_id = {ch.chunk_id: ch for ch in self.chunks if ch.doc_id in allowed_ids}
             seen_l1 = {ch.chunk_id for _, ch in l1_candidates}
             for cid, v_sc in vec_score_map.items():
-                if cid not in seen_l1 and cid in chunk_by_id and v_sc >= 0.22:
-                    l1_candidates.append((v_sc * 4.0, chunk_by_id[cid]))
+                if cid not in seen_l1 and cid in chunk_by_id and v_sc >= 0.34:
+                    l1_candidates.append((v_sc * 2.0, chunk_by_id[cid]))
 
             # Step 2 & 3 (Đoạn -> Mục -> Tài liệu): bottom-up consolidation with Dynamic Weights
             qa_info = QueryUnderstanding.analyze(query)
@@ -1218,11 +1360,11 @@ class DocumentRAGEngine:
 
         fused = sorted(bm25_map.values(), key=lambda x: x[0], reverse=True)
 
-        # Reranker: deduplicate near-identical chunks WITHIN the same document (never drop other docs!)
+        # Reranker: bounded O(1) Jaccard dedup on top-60 candidates WITHIN the same document
         reranked: List[Tuple[float, DocChunk]] = []
         seen_tok_sets: Dict[str, List[set]] = {}
         seen_sections_cmp: Dict[str, int] = {}
-        for sc, ch in fused:
+        for sc, ch in fused[:60]:
             tok_set = set(ch.tokens)
             is_dup = False
             for prev_t in seen_tok_sets.get(ch.doc_id, []):
@@ -1234,7 +1376,7 @@ class DocumentRAGEngine:
             if is_dup:
                 continue
             adj_sc = sc
-            sec_lower = strip_accents(ch.section.lower())
+            sec_lower = ch.norm_section
             if any(noise in sec_lower for noise in ("tai lieu tham khao", "references", "bibliography", "muc luc")):
                 adj_sc *= 0.35
             if qa_info["is_compare"]:
@@ -1245,7 +1387,19 @@ class DocumentRAGEngine:
             seen_tok_sets.setdefault(ch.doc_id, []).append(tok_set)
             reranked.append((adj_sc, ch))
 
-        # 2-Stage Multi-Doc Quota Reranking: prevent 1 verbose document from starving 7-19 other files
+        # Adaptive Intent-Aware Routing:
+        # - Multi-Doc Synthesis ONLY when explicitly comparing / summarizing multiple files
+        # - Single-Doc Precision Lock by default (zero cross-file contamination on specific questions!)
+        explicit_multidoc = (
+            bool(qa_info["is_compare"])
+            or len(mentioned_doc_ids) >= 2
+            or any(
+                kw in norm_query
+                for kw in ("tat ca", "toan bo", "cac tai lieu", "cac file", "nhieu file", "tong hop", "so sanh", "compare", "all docs", "all files")
+            )
+            or (wants_all and len(allowed_ids) >= 2 and not chap_nums and len(mentioned_doc_ids) != 1)
+        )
+
         def _select_multidoc_top(candidates: List[Tuple[float, DocChunk]], base_k: int) -> List[Tuple[float, DocChunk]]:
             if not candidates:
                 return []
@@ -1254,24 +1408,40 @@ class DocumentRAGEngine:
                 doc_buckets.setdefault(ch.doc_id, []).append((sc, ch))
             if len(doc_buckets) <= 1:
                 return candidates[:base_k]
-            # Stage 1: rank matched documents by their strongest hit (keep up to 8 relevant docs)
+
             doc_ranked = sorted(
                 doc_buckets.items(),
                 key=lambda kv: kv[1][0][0],
                 reverse=True,
             )
+
+            # Single-Doc Precision Lock (default for specific fact/lookup queries)
+            if not explicit_multidoc:
+                if len(mentioned_doc_ids) == 1:
+                    only_did = next(iter(mentioned_doc_ids))
+                    if only_did in doc_buckets:
+                        return doc_buckets[only_did][:base_k]
+                top1_did, top1_chs = doc_ranked[0]
+                s1 = top1_chs[0][0]
+                s2 = doc_ranked[1][1][0][0]
+                if s1 >= 1.25 * max(s2, 1e-6):
+                    # Clear winning document -> hard-lock 100% to that file (0 cross-file noise)
+                    return top1_chs[:base_k]
+                # Genuine near-tie (s2 >= 0.80 * s1): keep ONLY top-2 docs with tight cutoff
+                allowed_top2 = {top1_did, doc_ranked[1][0]}
+                tight = [(sc, ch) for sc, ch in candidates if ch.doc_id in allowed_top2 and sc >= 0.72 * s1]
+                return (tight or top1_chs)[:base_k]
+
+            # Explicit Multi-Doc Synthesis / Comparison / Overview
             best_doc_score = doc_ranked[0][1][0][0]
-            min_doc_ratio = 0.28 if (wants_all or qa_info["is_compare"]) else 0.45
             selected_docs = [
                 (did, chs)
                 for did, chs in doc_ranked[:8]
-                if chs[0][0] >= best_doc_score * min_doc_ratio
+                if chs[0][0] >= best_doc_score * 0.28
             ] or doc_ranked[:1]
-            # Stage 2: allocate per-document quota (at least 2 chunks per matched doc when multi-doc)
-            eff_k = min(15, max(base_k, 2 * len(selected_docs))) if (wants_all or qa_info["is_compare"] or len(selected_docs) >= 3) else base_k
+            eff_k = min(15, max(base_k, 2 * len(selected_docs)))
             per_doc_quota = max(2, math.ceil(eff_k / max(1, len(selected_docs))))
             picked: List[Tuple[float, DocChunk]] = []
-            # Round-robin pick 1st best from each matched doc, then 2nd, etc.
             for slot in range(per_doc_quota):
                 for _, chs in selected_docs:
                     if slot < len(chs) and len(picked) < eff_k:
@@ -1349,10 +1519,10 @@ class DocumentRAGEngine:
                 for ch in self.chunks:
                     if ch.doc_id not in allowed_ids:
                         continue
-                    sec_norm = strip_accents(ch.section.lower())
-                    if "muc luc" in sec_norm or ch.text.count("....") >= 2:
+                    sec_norm = ch.norm_section
+                    if "muc luc" in sec_norm or ch.norm_text.count("....") >= 2:
                         continue
-                    sec_toks = set(tokenize(ch.section))
+                    sec_toks = ch.section_tokens
                     if len(sec_toks) < 2:
                         continue
                     cov = len(sec_toks & q_set) / len(sec_toks)
@@ -1362,8 +1532,8 @@ class DocumentRAGEngine:
                             best_sec_score = sc
                             best_sec_key = (ch.doc_id, ch.section)
                             best_sec_id = ch.section_id
-                # Do NOT lock onto 1 single doc via Subtree Expansion when summarizing across multiple active docs
-                multi_doc_overview = len(allowed_ids) >= 2 and (wants_all or qa_info["is_overview"]) and not chap_nums
+                # Do NOT lock onto 1 single doc via Subtree Expansion when comparing/summarizing across multiple active docs
+                multi_doc_overview = len(allowed_ids) >= 2 and (explicit_multidoc or wants_all or qa_info["is_overview"]) and not chap_nums
                 if (
                     not multi_doc_overview
                     and best_sec_key is not None
@@ -1722,8 +1892,8 @@ class DocumentRAGEngine:
         # --- RQ3 Mode 0: Full Context (explicit baseline mode preserved for RQ3 evaluation & tests) ---
         if norm_mode == "full_context":
             full_chunks = [ch for ch in self.chunks if ch.doc_id in allowed_ids]
-            full_text = "\n\n".join(f"[{ch.section}]\n{ch.text}" for ch in full_chunks)[:14000]
-            q_tokens = set(expand_query_tokens(retrieval_query))
+            has_builtin_fc = any(did.startswith("builtin_") for did in allowed_ids)
+            q_tokens = set(expand_query_tokens(retrieval_query, include_ml_synonyms=has_builtin_fc))
             min_hits = 2 if len(q_tokens) >= 2 else 1
             best_chunk_hits = max(
                 (sum(1 for t in q_tokens if t in ch.token_counts) for ch in full_chunks),
@@ -1731,6 +1901,15 @@ class DocumentRAGEngine:
             )
             has_content_match = bool(q_tokens) and best_chunk_hits >= min_hits
             citations = self.retrieve(query=retrieval_query, top_k=min(5, top_k), active_doc_ids=active_doc_ids) if has_content_match else []
+            # Build 14k full-context window prioritizing matched chunks first so uploaded docs are never truncated behind built-ins
+            if citations:
+                matched_cids = {c["chunk_id"] for c in citations}
+                ordered_chunks = [ch for ch in full_chunks if ch.chunk_id in matched_cids] + [
+                    ch for ch in full_chunks if ch.chunk_id not in matched_cids
+                ]
+            else:
+                ordered_chunks = full_chunks
+            full_text = "\n\n".join(f"[{ch.section}]\n{ch.text}" for ch in ordered_chunks)[:14000]
             refused_fc = False
             if not full_chunks:
                 answer = "Không có tài liệu nào đang bật để nạp vào Full Context."

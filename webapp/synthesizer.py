@@ -20,8 +20,20 @@ def _strip_accents_lower(text: str) -> str:
     return s.lower()
 
 
+_SYNTH_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have", "has", "not",
+    "can", "will", "what", "which", "who", "when", "where", "why", "how", "into", "about",
+    "la", "cua", "va", "cac", "nhung", "trong", "cho", "voi", "mot", "duoc", "khong", "co", "hay",
+    "toi", "minh", "ban", "giup", "ve", "gi", "nhu", "nao", "nhieu", "sao", "de", "den", "khi",
+    "tai", "lieu", "bai", "nay", "kia", "tu",
+})
+
+
 def _tok_norm(text: str) -> set:
-    return set(re.findall(r"[a-z0-9]+", _strip_accents_lower(text)))
+    return {
+        w for w in re.findall(r"[a-z0-9]+", _strip_accents_lower(text))
+        if (len(w) >= 2 or w.isdigit()) and w not in _SYNTH_STOPWORDS
+    }
 
 
 @dataclass
@@ -112,19 +124,31 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             fallback = text.strip()[:360].replace("\n", " ")
             return [fallback] if fallback else []
 
-        # Score paragraphs first (accent-insensitive!) so we don't bleed tail sentences from unrelated paragraphs
+        # Score paragraphs with stopword-filtered specificity weighting (rarer/longer terms & digits count more)
+        def _spec_weight(toks: set) -> float:
+            w = 0.0
+            for t in toks:
+                if t.isdigit() or len(t) >= 6:
+                    w += 1.6
+                elif len(t) >= 4:
+                    w += 1.2
+                else:
+                    w += 0.8
+            return w
+
+        q_clean = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
         scored_paras: List[Tuple[float, int, str]] = []
         for idx, p in enumerate(paras):
             if p.startswith("|") or p.startswith("```"):
                 continue
             p_toks = _tok_norm(p)
-            overlap = len(p_toks & q_tokens)
+            overlap = _spec_weight(p_toks & q_clean)
             label_m = re.match(r"^([^:\n]{4,90}):\s+", p)
             label_bonus = 0.0
             if label_m:
                 lt = _tok_norm(label_m.group(1))
-                if lt and len(lt & q_tokens) / len(lt) >= 0.6:
-                    label_bonus = 4.0
+                if lt and len(lt & q_clean) / len(lt) >= 0.6:
+                    label_bonus = 4.5
             scored_paras.append((overlap * 2.0 + label_bonus, idx, p))
 
         if not scored_paras:
@@ -142,7 +166,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         scored_cands: List[Tuple[float, int, str]] = []
         for pos, cand in enumerate(sents):
             toks = _tok_norm(cand)
-            overlap = len(toks & q_tokens)
+            overlap = _spec_weight(toks & q_clean)
             scored_cands.append((overlap * 2.0 + (0.2 if pos == 0 else 0.0), pos, cand))
         scored_cands.sort(key=lambda x: (-x[0], x[1]))
         chosen = sorted(scored_cands[:max_items], key=lambda x: x[1])
