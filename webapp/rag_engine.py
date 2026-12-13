@@ -2138,23 +2138,34 @@ class DocumentRAGEngine:
         retrieve_ms = round((time.perf_counter() - t_ret0) * 1000.0, 2)
         context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, citations)
         # Strict Refusal Guard for Hybrid SA-CMS + RAG when evidence is absent or too weak
-        base_q_toks = set(tokenize(retrieval_query))
+        base_q_list = tokenize(retrieval_query)
+        base_q_toks = set(base_q_list)
         q_tok_set = set(expand_query_tokens(retrieval_query))
         min_tok_hits = 2 if len(q_tok_set) >= 2 else 1
         top_chunk_hits = 0
         base_chunk_hits = 0
+        bigram_hit = False
         if citations:
             top_cid = citations[0]["chunk_id"]
             top_ch = next((c for c in self.chunks if c.chunk_id == top_cid), None)
             if top_ch is not None:
                 top_chunk_hits = sum(1 for t in q_tok_set if t in top_ch.token_counts)
                 base_chunk_hits = sum(1 for t in base_q_toks if t in top_ch.token_counts)
+                if len(base_q_list) >= 2:
+                    ch_norm = top_ch.norm_text
+                    for idx_b in range(len(base_q_list) - 1):
+                        if f"{base_q_list[idx_b]} {base_q_list[idx_b + 1]}" in ch_norm:
+                            bigram_hit = True
+                            break
 
         top_score = citations[0]["score"] if citations else 0.0
         top_bm25 = citations[0].get("bm25_score", top_score) if citations else 0.0
         top_vec = citations[0].get("vector_score", 0.0) if citations else 0.0
         base_coverage = (base_chunk_hits / max(1, len(base_q_toks))) if base_q_toks else 1.0
-        weak_lexical_coverage = len(base_q_toks) >= 4 and base_coverage < 0.35 and top_vec < 0.30
+        weak_lexical_coverage = (
+            (len(base_q_toks) >= 4 and base_coverage < 0.35 and top_vec < 0.30)
+            or (len(base_q_toks) >= 4 and not bigram_hit and base_coverage < 0.65 and top_vec < 0.20)
+        )
         if norm_mode == "hybrid_sa_cms" and (
             not citations
             or top_bm25 <= 0.0

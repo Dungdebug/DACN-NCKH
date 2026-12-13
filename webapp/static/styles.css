@@ -950,7 +950,8 @@ button, select, textarea, input { font-family: inherit; }
   flex-direction: column;
   padding: 14px 12px 12px;
   gap: 12px;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
   transition: margin-right var(--ease);
 }
 .inspector-panel.collapsed { margin-right: calc(var(--inspector-w) * -1); }
@@ -979,8 +980,9 @@ button, select, textarea, input { font-family: inherit; }
   display: flex;
   flex-direction: column;
   gap: 9px;
+  flex-shrink: 0;
 }
-.inspector-qa-card { flex: 1 1 auto; min-height: 0; }
+.inspector-qa-card { flex: 1 0 auto; min-height: 260px; }
 
 .inspector-card-title {
   display: flex;
