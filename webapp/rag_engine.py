@@ -1,17 +1,12 @@
 """
-Bilingual (Vietnamese + English) Document Q&A Engine with Hybrid BM25 Retrieval
-and optional HOPE-CMS (SmolLM2-135M + Continuum Memory System) Online Adaptation.
+Bilingual (Vietnamese + English) Document Q&A Engine with Hybrid BM25 + Local Vector Retrieval,
+Multi-Timescale SA-CMS (M0–M3), and Neural-Symbolic Struct-HOPE 15.16M Bridge (100% Offline, 0% External LLM).
 
 Features:
-- Auto-indexes the Nested Learning paper (paper_text.txt), complete tables/figures report
-  (docs/PAPER_COMPLETE_REPORT.md), equation mapping (docs/PAPER_EQUATION_MAPPING.md),
-  and live training/handoff report (AI_HANDOFF_REPORT.md).
-- Supports uploading arbitrary .pdf, .txt, .md, .json, .csv files from the web UI.
-- Vietnamese diacritic-insensitive + English bilingual tokenization with technical phrase boosting.
-- Dual generation engines:
-  1. `cms_rag`: Fast, zero-hallucination structured Markdown synthesis with exact citations [1], [2], ...
-  2. `hope_smollm`: Loads `PretrainedCMSLanguageModel` (SmolLM2-135M + 3-level CMS) on GPU/CPU,
-     performs online CMS adaptation (Eq. 71) over retrieved context, and generates neural answers.
+- Auto-indexes workspace reports + user-uploaded documents (.pdf, .docx, .doc, .txt, .md, .json, .csv).
+- Vietnamese diacritic-aware + English bilingual tokenization with Precision-First Doc Locking.
+- Multi-tier memory: M0 SQLite/Vector, M1 Episodic EMA, M2 Structured Fact-Cards, M3 Version-Delta & Conflict Auditor.
+- Neural-Symbolic Bridge: runs the team's from-scratch Struct-HOPE 15.16M checkpoint for real ST-CMS gates, LSS & M_fast/M_slow telemetry.
 """
 
 from __future__ import annotations
@@ -2137,7 +2132,7 @@ class DocumentRAGEngine:
                 "gate_activations": gates,
             }
 
-        # --- RQ3 Mode 3: Hybrid SA-CMS + RAG (or legacy hope_smollm) ---
+        # --- RQ3 Mode 3: Hybrid SA-CMS + RAG (Struct-HOPE Neural-Symbolic, 0% external LLM) ---
         t_ret0 = time.perf_counter()
         citations = self.retrieve(query=retrieval_query, top_k=top_k, active_doc_ids=active_doc_ids)
         retrieve_ms = round((time.perf_counter() - t_ret0) * 1000.0, 2)
