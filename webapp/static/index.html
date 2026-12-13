@@ -10,7 +10,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=13" />
 </head>
 
 <body>
@@ -328,25 +328,28 @@
 
       <!-- Floating Bottom Composer -->
       <div class="composer-wrap">
-        <!-- RQ3 Quick 3-Mode Switcher + Web Search Toggle -->
-        <div id="rq3ModeSwitcher" class="rq3-mode-switcher" role="tablist" aria-label="Chế độ hỏi đáp SA-CMS">
-          <button type="button" class="rq3-mode-btn" role="tab" data-mode="pure_sa_cms"
-            title="Tắt hoàn toàn RAG Mức 0, chỉ dùng bộ nhớ củng cố SA-CMS Mức 2–3">Pure SA-CMS Memory</button>
-          <button type="button" class="rq3-mode-btn active" role="tab" data-mode="hybrid_sa_cms"
-            title="Bộ nhớ đa thang SA-CMS + trích dẫn Mức 0 + từ chối khi thiếu chứng cứ">Hybrid SA-CMS + RAG</button>
-          <span class="rq3-divider" aria-hidden="true"></span>
-          <button id="arenaRunBtn" type="button" class="rq3-mode-btn"
-            title="Chạy so sánh trực tiếp 3 cột (Flat RAG vs BaselineHOPE vs Struct-HOPE+SA-CMS) 100% offline">Arena 3 cột</button>
-          <button id="conflictAuditBtn" type="button" class="rq3-mode-btn"
-            title="Quét tự động mâu thuẫn số liệu & điều khoản giữa các tài liệu đang bật">Kiểm toán Mâu thuẫn</button>
-          <button id="exportAuditBtn" type="button" class="rq3-mode-btn"
-            title="Tải xuống báo cáo kiểm toán phiên chat (.md) kèm trích dẫn & telemetry">Xuất .md</button>
-          <span class="rq3-divider" aria-hidden="true"></span>
-          <button id="webSearchToggleBtn" type="button" class="web-toggle-btn" aria-pressed="false"
-            title="Mặc định Air-Gap 100% ngoại tuyến (NĐ 13/2023/NĐ-CP). Bấm để mở Tra Web khi cần.">
-            <span class="web-toggle-dot"></span>
-            <span id="webSearchToggleLabel">Tra Web: Tắt (Air-Gap)</span>
-          </button>
+        <!-- RQ3 Mode Switcher + Competition Workbench Tools -->
+        <div class="composer-controls-row">
+          <div id="rq3ModeSwitcher" class="rq3-mode-switcher" role="tablist" aria-label="Chế độ hỏi đáp SA-CMS">
+            <button type="button" class="rq3-mode-btn" role="tab" data-mode="pure_sa_cms"
+              title="Tắt hoàn toàn RAG Mức 0, chỉ dùng bộ nhớ củng cố SA-CMS Mức 2–3">Pure SA-CMS Memory</button>
+            <button type="button" class="rq3-mode-btn active" role="tab" data-mode="hybrid_sa_cms"
+              title="Bộ nhớ đa thang SA-CMS + trích dẫn Mức 0 + từ chối khi thiếu chứng cứ">Hybrid SA-CMS + RAG</button>
+            <span class="rq3-divider" aria-hidden="true"></span>
+            <button id="webSearchToggleBtn" type="button" class="web-toggle-btn" aria-pressed="false"
+              title="Mặc định Air-Gap 100% ngoại tuyến (NĐ 13/2023/NĐ-CP). Bấm để mở Tra Web khi cần.">
+              <span class="web-toggle-dot"></span>
+              <span id="webSearchToggleLabel">Tra Web: Tắt (Air-Gap)</span>
+            </button>
+          </div>
+          <div class="competition-tools-bar" role="group" aria-label="Công cụ kiểm toán & so sánh">
+            <button id="arenaRunBtn" type="button" class="tool-chip-btn"
+              title="So sánh trực tiếp 3 cột (Flat RAG vs BaselineHOPE vs Struct-HOPE+SA-CMS) 100% offline">Arena 3 cột</button>
+            <button id="conflictAuditBtn" type="button" class="tool-chip-btn"
+              title="Quét tự động mâu thuẫn số liệu & điều khoản giữa các tài liệu đang bật">Kiểm toán Mâu thuẫn</button>
+            <button id="exportAuditBtn" type="button" class="tool-chip-btn"
+              title="Tải xuống báo cáo kiểm toán phiên chat (.md) kèm trích dẫn & telemetry">Xuất .md</button>
+          </div>
         </div>
 
         <form id="chatForm" class="composer-pill">
@@ -647,7 +650,7 @@
     </aside>
   </div>
 
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 
 </html>

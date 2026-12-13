@@ -432,6 +432,10 @@ class MultiTimescaleMemory:
             "la", "cua", "va", "cac", "nhung", "trong", "cho", "voi", "mot", "duoc", "khong", "co",
             "theo", "quy", "dinh", "muc", "dat", "tang", "giam", "hon", "duoi", "tren", "len", "thanh",
             "ty", "trieu", "nghin", "dong", "thang", "ngay", "nam", "gio", "phan", "tram", "diem", "met",
+            "the", "and", "for", "with", "from", "that", "this", "are", "was", "were", "have", "has",
+            "more", "less", "than", "into", "over", "under", "about", "such", "also", "been", "being",
+            "an", "as", "at", "by", "in", "is", "it", "of", "on", "or", "to", "be", "we", "our", "its",
+            "trang", "page", "section", "chapter", "chuong", "muc", "bang", "hinh", "table", "figure",
         }
         for t in texts:
             for raw_ln in t.splitlines():
@@ -462,6 +466,10 @@ class MultiTimescaleMemory:
                     w for w in _tokenize_simple(f"{section} {ln}")
                     if not w.isdigit() and len(w) >= 2 and w not in _unit_stop
                 ]
+                body_toks = [
+                    w for w in _tokenize_simple(ln)
+                    if not w.isdigit() and len(w) >= 2 and w not in _unit_stop
+                ]
                 cards.append({
                     "kind": kind,
                     "section": section,
@@ -472,6 +480,7 @@ class MultiTimescaleMemory:
                     "raw_value": raw_val_str,
                     "polarity": polarity,
                     "subject_tokens": list(dict.fromkeys(subj_toks))[:14],
+                    "body_tokens": list(dict.fromkeys(body_toks))[:14],
                 })
                 if len(cards) >= max_cards:
                     return cards
@@ -527,6 +536,11 @@ class MultiTimescaleMemory:
             shared = st_a & st_b
             if len(shared) < 2:
                 continue
+            body_a = set(fc_a.get("body_tokens") or [])
+            body_b = set(fc_b.get("body_tokens") or [])
+            if body_a and body_b and len(body_a & body_b) < 2:
+                # Two unrelated sentences that only happen to share a section heading
+                continue
             jacc = len(shared) / max(1, len(st_a | st_b))
             sec_cos = max(0.0, float(np.dot(node_a.vector, node_b.vector)))
             if jacc < 0.25 and sec_cos < 0.30:
@@ -559,10 +573,11 @@ class MultiTimescaleMemory:
                 continue
             seen_pairs.add(pair_key)
 
+            ordered_subj = [t for t in (fc_a.get("subject_tokens") or []) if t in shared][:6]
             conflicts.append({
                 "kind": conflict_kind,
                 "severity": severity,
-                "subject": " ".join(sorted(list(shared))[:6]),
+                "subject": " ".join(ordered_subj) if ordered_subj else " ".join(sorted(list(shared))[:6]),
                 "unit": ua,
                 "similarity": round(max(jacc, sec_cos), 3),
                 "doc_a": node_a.doc_name.split(" (")[0],
