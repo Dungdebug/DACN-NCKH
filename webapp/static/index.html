@@ -596,23 +596,36 @@
         </div>
       </section>
 
-      <!-- 2. Level-0 Storage Telemetry (Real data from /api/health) -->
+      <!-- 2. Level-0 Storage Telemetry & Version Snapshots -->
       <section class="inspector-card inspector-l0-card">
         <div class="inspector-card-title">
-          <span>Lưu trữ Mức 0 (SQLite + Vector)</span>
+          <span>Lưu trữ Mức 0 &amp; Snapshot (v1→v2)</span>
           <span id="l0BackendBadge" class="gate-m0-badge">Đang tải...</span>
         </div>
         <div id="l0StatsText" class="l0-stats-text">Đang đọc trạng thái từ /api/health...</div>
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <button id="backupMemoryBtn" class="mini-action-btn" type="button" title="Sao lưu trạng thái bộ nhớ SA-CMS hiện tại">
+            <span>Sao lưu Snapshot</span>
+          </button>
+        </div>
+        <div id="snapshotList" class="self-study-list" style="max-height:110px;margin-top:6px;"></div>
+        <input id="versionFileInput" type="file" accept=".pdf,.docx,.doc,.md,.txt,.json,.csv" class="hidden" />
       </section>
 
-      <!-- 3. Self-Study QA Log (Mức 2 & Mức 3) -->
+      <!-- 3. Self-Study QA Log & Fact-Cards (Mức 2 & Mức 3) -->
       <section class="inspector-card inspector-qa-card">
         <div class="inspector-card-title">
-          <span>Self-Study QA Log (Mức 2 &amp; 3)</span>
+          <span>Self-Study &amp; Fact-Cards (Mức 2 &amp; 3)</span>
           <span id="selfStudySecCount" class="gate-m0-badge">0 mục</span>
         </div>
-        <select id="selfStudyDocSelect" class="self-study-select"
-          aria-label="Chọn tài liệu để xem câu hỏi tự sinh"></select>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <select id="selfStudyDocSelect" class="self-study-select" style="flex:1;"
+            aria-label="Chọn tài liệu để xem câu hỏi tự sinh"></select>
+          <button id="consolidateSelfStudyBtn" class="mini-action-btn primary" type="button"
+            title="Củng cố tri thức Mức 2–3 cho tài liệu đang chọn">
+            <span>Củng cố</span>
+          </button>
+        </div>
         <div id="selfStudyList" class="self-study-list">
           <div class="self-study-empty">Chọn tài liệu để xem các câu hỏi tự sinh cho Mức 2 &amp; Mức 3.</div>
         </div>
@@ -620,7 +633,7 @@
     </aside>
   </div>
 
-  <script src="/static/app.js?v=14"></script>
+  <script src="/static/app.js?v=15"></script>
 </body>
 
 </html>

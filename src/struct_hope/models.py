@@ -138,6 +138,7 @@ class DualScaleDGDMemory(nn.Module):
         state: Optional[Dict[str, torch.Tensor]],
         doc_boundary_flag: torch.Tensor,
         eta_scale: float = 1.0,
+        telemetry_sink: Optional[Dict[str, Any]] = None,
     ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         B, T, _ = x.shape
         device = x.device
@@ -163,6 +164,19 @@ class DualScaleDGDMemory(nn.Module):
 
             # Read-only fast decode path: skip FP32 fast-weight/momentum updates when eta_scale == 0.0
             if eta_scale == 0.0:
+                if telemetry_sink is not None:
+                    err_fast = v - torch.bmm(k, M_fast)
+                    lss_ro = (
+                        err_fast.norm(dim=-1).mean(dim=-1, keepdim=True)
+                        / (v.norm(dim=-1).mean(dim=-1, keepdim=True) + 1e-5)
+                    ).clamp(0.0, 2.0)
+                    telemetry_sink["lss"] = float(lss_ro.mean().item())
+                    telemetry_sink["m_fast_norm"] = float(M_fast.flatten(1).norm(dim=-1).mean().item())
+                    telemetry_sink["m_slow_norm"] = float(M_slow.flatten(1).norm(dim=-1).mean().item())
+                    telemetry_sink["alpha_fast"] = 1.0
+                    telemetry_sink["alpha_slow"] = 1.0
+                    telemetry_sink["eta_fast"] = 0.0
+                    telemetry_sink["eta_slow"] = 0.0
                 return self.w_out(mem_out.to(x.dtype)), state
 
             err_fast = v - torch.bmm(k, M_fast)
@@ -239,6 +253,15 @@ class DualScaleDGDMemory(nn.Module):
                 new_M_slow = new_M_slow * torch.clamp(max_norm / s_norm, max=1.0)
                 next_state = {"M_fast": new_M_fast, "M_slow": new_M_slow}
 
+            if telemetry_sink is not None:
+                telemetry_sink["lss"] = float(lss.mean().item())
+                telemetry_sink["alpha_fast"] = float(alpha_fast.mean().item())
+                telemetry_sink["alpha_slow"] = float(alpha_slow.mean().item())
+                telemetry_sink["eta_fast"] = float(eta_fast.mean().item())
+                telemetry_sink["eta_slow"] = float(eta_slow.mean().item())
+                telemetry_sink["m_fast_norm"] = float(next_state["M_fast"].flatten(1).norm(dim=-1).mean().item())
+                telemetry_sink["m_slow_norm"] = float(next_state["M_slow"].flatten(1).norm(dim=-1).mean().item())
+
         return self.w_out(mem_out.to(x.dtype)), next_state
 
 
@@ -278,6 +301,7 @@ class MultiTimescaleCMS(nn.Module):
         has_mid_boundary: bool,
         has_low_boundary: bool,
         eta_scale: float = 1.0,
+        telemetry_sink: Optional[Dict[str, Any]] = None,
     ) -> Tuple[torch.Tensor, Dict[str, Any]]:
         B = x.size(0)
         device = x.device
@@ -296,11 +320,21 @@ class MultiTimescaleCMS(nn.Module):
         w = F.softmax(self.level_gates.to(x.dtype), dim=0)
         out = w[0] * h_fast + w[1] * h_mid + w[2] * h_low
 
-        if eta_scale == 0.0:
-            return out, state
-
         trig_mid = (has_mid_boundary or mid_age >= self.mid_period) if self.use_st_cms else (mid_age >= self.mid_period)
         trig_low = (has_low_boundary or low_age >= self.low_period) if self.use_st_cms else (low_age >= self.low_period)
+
+        if telemetry_sink is not None:
+            w_f = F.softmax(self.level_gates.float(), dim=0)
+            hf_n = float(h_fast.float().norm(dim=-1).mean().item())
+            hm_n = float(h_mid.float().norm(dim=-1).mean().item())
+            hl_n = float(h_low.float().norm(dim=-1).mean().item())
+            telemetry_sink["cms_w"] = [float(w_f[0].item()), float(w_f[1].item()), float(w_f[2].item())]
+            telemetry_sink["h_norms"] = [hf_n, hm_n, hl_n]
+            telemetry_sink["trig_mid"] = bool(trig_mid)
+            telemetry_sink["trig_low"] = bool(trig_low)
+
+        if eta_scale == 0.0:
+            return out, state
 
         with (torch.cuda.amp.autocast(enabled=False) if x.is_cuda else nullcontext()):
             if trig_mid:
@@ -338,6 +372,7 @@ class HopeBlock(nn.Module):
         has_mid_boundary: bool,
         has_low_boundary: bool,
         eta_scale: float = 1.0,
+        telemetry_sink: Optional[Dict[str, Any]] = None,
     ) -> Tuple[torch.Tensor, Dict[str, Any]]:
         dgd_in = (
             {k: state[k] for k in ("M_fast", "M_slow", "mom_fast", "mom_slow") if k in state}
@@ -347,9 +382,13 @@ class HopeBlock(nn.Module):
         cms_in = {k: state[k] for k in ("s_mid", "s_low", "mid_age", "low_age")} if state is not None else None
 
         x = x + self.drop(self.attn(self.ln1(x)))
-        dgd_out, dgd_new = self.dgd(self.ln2(x), dgd_in, doc_boundary_flag, eta_scale=eta_scale)
+        dgd_out, dgd_new = self.dgd(
+            self.ln2(x), dgd_in, doc_boundary_flag, eta_scale=eta_scale, telemetry_sink=telemetry_sink
+        )
         x = x + self.drop(dgd_out)
-        cms_out, cms_new = self.cms(self.ln3(x), cms_in, has_mid_boundary, has_low_boundary, eta_scale=eta_scale)
+        cms_out, cms_new = self.cms(
+            self.ln3(x), cms_in, has_mid_boundary, has_low_boundary, eta_scale=eta_scale, telemetry_sink=telemetry_sink
+        )
         x = x + self.drop(cms_out)
 
         new_state: Dict[str, Any] = {}
@@ -401,7 +440,8 @@ class HopeLanguageModel(nn.Module):
         targets: Optional[torch.Tensor] = None,
         memory_states: Optional[List[Dict[str, Any]]] = None,
         eta_scale: float = 1.0,
-    ) -> Tuple[torch.Tensor, Optional[torch.Tensor], List[Dict[str, Any]]]:
+        return_telemetry: bool = False,
+    ):
         B, T = input_ids.shape
         device = input_ids.device
         if memory_states is None:
@@ -415,17 +455,54 @@ class HopeLanguageModel(nn.Module):
         x = self.drop(self.tok_emb(input_ids) + self.pos_emb(pos))
 
         new_states: List[Dict[str, Any]] = []
+        layer_telemetry: List[Dict[str, Any]] = []
         for idx, blk in enumerate(self.blocks):
+            sink: Optional[Dict[str, Any]] = {} if return_telemetry else None
             x, st_next = blk(
-                x, memory_states[idx], doc_boundary_flag, has_mid_boundary, has_low_boundary, eta_scale=eta_scale
+                x,
+                memory_states[idx],
+                doc_boundary_flag,
+                has_mid_boundary,
+                has_low_boundary,
+                eta_scale=eta_scale,
+                telemetry_sink=sink,
             )
             new_states.append(st_next)
+            if sink is not None:
+                layer_telemetry.append(sink)
 
         logits = self.lm_head(self.ln_f(x))
         loss = None
         if targets is not None and bool((targets != -100).any().item()):
             loss = F.cross_entropy(logits.float().view(-1, self.cfg.vocab_size), targets.view(-1), ignore_index=-100)
-        return logits, loss, new_states
+        if not return_telemetry:
+            return logits, loss, new_states
+
+        n_l = max(1, len(layer_telemetry))
+        w_fast = sum(t["cms_w"][0] for t in layer_telemetry) / n_l
+        w_mid = sum(t["cms_w"][1] for t in layer_telemetry) / n_l
+        w_low = sum(t["cms_w"][2] for t in layer_telemetry) / n_l
+        e_fast = sum(t["cms_w"][0] * t["h_norms"][0] for t in layer_telemetry) / n_l
+        e_mid = sum(t["cms_w"][1] * t["h_norms"][1] for t in layer_telemetry) / n_l
+        e_low = sum(t["cms_w"][2] * t["h_norms"][2] for t in layer_telemetry) / n_l
+        e_sum = max(1e-6, e_fast + e_mid + e_low)
+        telemetry = {
+            "cms_level_gates": [round(w_fast, 4), round(w_mid, 4), round(w_low, 4)],
+            "cms_energy_share": [round(e_fast / e_sum, 4), round(e_mid / e_sum, 4), round(e_low / e_sum, 4)],
+            "lss_mean": round(sum(t["lss"] for t in layer_telemetry) / n_l, 4),
+            "alpha_fast_mean": round(sum(t["alpha_fast"] for t in layer_telemetry) / n_l, 4),
+            "alpha_slow_mean": round(sum(t["alpha_slow"] for t in layer_telemetry) / n_l, 4),
+            "eta_fast_mean": round(sum(t["eta_fast"] for t in layer_telemetry) / n_l, 4),
+            "eta_slow_mean": round(sum(t["eta_slow"] for t in layer_telemetry) / n_l, 4),
+            "m_fast_norm": round(sum(t["m_fast_norm"] for t in layer_telemetry) / n_l, 4),
+            "m_slow_norm": round(sum(t["m_slow_norm"] for t in layer_telemetry) / n_l, 4),
+            "trig_mid_layers": sum(1 for t in layer_telemetry if t["trig_mid"]),
+            "trig_low_layers": sum(1 for t in layer_telemetry if t["trig_low"]),
+            "has_mid_boundary": has_mid_boundary,
+            "has_low_boundary": has_low_boundary,
+            "doc_boundary_flag": float(doc_boundary_flag.mean().item()),
+        }
+        return logits, loss, new_states, telemetry
 
 
 class BaselineHOPE(HopeLanguageModel):

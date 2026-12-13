@@ -13,6 +13,7 @@ and Conversation/User Context Memory linked yet strictly separated:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import difflib
 import re
 import threading
 import time
@@ -52,7 +53,7 @@ _PRONOUN_CUES_VI_EN = (
 
 @dataclass
 class SectionMemoryNode:
-    """Level-2 memory node representing one document section (with parent-child hierarchy)."""
+    """Level-2 memory node representing one document section (with parent-child hierarchy & Fact-Cards)."""
 
     doc_id: str
     doc_name: str
@@ -63,6 +64,7 @@ class SectionMemoryNode:
     vector: np.ndarray
     key_concepts: List[str] = field(default_factory=list)
     segment_ids: List[str] = field(default_factory=list)
+    fact_cards: List[Dict[str, str]] = field(default_factory=list)
     updated_at: float = field(default_factory=time.time)
 
 
@@ -359,6 +361,8 @@ class MultiTimescaleMemory:
         self._sections: Dict[Tuple[str, str], SectionMemoryNode] = {}
         # Keyed by doc_id -> DocumentMemoryNode
         self._documents: Dict[str, DocumentMemoryNode] = {}
+        # Keyed by doc_id -> latest version delta dict (Level-3 Version-Delta Memory)
+        self._version_deltas: Dict[str, Dict[str, Any]] = {}
 
     @property
     def lock(self) -> threading.RLock:
@@ -377,6 +381,107 @@ class MultiTimescaleMemory:
     # ------------------------------------------------------------------
     # Level 2 & Level 3: Hierarchical Section & Document Indexing
     # ------------------------------------------------------------------
+    @staticmethod
+    def _extract_fact_cards(section: str, texts: Sequence[str], max_cards: int = 4) -> List[Dict[str, str]]:
+        """Extracts structured Level-2 Fact-Cards (metric/definition/rule/table) with zero external LLM."""
+        cards: List[Dict[str, str]] = []
+        seen: Set[str] = set()
+        for t in texts:
+            for raw_ln in t.splitlines():
+                ln = re.sub(r"^[-*•]\s+", "", raw_ln.strip())
+                if len(ln) < 20 or ln.startswith("#") or ln.startswith("```"):
+                    continue
+                if re.match(r"^\|[\s:\-|]+\|$", ln):
+                    continue
+                sig = _strip_accents(ln.lower())[:80]
+                if sig in seen:
+                    continue
+                nums = re.findall(r"\b\d+(?:[.,]\d+)?%?\b", ln)
+                low = _strip_accents(ln.lower())
+                if ln.startswith("|") and "|" in ln[1:]:
+                    kind = "table"
+                elif nums and any(k in low for k in ("%", "ty", "trieu", "diem", "gio", "ngay", "ms", "mmhg", "met", "tan", "ppl", "f1", "em", "dat", "tang", "giam", "toi thieu", "toi da")):
+                    kind = "metric"
+                elif re.search(r"\b(?:la\s+mot|duoc\s+dinh\s+nghia|khai\s+niem|is\s+a|refers\s+to|consists\s+of)\b", low) or re.match(r"^[^:\n]{3,60}:\s+\S", ln):
+                    kind = "definition"
+                elif any(k in low for k in ("bat buoc", "khong qua", "quy dinh", "must", "shall", "require", "duoc huong")):
+                    kind = "rule"
+                else:
+                    continue
+                seen.add(sig)
+                cards.append({
+                    "kind": kind,
+                    "section": section,
+                    "text": ln[:320],
+                    "numbers": ", ".join(nums[:6]),
+                })
+                if len(cards) >= max_cards:
+                    return cards
+        return cards
+
+    @staticmethod
+    def diff_document_versions(
+        doc_id: str,
+        doc_name: str,
+        from_version: int,
+        to_version: int,
+        old_sections: Dict[str, str],
+        new_sections: Dict[str, str],
+    ) -> Dict[str, Any]:
+        """Computes structured Level-3 Version-Delta Memory between v1 and v2 sections & numeric metrics."""
+        old_keys = set(old_sections.keys())
+        new_keys = set(new_sections.keys())
+        added = sorted(new_keys - old_keys)
+        removed = sorted(old_keys - new_keys)
+        modified: List[Dict[str, Any]] = []
+        for sec in sorted(old_keys & new_keys):
+            old_txt = (old_sections[sec] or "").strip()
+            new_txt = (new_sections[sec] or "").strip()
+            if old_txt == new_txt:
+                continue
+            ratio = difflib.SequenceMatcher(None, old_txt, new_txt).ratio()
+            if ratio >= 0.995:
+                continue
+            old_nums = re.findall(r"\b\d+(?:[.,]\d+)?%?\b", old_txt)
+            new_nums = re.findall(r"\b\d+(?:[.,]\d+)?%?\b", new_txt)
+            modified.append({
+                "section": sec,
+                "similarity": round(ratio, 3),
+                "old_excerpt": old_txt[:220],
+                "new_excerpt": new_txt[:220],
+                "old_numbers": old_nums[:8],
+                "new_numbers": new_nums[:8],
+            })
+        return {
+            "doc_id": doc_id,
+            "doc_name": doc_name,
+            "from_version": int(from_version),
+            "to_version": int(to_version),
+            "added_sections": added[:12],
+            "removed_sections": removed[:12],
+            "modified_sections": modified[:12],
+            "has_changes": bool(added or removed or modified),
+            "updated_at": time.time(),
+        }
+
+    def record_version_delta(self, doc_id: str, delta: Dict[str, Any]) -> None:
+        with self._lock:
+            self._version_deltas[doc_id] = delta
+
+    def get_version_deltas(self, allowed_doc_ids: Optional[Set[str]] = None) -> List[Dict[str, Any]]:
+        with self._lock:
+            out = []
+            for did, d in self._version_deltas.items():
+                if allowed_doc_ids is not None and did not in allowed_doc_ids:
+                    continue
+                out.append(d)
+            out.sort(key=lambda x: float(x.get("updated_at", 0.0)), reverse=True)
+            return out
+
+    def get_section_text_map(self, doc_id: str) -> Dict[str, str]:
+        with self._lock:
+            return {sec: node.summary for (did, sec), node in self._sections.items() if did == doc_id}
+
     @staticmethod
     def _extract_section_summary(texts: Sequence[str], max_sents: int = 2) -> str:
         """Extracts representative sentences from a section using keyword centrality."""
@@ -463,6 +568,7 @@ class MultiTimescaleMemory:
                     conclusions = summary
 
                 vec = embed_text_local(f"{sec}. {summary}", dim=384)
+                fact_cards = self._extract_fact_cards(sec, [c.text for c in ch_list], max_cards=4)
                 self._sections[(doc_id, sec)] = SectionMemoryNode(
                     doc_id=doc_id,
                     doc_name=doc_name,
@@ -473,6 +579,7 @@ class MultiTimescaleMemory:
                     vector=vec,
                     key_concepts=key_concepts,
                     segment_ids=[c.chunk_id for c in ch_list],
+                    fact_cards=fact_cards,
                 )
 
             top_terms = [
@@ -524,16 +631,18 @@ class MultiTimescaleMemory:
         chunk_candidates: Sequence[Tuple[float, Any]],
         allowed_doc_ids: Set[str],
         weights: Optional[Dict[str, float]] = None,
+        episodic_boosts: Optional[Dict[Tuple[str, str], float]] = None,
     ) -> Dict[str, Any]:
         """
         Bottom-up CMS routing matching the research report:
-          1. Đoạn (L1): raw candidate scores from BM25 + Vector
-          2. Mục (L2): aggregate L1 chunk signals into SectionMemoryNodes
-          3. Tài liệu (L3): aggregate L2 section signals into DocumentMemoryNodes
+          1. Đoạn (L1): raw candidate scores from BM25 + Vector + Episodic Working Memory EMA
+          2. Mục (L2): aggregate L1 chunk signals into SectionMemoryNodes + parent↔child tree propagation
+          3. Tài liệu (L3): aggregate L2 section signals into DocumentMemoryNodes (key_terms + objectives/conclusions)
         """
         w = weights or {"w1": 0.70, "w2": 0.25, "w3": 0.05, "mode": "detail"}
         q_vec = embed_text_local(query, dim=384)
         q_toks = set(_tokenize_simple(query))
+        ep_map = episodic_boosts or {}
 
         sec_l1_agg: Dict[Tuple[str, str], float] = {}
         for sc, ch in chunk_candidates:
@@ -542,7 +651,12 @@ class MultiTimescaleMemory:
             sec_l1_agg[key] = max(prev, sc) + 0.25 * min(prev, sc)
 
         sec_scores: Dict[Tuple[str, str], float] = {}
+        sec_id_to_key: Dict[str, Tuple[str, str]] = {}
         with self._lock:
+            for key, node in self._sections.items():
+                if node.doc_id in allowed_doc_ids:
+                    sec_id_to_key[node.section_id] = key
+
             for key, l1_sc in sec_l1_agg.items():
                 node = self._sections.get(key)
                 if node is None or node.doc_id not in allowed_doc_ids:
@@ -555,7 +669,21 @@ class MultiTimescaleMemory:
                     if (q_toks and node.key_concepts)
                     else 0.0
                 )
-                sec_scores[key] = round(l1_sc * (1.0 + 0.45 * cos + 0.30 * title_overlap + 0.20 * concept_overlap), 4)
+                ep_ema = float(ep_map.get((node.doc_id, node.section_id), 0.0))
+                sec_scores[key] = round(
+                    l1_sc * (1.0 + 0.45 * cos + 0.30 * title_overlap + 0.20 * concept_overlap + 0.15 * ep_ema),
+                    4,
+                )
+
+            # Parent↔child hierarchy score propagation across L2 SectionMemoryNodes
+            prop_updates: Dict[Tuple[str, str], float] = {}
+            for key, s_sc in list(sec_scores.items()):
+                node = self._sections.get(key)
+                if node and node.parent_section_id and node.parent_section_id in sec_id_to_key:
+                    p_key = sec_id_to_key[node.parent_section_id]
+                    prop_updates[p_key] = max(prop_updates.get(p_key, 0.0), s_sc * 0.25)
+            for p_key, bonus in prop_updates.items():
+                sec_scores[p_key] = round(sec_scores.get(p_key, 0.0) + bonus, 4)
 
             doc_l2_agg: Dict[str, float] = {}
             for (did, _), s_sc in sec_scores.items():
@@ -568,23 +696,104 @@ class MultiTimescaleMemory:
                 if d_node is None:
                     continue
                 d_node.last_accessed = time.time()
+                l3_vocab = set(d_node.key_terms) | set(_tokenize_simple(f"{d_node.objectives_scope} {d_node.conclusions}"))
                 key_overlap = (
-                    len(q_toks & set(d_node.key_terms)) / max(1, len(q_toks))
-                    if q_toks and d_node.key_terms
+                    len(q_toks & l3_vocab) / max(1, len(q_toks))
+                    if q_toks and l3_vocab
                     else 0.0
                 )
-                doc_scores[did] = round(l2_sc * (1.0 + 0.25 * key_overlap), 4)
+                doc_scores[did] = round(l2_sc * (1.0 + 0.30 * key_overlap), 4)
 
         max_sec = max(sec_scores.values()) if sec_scores else 1.0
         max_doc = max(doc_scores.values()) if doc_scores else 1.0
         sec_norm = {k: round(v / max(max_sec, 1e-6), 4) for k, v in sec_scores.items()}
         doc_norm = {k: round(v / max(max_doc, 1e-6), 4) for k, v in doc_scores.items()}
         return {
-            "routing_path": "Đoạn → Mục → Tài liệu",
+            "routing_path": "Đoạn (L1+EMA) → Mục (L2+Tree) → Tài liệu (L3)",
             "weights": w,
             "section_boost": sec_norm,
             "document_boost": doc_norm,
         }
+
+    def recall_l2_l3_memory(
+        self,
+        query: str,
+        allowed_doc_ids: Set[str],
+        max_items: int = 4,
+    ) -> List[Dict[str, Any]]:
+        """
+        Pure Level-2 (Section Fact-Cards & Summaries) + Level-3 (Document Objectives/Conclusions) recall
+        without touching Level-0 raw chunks.
+        """
+        q_vec = embed_text_local(query, dim=384)
+        q_toks = set(_tokenize_simple(query))
+        if not q_toks:
+            return []
+        candidates: List[Tuple[float, Dict[str, Any]]] = []
+        with self._lock:
+            for (did, sec), node in self._sections.items():
+                if did not in allowed_doc_ids:
+                    continue
+                cos = max(0.0, float(np.dot(q_vec, node.vector)))
+                # Check structured Fact-Cards first (highest fidelity)
+                for fc in node.fact_cards:
+                    ftoks = set(_tokenize_simple(f"{sec} {fc['text']}"))
+                    ov = len(q_toks & ftoks) / max(1, len(q_toks))
+                    sc = 0.65 * ov + 0.35 * cos
+                    if ov >= 0.35 or sc >= 0.42:
+                        candidates.append((
+                            sc + 0.08,
+                            {
+                                "level": f"Mức 2 (Fact-Card • {fc['kind']})",
+                                "source": f"{node.doc_name.split(' (')[0]} › {sec}",
+                                "text": fc["text"],
+                                "score": round(sc, 4),
+                            },
+                        ))
+                # Section consolidated summary
+                stoks = set(_tokenize_simple(f"{sec} {node.summary}"))
+                ov_s = len(q_toks & stoks) / max(1, len(q_toks))
+                sc_s = 0.60 * ov_s + 0.40 * cos
+                if ov_s >= 0.35 or sc_s >= 0.42:
+                    candidates.append((
+                        sc_s,
+                        {
+                            "level": "Mức 2 (Mục)",
+                            "source": f"{node.doc_name.split(' (')[0]} › {sec}",
+                            "text": node.summary,
+                            "score": round(sc_s, 4),
+                        },
+                    ))
+
+            for did, d_node in self._documents.items():
+                if did not in allowed_doc_ids:
+                    continue
+                l3_txt = " ".join(p for p in (d_node.objectives_scope, d_node.conclusions) if p).strip() or d_node.summary
+                dtoks = set(_tokenize_simple(f"{d_node.doc_name} {l3_txt}"))
+                ov_d = len(q_toks & dtoks) / max(1, len(q_toks))
+                if ov_d >= 0.35:
+                    candidates.append((
+                        0.65 * ov_d + 0.10,
+                        {
+                            "level": "Mức 3 (Tài liệu)",
+                            "source": d_node.doc_name.split(" (")[0],
+                            "text": l3_txt[:360],
+                            "score": round(ov_d, 4),
+                        },
+                    ))
+
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        out: List[Dict[str, Any]] = []
+        seen_sig: Set[str] = set()
+        for _, item in candidates:
+            sig = _strip_accents(item["text"].lower())[:80]
+            if sig in seen_sig:
+                continue
+            seen_sig.add(sig)
+            out.append(item)
+            if len(out) >= max_items:
+                break
+        return out
 
     def get_section_summaries(self, doc_id: str, section_prefix: Optional[str] = None) -> List[Dict[str, Any]]:
         """Returns Level-2 SectionMemoryNode summaries (used when Subtree Expansion exceeds Token Budget)."""
@@ -611,5 +820,7 @@ class MultiTimescaleMemory:
         with self._lock:
             return {
                 "level2_sections": len(self._sections),
+                "level2_fact_cards": sum(len(n.fact_cards) for n in self._sections.values()),
                 "level3_documents": len(self._documents),
+                "level3_deltas": len(self._version_deltas),
             }

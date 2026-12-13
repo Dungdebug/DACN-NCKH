@@ -1315,7 +1315,14 @@ function renderGateVisualizer(g) {
     gateM0Badge.textContent = "Mức 0: Tắt";
   }
 
-  if (g.insight) {
+  if (g.source === "struct_hope_sft_tensors") {
+    const lssVal = g.lss_context != null ? Number(g.lss_context).toFixed(3) : "—";
+    const mf = g.m_fast_norm != null ? Number(g.m_fast_norm).toFixed(2) : "—";
+    const ms = g.m_slow_norm != null ? Number(g.m_slow_norm).toFixed(2) : "—";
+    const nMs = g.neural_ms != null ? `${Number(g.neural_ms).toFixed(1)}ms` : "";
+    gateInsightText.textContent =
+      `Tensor thật Struct-HOPE 15.16M (${g.device || "CPU"} ${nMs}) • LSS=${lssVal} • ‖M_fast‖=${mf} • ‖M_slow‖=${ms} • ST-CMS trigger Mid=${g.trig_mid_layers ?? 0}/6, Low=${g.trig_low_layers ?? 0}/6.`;
+  } else if (g.insight) {
     gateInsightText.textContent = g.insight;
   } else if (g3 >= g1 && g3 >= g2) {
     gateInsightText.textContent = `Cổng Mức 3 (g₃ = ${g3}%) chiếm ưu thế → truy vấn thiên về tổng hợp toàn tài liệu.`;
@@ -1885,10 +1892,49 @@ function renderBenchmarkDashboard(data) {
         </div>
       `;
     }
+    let longCtxHtml = "";
+    const ml = data.multidoc_longctx;
+    if (ml && ml.long_context_16k && ml.multidoc_streaming) {
+      const b16 = ml.long_context_16k.baseline_hope || {};
+      const s16 = ml.long_context_16k.struct_hope || {};
+      const n16 = (ml.multidoc_streaming.results || []).find((r) => Number(r.n_docs) === 16);
+      const bPpl16 = b16.buckets?.["8K-16K"]?.ppl ?? "—";
+      const sPpl16 = s16.buckets?.["8K-16K"]?.ppl ?? "—";
+      const sNorm = s16.max_m_slow_norm ?? "—";
+      const em16 = n16 ? `${n16.struct_flat_em}% vs ${n16.baseline_flat_em}%` : "—";
+      const f116 = n16 ? `${n16.struct_flat_f1}% vs ${n16.baseline_flat_f1}%` : "—";
+      longCtxHtml = `
+        <div class="ablation-item">
+          <div class="ablation-top">
+            <span class="ablation-name">16K Long-Context &amp; Multi-Doc Streaming (GTX 1650 Ti)</span>
+            <span class="kpi-status-badge ok">5/5 Buckets Win</span>
+          </div>
+          <div class="eval-mini-grid">
+            <div class="eval-mini-cell">
+              <div class="eval-mini-lbl">8K–16K PPL (không reset)</div>
+              <div class="eval-mini-val delta-good">${sPpl16} vs ${bPpl16}</div>
+            </div>
+            <div class="eval-mini-cell">
+              <div class="eval-mini-lbl">Multi-Doc N=16 EM</div>
+              <div class="eval-mini-val delta-good">${em16}</div>
+            </div>
+            <div class="eval-mini-cell">
+              <div class="eval-mini-lbl">Multi-Doc N=16 F1</div>
+              <div class="eval-mini-val delta-good">${f116}</div>
+            </div>
+            <div class="eval-mini-cell">
+              <div class="eval-mini-lbl">Elastic Anchor max ‖M_slow‖</div>
+              <div class="eval-mini-val">${sNorm} (Peak ${ml.peak_vram_mb ?? "—"} MB)</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
     benchAblationGrid.innerHTML =
       renderAb("Ablation 1: w/o ST-CMS (20M)", ab1) +
       renderAb("Ablation 2: w/o Structure-Gated DGD (20M)", ab2) +
-      evalHtml;
+      evalHtml +
+      longCtxHtml;
   }
 }
 

@@ -289,8 +289,12 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 engine_name="Structured Extractive Synthesizer",
             )
 
+        matched_docs = list(dict.fromkeys(c["doc_name"] for c in citations))
+        is_compare = bool((extra or {}).get("is_compare"))
+
         # Check if primary citation contains an exact named paragraph matching the query
-        exact_para = self.find_exact_paragraph(query, primary["text"], q_tokens)
+        # (Skip single-doc early return when comparing across >= 2 documents!)
+        exact_para = None if (is_compare and len(matched_docs) >= 2) else self.find_exact_paragraph(query, primary["text"], q_tokens)
         if exact_para:
             seen_norms.append(_norm_s(exact_para))
             seen_tok_sets.append(set(_norm_s(exact_para).split()))
@@ -311,11 +315,27 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             parts.append(f"### Tóm tắt chính `[{primary['index']}]`")
             parts.append(" ".join(lead_sents))
 
-        matched_docs = list(dict.fromkeys(c["doc_name"] for c in citations))
         max_cits = min(15, max(5, 2 * len(matched_docs)))
         detail_bullets: List[str] = []
         seen_sections: set = set()
-        if len(matched_docs) >= 2:
+        if is_compare and len(matched_docs) >= 2:
+            # Structured Cross-Document Comparison Matrix (Level-3 Multi-Doc Synthesis)
+            by_doc_cmp: Dict[str, List[Dict[str, Any]]] = {}
+            for c in citations[:max_cits]:
+                by_doc_cmp.setdefault(c["doc_name"], []).append(c)
+            rows = [
+                "| Tài liệu | Mục liên quan | Số liệu / Thông tin đối chiếu | Nguồn |",
+                "| :--- | :--- | :--- | :---: |",
+            ]
+            for d_name, d_cits in by_doc_cmp.items():
+                short_d = d_name.split(" (")[0].replace("|", "/")
+                c0 = d_cits[0]
+                sents = self.extract_best_sentences(c0["text"], q_tokens, max_items=2)
+                summary_cell = (" ".join(sents) if sents else c0["text"][:200]).replace("\n", " ").replace("|", "/")[:240]
+                sec_cell = str(c0["section"]).replace("|", "/")[:60]
+                rows.append(f"| **{short_d}** | {sec_cell} | {summary_cell} | `[{c0['index']}]` |")
+            parts.append("### Ma trận đối chiếu đa tài liệu (Mức 3 SA-CMS)\n\n" + "\n".join(rows))
+        elif len(matched_docs) >= 2:
             # Group multi-document evidence cleanly by document so every matched file is represented
             by_doc: Dict[str, List[Dict[str, Any]]] = {}
             for c in citations[:max_cits]:

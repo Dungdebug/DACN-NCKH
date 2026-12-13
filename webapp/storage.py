@@ -95,6 +95,27 @@ class SQLiteStorageL0:
                     active_doc_ids_json TEXT NOT NULL DEFAULT '[]',
                     updated_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS episodic_memory (
+                    user_key TEXT NOT NULL,
+                    doc_id TEXT NOT NULL,
+                    section_id TEXT NOT NULL,
+                    section_name TEXT NOT NULL DEFAULT '',
+                    ema_weight REAL NOT NULL DEFAULT 0.5,
+                    hit_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (user_key, doc_id, section_id)
+                );
+                CREATE TABLE IF NOT EXISTS cms_l3_deltas (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    doc_id TEXT NOT NULL,
+                    doc_name TEXT NOT NULL,
+                    from_version INTEGER NOT NULL,
+                    to_version INTEGER NOT NULL,
+                    delta_json TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_l3_deltas_doc
+                    ON cms_l3_deltas(doc_id, to_version DESC);
                 """
             )
 
@@ -449,14 +470,113 @@ class SQLiteStorageL0:
                 ),
             )
 
+    # -------------------------------------------------------------------------
+    # Level-1 Episodic Working Memory (EMA) & Level-3 Version-Delta Persistence
+    # -------------------------------------------------------------------------
+    def record_episodic_hit(
+        self,
+        doc_id: str,
+        section_id: str,
+        section_name: str = "",
+        user_id: Optional[int] = None,
+        conversation_id: Optional[str] = None,
+        alpha: float = 0.35,
+    ) -> None:
+        ukey = self._user_key(user_id, conversation_id)
+        now = time.time()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT ema_weight, hit_count FROM episodic_memory WHERE user_key = ? AND doc_id = ? AND section_id = ?",
+                (ukey, doc_id, section_id),
+            ).fetchone()
+            if row is None:
+                ema = min(1.0, alpha)
+                cnt = 1
+            else:
+                ema = min(1.0, (1.0 - alpha) * float(row["ema_weight"]) + alpha * 1.0)
+                cnt = int(row["hit_count"]) + 1
+            conn.execute(
+                """
+                INSERT INTO episodic_memory (user_key, doc_id, section_id, section_name, ema_weight, hit_count, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_key, doc_id, section_id) DO UPDATE SET
+                    section_name = excluded.section_name,
+                    ema_weight = excluded.ema_weight,
+                    hit_count = excluded.hit_count,
+                    updated_at = excluded.updated_at
+                """,
+                (ukey, doc_id, section_id, (section_name or "")[:160], round(ema, 4), cnt, now),
+            )
+
+    def get_episodic_boosts(
+        self,
+        user_id: Optional[int] = None,
+        conversation_id: Optional[str] = None,
+    ) -> Dict[tuple, float]:
+        ukey = self._user_key(user_id, conversation_id)
+        now = time.time()
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT doc_id, section_id, ema_weight, updated_at FROM episodic_memory WHERE user_key = ? ORDER BY updated_at DESC LIMIT 40",
+                (ukey,),
+            ).fetchall()
+        out: Dict[tuple, float] = {}
+        for r in rows:
+            age_hours = max(0.0, (now - float(r["updated_at"])) / 3600.0)
+            decay = 0.5 ** (age_hours / 24.0)  # 24h half-life
+            w = float(r["ema_weight"]) * decay
+            if w >= 0.05:
+                out[(str(r["doc_id"]), str(r["section_id"]))] = round(w, 4)
+        return out
+
+    def save_version_delta(
+        self,
+        doc_id: str,
+        doc_name: str,
+        from_version: int,
+        to_version: int,
+        delta: Dict[str, Any],
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO cms_l3_deltas (doc_id, doc_name, from_version, to_version, delta_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (doc_id, doc_name, int(from_version), int(to_version), json.dumps(delta, ensure_ascii=False), time.time()),
+            )
+
+    def list_version_deltas(self, doc_id: Optional[str] = None, limit: int = 10) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            if doc_id:
+                rows = conn.execute(
+                    "SELECT * FROM cms_l3_deltas WHERE doc_id = ? ORDER BY to_version DESC LIMIT ?",
+                    (doc_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM cms_l3_deltas ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = json.loads(r["delta_json"] or "{}")
+            d["id"] = int(r["id"])
+            out.append(d)
+        return out
+
     def get_stats(self) -> Dict[str, Any]:
         with self._connect() as conn:
             users = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
             chats = int(conn.execute("SELECT COUNT(*) FROM chat_history").fetchone()[0])
             snaps = int(conn.execute("SELECT COUNT(*) FROM memory_snapshots").fetchone()[0])
+            deltas = int(conn.execute("SELECT COUNT(*) FROM cms_l3_deltas").fetchone()[0])
+            episodic = int(conn.execute("SELECT COUNT(*) FROM episodic_memory").fetchone()[0])
         return {
             "db_path": str(self.db_path),
             "users": users,
             "chat_messages": chats,
             "snapshots": snaps,
+            "version_deltas": deltas,
+            "episodic_entries": episodic,
         }

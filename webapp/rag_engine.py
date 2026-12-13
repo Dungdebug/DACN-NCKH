@@ -35,6 +35,7 @@ from webapp.doc_parser import (
     extract_file_text_with_warnings,
     is_boilerplate_paragraph,
 )
+from webapp.neural_bridge import StructHopeNeuralBridge
 from webapp.synthesizer import StructuredExtractiveSynthesizer
 from webapp.vector_store import LocalVectorStore
 
@@ -229,6 +230,7 @@ class DocumentRAGEngine:
         self.vector_store = LocalVectorStore(self.root / "webapp" / "data", dim=384)
         self.cms_memory = MultiTimescaleMemory(max_cached_docs=64)
         self.synthesizer = StructuredExtractiveSynthesizer()
+        self.neural_bridge = StructHopeNeuralBridge(self.root)
 
         self._self_study_cache: Dict[str, Dict[str, Any]] = {}
 
@@ -785,6 +787,7 @@ class DocumentRAGEngine:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
 
         with self.cms_memory.lock:
+            old_sec_map = self.cms_memory.get_section_text_map(doc_id)
             self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
             self.cms_memory.remove_document(doc_id)
             self.vector_store.delete_by_doc_id(doc_id)
@@ -807,6 +810,17 @@ class DocumentRAGEngine:
             rec.enabled = old_rec.enabled
             rec.self_study_consolidated = False
             rec.self_study_qa_count = 0
+
+            new_sec_map = self.cms_memory.get_section_text_map(doc_id)
+            delta = self.cms_memory.diff_document_versions(
+                doc_id=doc_id,
+                doc_name=safe_name,
+                from_version=int(old_rec.version),
+                to_version=next_version,
+                old_sections=old_sec_map,
+                new_sections=new_sec_map,
+            )
+            self.cms_memory.record_version_delta(doc_id, delta)
 
             self._recompute_bm25_stats()
             new_chunks = self.chunks[before_count:]
@@ -1602,8 +1616,9 @@ class DocumentRAGEngine:
     # Answer Synthesis (100% Internal Structured SA-CMS Synthesizer)
     # -------------------------------------------------------------------------
     def _synthesize_cms_rag_answer(self, query: str, citations: List[Dict[str, Any]]) -> str:
-        q_tokens = set(expand_query_tokens(query))
+        q_tokens = set(expand_query_tokens(query, include_ml_synonyms=any(c["doc_id"].startswith("builtin_") for c in citations)))
         norm_q = strip_accents(query.lower())
+        qa_info = QueryUnderstanding.analyze(query)
         is_chap_overview = bool(re.findall(r"(?:chuong|chapter|phan)\s*\d+", norm_q)) and any(
             kw in norm_q
             for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "overview", "summarize", "all")
@@ -1612,7 +1627,10 @@ class DocumentRAGEngine:
             query=query,
             citations=citations,
             q_tokens=q_tokens,
-            extra={"is_chapter_overview": is_chap_overview},
+            extra={
+                "is_chapter_overview": is_chap_overview,
+                "is_compare": bool(qa_info["is_compare"]),
+            },
         )
         return res.answer
 
@@ -1659,10 +1677,41 @@ class DocumentRAGEngine:
         cms_model: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
-        Computes mean gate activations (g1: Paragraph, g2: Section, g3: Document) for RQ2.
-        Uses real CMS level weights when a neural CMS model is active, modulated by query scope
-        and evidence dispersion across sections/documents.
+        Computes gate activations (g1: Fast/Paragraph, g2: Mid/Section, g3: Low/Document) for RQ2.
+        PRIMARY: runs the REAL trained Struct-HOPE 15.16M checkpoint via `self.neural_bridge`
+        (`checkpoints/struct_hope_sft/best.pt`) and reads genuine ST-CMS tensor energy share,
+        Local Surprisal Score (LSS), and Elastic Anchor M_fast/M_slow norms.
+        FALLBACK: deterministic scope routing estimator only if `.pt` weights are unavailable on disk.
         """
+        m0_active = mode != "pure_sa_cms" and len(citations) > 0
+        m0_score = citations[0].get("relevance_pct", 0) if m0_active else 0
+
+        neural = self.neural_bridge.analyze_query_and_context(query, citations, mode=mode)
+        if neural is not None:
+            g1 = round(100.0 * float(neural["g1"]), 1)
+            g2 = round(100.0 * float(neural["g2"]), 1)
+            g3 = round(max(0.0, 100.0 - g1 - g2), 1)
+            return {
+                "g1_paragraph_pct": g1,
+                "g2_section_pct": g2,
+                "g3_document_pct": g3,
+                "m0_evidence_active": m0_active,
+                "m0_top_relevance_pct": m0_score,
+                "source": "struct_hope_sft_tensors",
+                "checkpoint": neural["checkpoint"],
+                "params": neural["params"],
+                "device": neural["device"],
+                "neural_ms": neural["neural_ms"],
+                "lss_context": neural["lss_context"],
+                "lss_query": neural["lss_query"],
+                "alpha_fast": neural["alpha_fast"],
+                "alpha_slow": neural["alpha_slow"],
+                "m_fast_norm": neural["m_fast_norm"],
+                "m_slow_norm": neural["m_slow_norm"],
+                "trig_mid_layers": neural["trig_mid_layers"],
+                "trig_low_layers": neural["trig_low_layers"],
+            }
+
         norm_q = strip_accents(query.lower())
         global_kws = (
             "tong quan", "tom tat", "toan bo", "toan bai", "ket luan", "muc tieu",
@@ -1676,25 +1725,7 @@ class DocumentRAGEngine:
             "bao nhieu", "gia tri", "con so", "dong nao", "cong thuc", "eq", "vram",
             "epoch", "exact", "chi tiet", "cu the", "step", "parameter", "tham so",
         )
-
-        # Base logits for [g1 (Paragraph), g2 (Section), g3 (Document)]
         l1, l2, l3 = 0.25, 0.35, 0.20
-
-        if cms_model is not None:
-            try:
-                import torch
-                agg_vals = []
-                for cms in cms_model.get_cms_modules():
-                    if getattr(cms, "agg_logits", None) is not None and cms.agg_logits.numel() >= 3:
-                        w = torch.softmax(cms.agg_logits.detach().float(), dim=0)[:3].cpu().tolist()
-                        agg_vals.append(w)
-                if agg_vals:
-                    l1 = sum(v[0] for v in agg_vals) / len(agg_vals)
-                    l2 = sum(v[1] for v in agg_vals) / len(agg_vals)
-                    l3 = sum(v[2] for v in agg_vals) / len(agg_vals)
-            except Exception:
-                pass
-
         if any(k in norm_q for k in global_kws):
             l3 += 0.95
             l2 += 0.25
@@ -1702,7 +1733,6 @@ class DocumentRAGEngine:
             l2 += 0.65
         if any(k in norm_q for k in local_kws):
             l1 += 0.85
-
         if citations:
             uniq_secs = len({c["section"] for c in citations})
             uniq_docs = len({c["doc_id"] for c in citations})
@@ -1713,29 +1743,22 @@ class DocumentRAGEngine:
                 l2 += 0.35
             if top1_rel >= 85 and uniq_secs <= 2:
                 l1 += 0.45
-
         if mode == "pure_sa_cms":
-            # Without Level-0 RAG, higher-level parametric memory (L2/L3) carries more weight
             l2 += 0.30
             l3 += 0.55
             l1 = max(0.05, l1 * 0.45)
-
-        # Softmax-like positive normalization to exact 100%
         raw = [math.exp(l1), math.exp(l2), math.exp(l3)]
         tot = sum(raw)
         g1 = round(100.0 * raw[0] / tot, 1)
         g2 = round(100.0 * raw[1] / tot, 1)
         g3 = round(max(0.0, 100.0 - g1 - g2), 1)
-
-        m0_active = mode != "pure_sa_cms" and len(citations) > 0
-        m0_score = citations[0].get("relevance_pct", 0) if m0_active else 0
         return {
             "g1_paragraph_pct": g1,
             "g2_section_pct": g2,
             "g3_document_pct": g3,
             "m0_evidence_active": m0_active,
             "m0_top_relevance_pct": m0_score,
-            "source": "cms_weights_plus_scope" if cms_model is not None else "scope_routing_estimator",
+            "source": "heuristic_fallback_no_checkpoint",
         }
 
     def get_self_study_qa(self, doc_id: str) -> Optional[Dict[str, Any]]:
@@ -1941,66 +1964,60 @@ class DocumentRAGEngine:
 
         # --- RQ3 Mode 1: Pure SA-CMS Memory (100% internal L2/L3 SA-CMS Memory, ZERO M0 RAG, ZERO external LLM) ---
         if norm_mode == "pure_sa_cms":
-            # Strictly disable M0 raw-chunk RAG & prompt context; answer from consolidated SA-CMS memory (L2/L3 + adapter)
-            active_chunks = [
-                ch for ch in self.chunks
-                if ch.doc_id in allowed_ids and not is_boilerplate_paragraph(ch.text, section_title=ch.section)
-            ] or [ch for ch in self.chunks if ch.doc_id in allowed_ids]
-
-            # Gather consolidated L2 (Section) & L3 (Document) Self-Study Memory (no M0 raw-chunk retrieval)
-            q_toks = set(tokenize(query))
-            q_accent_toks = {
-                w for w in re.findall(r"[^\W_]{2,}", query.lower())
-                if strip_accents(w) not in STOPWORDS
-            }
-            is_def_query = bool(re.search(r"\b(?:la\s+gi|khai\s+niem|dinh\s+nghia|what\s+is)\b", strip_accents(query.lower())))
-            memory_candidates: List[Tuple[float, str, str, str]] = []
-            for did in sorted(allowed_ids):
-                ss_payload = self.get_self_study_qa(did)
-                if not ss_payload:
-                    continue
-                doc_title = ss_payload.get("doc_name", did)
-                for sec in ss_payload.get("sections", []):
-                    sec_title = sec.get("section_title", "")
-                    for qa in sec.get("qa_pairs", []):
-                        ans_txt = (qa.get("answer") or "").strip()
-                        if not ans_txt or is_boilerplate_paragraph(ans_txt, section_title=sec_title):
-                            continue
-                        # Match strictly against memorized section title & consolidated answer (never template question)
-                        hay = f"{sec_title} {ans_txt}"
-                        h_toks = set(tokenize(hay))
-                        h_accent_toks = {
-                            w for w in re.findall(r"[^\W_]{2,}", hay.lower())
-                            if strip_accents(w) not in STOPWORDS
-                        }
-                        if not q_toks or not h_toks:
-                            continue
-                        norm_ov = len(q_toks & h_toks) / max(1, len(q_toks))
-                        accent_ov = (
-                            len(q_accent_toks & h_accent_toks) / max(1, len(q_accent_toks))
-                            if q_accent_toks else norm_ov
-                        )
-                        if norm_ov < 0.40 or accent_ov < 0.30:
-                            continue
-                        def_bonus = 0.0
-                        if is_def_query and re.search(r"(?:co\s+so\s+ly\s+thuyet|dinh\s+nghia|khai\s+niem|:)", strip_accents(hay.lower())):
-                            def_bonus = 0.12
-                        score = 0.65 * accent_ov + 0.35 * norm_ov + def_bonus
-                        memory_candidates.append((score, qa.get("level_label", "Mức 2 (Mục)"), f"{doc_title} › {sec_title}", ans_txt))
-
-            memory_candidates.sort(key=lambda x: x[0], reverse=True)
+            # Primary recall directly from MultiTimescaleMemory L2 Fact-Cards & L3 Document summaries (no M0 raw chunks!)
+            direct_l2_l3 = self.cms_memory.recall_l2_l3_memory(query, allowed_ids, max_items=4)
             recalled_lines: List[str] = []
             seen_ans: Set[str] = set()
-            for sc, lvl, sec_lbl, ans_txt in memory_candidates:
-                if sc < 0.38:
-                    continue
-                sig = ans_txt[:90].lower()
+            for item in direct_l2_l3:
+                sig = strip_accents(item["text"].lower())[:90]
                 if sig in seen_ans:
                     continue
                 seen_ans.add(sig)
-                recalled_lines.append(f"- **[{lvl} — {sec_lbl}]**: {ans_txt}")
-                if len(recalled_lines) >= 3:
-                    break
+                recalled_lines.append(f"- **[{item['level']} — {item['source']}]**: {item['text']}")
+
+            if len(recalled_lines) < 3:
+                q_toks = set(tokenize(query))
+                q_accent_toks = tokenize_accent(query)
+                is_def_query = bool(re.search(r"\b(?:la\s+gi|khai\s+niem|dinh\s+nghia|what\s+is)\b", strip_accents(query.lower())))
+                memory_candidates: List[Tuple[float, str, str, str]] = []
+                for did in sorted(allowed_ids):
+                    ss_payload = self.get_self_study_qa(did)
+                    if not ss_payload:
+                        continue
+                    doc_title = ss_payload.get("doc_name", did)
+                    for sec in ss_payload.get("sections", []):
+                        sec_title = sec.get("section_title", "")
+                        for qa in sec.get("qa_pairs", []):
+                            ans_txt = (qa.get("answer") or "").strip()
+                            if not ans_txt or is_boilerplate_paragraph(ans_txt, section_title=sec_title):
+                                continue
+                            hay = f"{sec_title} {ans_txt}"
+                            h_toks = set(tokenize(hay))
+                            h_accent_toks = tokenize_accent(hay)
+                            if not q_toks or not h_toks:
+                                continue
+                            norm_ov = len(q_toks & h_toks) / max(1, len(q_toks))
+                            accent_ov = (
+                                len(q_accent_toks & h_accent_toks) / max(1, len(q_accent_toks))
+                                if q_accent_toks else norm_ov
+                            )
+                            if norm_ov < 0.40 or accent_ov < 0.30:
+                                continue
+                            def_bonus = 0.12 if (is_def_query and re.search(r"(?:co\s+so\s+ly\s+thuyet|dinh\s+nghia|khai\s+niem|:)", strip_accents(hay.lower()))) else 0.0
+                            score = 0.65 * accent_ov + 0.35 * norm_ov + def_bonus
+                            memory_candidates.append((score, qa.get("level_label", "Mức 2 (Mục)"), f"{doc_title} › {sec_title}", ans_txt))
+
+                memory_candidates.sort(key=lambda x: x[0], reverse=True)
+                for sc, lvl, sec_lbl, ans_txt in memory_candidates:
+                    if sc < 0.38:
+                        continue
+                    sig = strip_accents(ans_txt.lower())[:90]
+                    if sig in seen_ans:
+                        continue
+                    seen_ans.add(sig)
+                    recalled_lines.append(f"- **[{lvl} — {sec_lbl}]**: {ans_txt}")
+                    if len(recalled_lines) >= 4:
+                        break
 
             gates = self._compute_gate_activations(query, [], mode="pure_sa_cms", cms_model=None)
 
@@ -2009,7 +2026,7 @@ class DocumentRAGEngine:
                 answer = (
                     f"### [Pure SA-CMS Memory] Hồi tưởng từ bộ nhớ củng cố Mức 2–3 (RAG Mức 0 = TẮT)\n\n"
                     f"{recalled_body}\n\n"
-                    f"> *Chế độ Pure SA-CMS: đã tắt hoàn toàn truy hồi đoạn gốc Mức 0 (RAG = OFF, không trích dẫn đoạn thô), chỉ hồi tưởng từ bộ nhớ củng cố Mức 2–3 nội bộ.*"
+                    f"> *Chế độ Pure SA-CMS: đã tắt hoàn toàn truy hồi đoạn gốc Mức 0 (RAG = OFF, không trích dẫn đoạn thô), chỉ hồi tưởng từ Fact-Cards Mức 2 & Tóm tắt Mức 3 nội bộ.*"
                 )
             else:
                 answer = (
@@ -2019,13 +2036,61 @@ class DocumentRAGEngine:
                 )
 
             telemetry = {
-                "engine": "Pure SA-CMS Memory (Internal L2/L3 Memory, No M0 RAG)",
+                "engine": "Pure SA-CMS Memory (Internal L2 Fact-Cards + L3 Memory, No M0 RAG)",
                 "mode": "pure_sa_cms",
-                "device": "CPU/RAM (100% Internal)",
+                "device": gates.get("device", "CPU/RAM (100% Internal)"),
+                "neural_source": gates.get("source", "heuristic_fallback_no_checkpoint"),
                 "memory_stats": self.cms_memory.get_stats(),
                 "latency_sec": round(time.perf_counter() - t0, 3),
             }
             return {"answer": answer, "citations": [], "telemetry": telemetry, "gate_activations": gates}
+
+        # --- Level-3 Version-Delta Recall: if user asks what changed between v1 -> v2 ---
+        norm_q_delta = strip_accents(query.lower())
+        asks_version_delta = any(
+            kw in norm_q_delta
+            for kw in ("khac v1", "v2 khac", "thay doi gi", "cap nhat gi", "khac gi so voi ban cu", "ban moi khac", "version delta", "diff v1")
+        )
+        if asks_version_delta:
+            deltas = self.cms_memory.get_version_deltas(allowed_doc_ids=allowed_ids)
+            if deltas:
+                d0 = deltas[0]
+                d_lines = [
+                    f"### [Mức 3 • Version-Delta Memory] So sánh thay đổi **{d0['doc_name']}** (`v{d0['from_version']} → v{d0['to_version']}`)\n"
+                ]
+                if d0.get("added_sections"):
+                    d_lines.append("**Mục mới thêm:** " + ", ".join(f"`{s}`" for s in d0["added_sections"]))
+                if d0.get("removed_sections"):
+                    d_lines.append("**Mục bị gỡ bỏ:** " + ", ".join(f"`{s}`" for s in d0["removed_sections"]))
+                if d0.get("modified_sections"):
+                    rows = [
+                        "| Mục thay đổi | Nội dung bản cũ (`v" + str(d0["from_version"]) + "`) | Nội dung bản mới (`v" + str(d0["to_version"]) + "`) | Số liệu cũ → mới |",
+                        "| :--- | :--- | :--- | :--- |",
+                    ]
+                    for mod in d0["modified_sections"][:8]:
+                        num_str = f"{', '.join(mod['old_numbers']) or '—'} → {', '.join(mod['new_numbers']) or '—'}"
+                        rows.append(
+                            f"| **{mod['section'].replace('|', '/')}** | {mod['old_excerpt'].replace('|', '/')} | {mod['new_excerpt'].replace('|', '/')} | `{num_str}` |"
+                        )
+                    d_lines.append("\n".join(rows))
+                elif not d0.get("added_sections") and not d0.get("removed_sections"):
+                    d_lines.append("Không phát hiện sai khác nội dung giữa hai phiên bản.")
+                d_lines.append(
+                    "\n> *Truy xuất trực tiếp từ **Bộ nhớ Delta Mức 3 (`cms_l3_deltas`)** — giữ trọn lịch sử `v1 → v2` không quên.*"
+                )
+                gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
+                return {
+                    "answer": "\n\n".join(d_lines),
+                    "citations": [],
+                    "telemetry": {
+                        "engine": "SA-CMS Level-3 Version-Delta Memory",
+                        "mode": norm_mode,
+                        "version_delta": d0,
+                        "memory_stats": self.cms_memory.get_stats(),
+                        "latency_sec": round(time.perf_counter() - t0, 3),
+                    },
+                    "gate_activations": gates,
+                }
 
         # --- RQ3 Mode 3: Hybrid SA-CMS + RAG (or legacy hope_smollm) ---
         t_ret0 = time.perf_counter()
@@ -2101,10 +2166,22 @@ class DocumentRAGEngine:
             ram_mb = round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
         except Exception:
             pass
+        gates = self._compute_gate_activations(query, citations, mode="hybrid_sa_cms")
+        # 1-Pass Struct-HOPE Surprisal Salience Score when multiple citations compete (read-only eta_scale=0.0)
+        surprisals = self.neural_bridge.score_passages_surprisal([c["text"][:240] for c in citations[:3]], max_len=48) if len(citations) >= 2 else []
+        for idx_s, nll_val in enumerate(surprisals):
+            citations[idx_s]["struct_hope_lss_nll"] = nll_val
+
         telemetry = {
-            "engine": f"Hybrid SA-CMS + RAG ({self.vector_store.backend})",
+            "engine": (
+                f"Struct-HOPE Neural–Symbolic SA-CMS ({gates['checkpoint']})"
+                if gates.get("source") == "struct_hope_sft_tensors"
+                else f"Hybrid SA-CMS + RAG ({self.vector_store.backend})"
+            ),
             "mode": "hybrid_sa_cms",
-            "device": "CPU/RAM + Vector L0",
+            "device": gates.get("device", "CPU/RAM + Vector L0"),
+            "neural_source": gates.get("source", "heuristic_fallback_no_checkpoint"),
+            "neural_ms": gates.get("neural_ms", 0.0),
             "retrieved_chunks": len(citations),
             "retrieve_ms": retrieve_ms,
             "contextualized": was_contextualized,
@@ -2117,7 +2194,6 @@ class DocumentRAGEngine:
             "memory_stats": self.cms_memory.get_stats(),
             "latency_sec": round(time.perf_counter() - t0, 3),
         }
-        gates = self._compute_gate_activations(query, citations, mode="hybrid_sa_cms")
 
         return {
             "answer": answer,
