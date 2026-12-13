@@ -127,6 +127,11 @@ class ToggleDocRequest(BaseModel):
     enabled: bool
 
 
+class BatchToggleDocsRequest(BaseModel):
+    mode: str = "all"  # "uploads_only" | "builtins_only" | "all" | "none" | "ids"
+    doc_ids: Optional[List[str]] = None
+
+
 @app.get("/")
 def serve_index():
     return FileResponse(STATIC_DIR / "index.html")
@@ -134,15 +139,15 @@ def serve_index():
 
 @app.get("/api/network/status")
 def network_status() -> Dict[str, Any]:
-    """Verifies real Internet connectivity (TCP/HTTP probe, not just Wi-Fi link)."""
-    online = _check_internet_connectivity(force=True)
+    """Verifies real Internet connectivity with short cache to avoid stalling the UI."""
+    online = _check_internet_connectivity(force=False)
     return {"online": online, "mode": "online" if online else "offline", "checked_at": round(time.time(), 2)}
 
 
-def _check_internet_connectivity(timeout_sec: float = 1.5, force: bool = False) -> bool:
+def _check_internet_connectivity(timeout_sec: float = 0.8, force: bool = False) -> bool:
     global _NET_CACHE_VAL, _NET_CACHE_TS
     now = time.time()
-    if not force and (now - _NET_CACHE_TS) < 8.0:
+    if not force and _NET_CACHE_TS > 0.0 and (now - _NET_CACHE_TS) < 60.0:
         return _NET_CACHE_VAL
     import socket
     ok = False
@@ -313,6 +318,11 @@ async def update_document_version(
         "backup_snapshot": backup_snap,
         "total_chunks": len(engine.chunks),
     }
+
+
+@app.post("/api/documents/batch-toggle")
+def batch_toggle_documents(body: BatchToggleDocsRequest) -> Dict[str, Any]:
+    return engine.set_documents_enabled(mode=body.mode, doc_ids=body.doc_ids)
 
 
 @app.patch("/api/documents/{doc_id}")
@@ -563,12 +573,17 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
     q = req.query.strip()
     if not q:
         raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
-    uid = _resolve_user_id(authorization)
-    history = storage_l0.list_chat_history(user_id=uid, conversation_id=req.conversation_id, limit=8)
-    conv_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid)
-    user_ctx = storage_l0.get_user_context(user_id=uid, conversation_id=req.conversation_id)
-    storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid, snapshot_id=req.snapshot_id)
-    effective_online = bool(req.allow_online) and _check_internet_connectivity()
+
+    def _prepare_chat():
+        uid_local = _resolve_user_id(authorization)
+        hist = storage_l0.list_chat_history(user_id=uid_local, conversation_id=req.conversation_id, limit=8)
+        c_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid_local)
+        u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=req.conversation_id)
+        storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
+        eff_online = bool(req.allow_online) and _check_internet_connectivity()
+        return uid_local, hist, c_state, u_ctx, eff_online
+
+    uid, history, conv_state, user_ctx, effective_online = await asyncio.to_thread(_prepare_chat)
     async with _HEAVY_SEM:
         res = await asyncio.wait_for(
             asyncio.to_thread(
@@ -585,16 +600,20 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
             ),
             timeout=120.0,
         )
-    _persist_context_memory(uid, req.conversation_id, q, res, req.active_doc_ids)
-    storage_l0.append_chat(
-        "assistant",
-        res["answer"],
-        mode=req.mode,
-        conversation_id=req.conversation_id,
-        user_id=uid,
-        citations=res["citations"],
-        snapshot_id=req.snapshot_id,
-    )
+
+    def _finish_chat():
+        _persist_context_memory(uid, req.conversation_id, q, res, req.active_doc_ids)
+        storage_l0.append_chat(
+            "assistant",
+            res["answer"],
+            mode=req.mode,
+            conversation_id=req.conversation_id,
+            user_id=uid,
+            citations=res["citations"],
+            snapshot_id=req.snapshot_id,
+        )
+
+    await asyncio.to_thread(_finish_chat)
     return res
 
 
@@ -603,16 +622,21 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
     q = req.query.strip()
     if not q:
         raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
-    uid = _resolve_user_id(authorization)
-    history = storage_l0.list_chat_history(user_id=uid, conversation_id=req.conversation_id, limit=8)
-    conv_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid)
-    user_ctx = storage_l0.get_user_context(user_id=uid, conversation_id=req.conversation_id)
-    storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid, snapshot_id=req.snapshot_id)
+
+    def _prepare_stream():
+        uid_local = _resolve_user_id(authorization)
+        hist = storage_l0.list_chat_history(user_id=uid_local, conversation_id=req.conversation_id, limit=8)
+        c_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid_local)
+        u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=req.conversation_id)
+        storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
+        return uid_local, hist, c_state, u_ctx
+
+    uid, history, conv_state, user_ctx = await asyncio.to_thread(_prepare_stream)
 
     async def event_generator():
         try:
-            # Run retrieval/inference with concurrency & timeout guard
-            effective_online = bool(req.allow_online) and _check_internet_connectivity()
+            # Run network check, retrieval & persistence off the event loop
+            effective_online = await asyncio.to_thread(lambda: bool(req.allow_online) and _check_internet_connectivity())
             async with _HEAVY_SEM:
                 result = await asyncio.wait_for(
                     asyncio.to_thread(
@@ -629,16 +653,20 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
                     ),
                     timeout=120.0,
                 )
-            _persist_context_memory(uid, req.conversation_id, q, result, req.active_doc_ids)
-            storage_l0.append_chat(
-                "assistant",
-                result["answer"],
-                mode=req.mode,
-                conversation_id=req.conversation_id,
-                user_id=uid,
-                citations=result["citations"],
-                snapshot_id=req.snapshot_id,
-            )
+
+            def _finish_stream():
+                _persist_context_memory(uid, req.conversation_id, q, result, req.active_doc_ids)
+                storage_l0.append_chat(
+                    "assistant",
+                    result["answer"],
+                    mode=req.mode,
+                    conversation_id=req.conversation_id,
+                    user_id=uid,
+                    citations=result["citations"],
+                    snapshot_id=req.snapshot_id,
+                )
+
+            await asyncio.to_thread(_finish_stream)
         except Exception as exc:
             yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
             return

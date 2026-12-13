@@ -363,3 +363,11 @@ def test_folder_batch_upload_multidoc_quota_ooxml_and_lazy_lru(tmp_path: Path):
     out_sum, _ = bank.summarize_hierarchical(max_sections=12)
     for i in range(1, 7):
         assert f"multi_{i}.md" in out_sum["answer"], f"Missing multi_{i}.md in multi-doc summary"
+
+    # Verify hybrid_bm25_384d exact doc routing & FP16->FP32 lazy reload integrity
+    routed_bm25, _ = bank.route_with_timing("Báo cáo số 4 giải pháp tối ưu bộ nhớ", top_k=3, router_mode="hybrid_bm25_384d")
+    assert routed_bm25 and routed_bm25[0]["source_file_name"] == "multi_4.md"
+    reloaded_bank = DocumentMemoryBank(tmp_path / "lazy_bank", doc_eng)
+    blk_re = reloaded_bank._get_block_data(reloaded_bank._block_refs[0], include_states=True)
+    assert blk_re["memory_states"][0]["M_fast"].dtype == torch.float32
+    assert "mom_fast" in blk_re["memory_states"][0]

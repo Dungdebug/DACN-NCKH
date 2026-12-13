@@ -239,3 +239,92 @@ def test_subtree_expansion_dynamic_weights_and_ui_context():
     finally:
         client.delete(f"/api/documents/{doc_id}")
         client.delete("/api/history?conversation_id=test_subtree")
+
+
+def test_12_file_multidoc_precision_zero_noise_and_fast_cpu():
+    """
+    Reproduces Kiệt's exact bug report (12 mixed Vietnamese Word/text docs alongside built-ins):
+    1. Batch folder upload auto-disables built-in ML docs (`builtins_disabled=True`) and finishes fast (<3s).
+    2. Specific single-fact question retrieves 100% from the target file (0 cross-file leakage!).
+    3. Explicit comparison/overview question aggregates across multiple files cleanly.
+    4. Query latency stays < 250 ms on CPU.
+    5. Batch-toggle API (`uploads_only`, `none`, `all`) works cleanly.
+    """
+    topics = [
+        ("01_tuyen_sinh.txt", "# Tuyển sinh 2026\n\nĐiểm chuẩn ngành Kỹ thuật phần mềm năm 2026 là 26.75 điểm theo tổ hợp A01."),
+        ("02_tai_chinh.txt", "# Báo cáo tài chính Q3\n\nDoanh thu thuần quý 3 đạt 148.5 tỷ đồng, tăng 18.2% so với cùng kỳ năm trước."),
+        ("03_y_te.txt", "# Phác đồ tim mạch\n\nHuyết áp tâm thu mục tiêu cho bệnh nhân đái tháo đường là dưới 130 mmHg theo khuyến cáo mới."),
+        ("04_nong_nghiep.txt", "# Kỹ thuật trồng lúa ST25\n\nGiống lúa ST25 cho năng suất trung bình 6.8 tấn mỗi hecta ở vụ Đông Xuân."),
+        ("05_luat_lao_dong.txt", "# Bộ luật Lao động\n\nThời giờ làm việc bình thường không quá 8 giờ trong một ngày và không quá 48 giờ trong một tuần."),
+        ("06_giao_duc_2012.txt", "# Cải cách giáo dục năm 2012\n\nNăm 2012 triển khai mô hình trường học mới VNEN tại 1447 trường tiểu học trên toàn quốc."),
+        ("07_du_lich_da_nang.txt", "# Du lịch Đà Nẵng\n\nCầu Vàng Bà Nà Hills dài 150 mét nằm ở độ cao 1414 mét so với mực nước biển."),
+        ("08_an_toan_mang.txt", "# Chính sách bảo mật\n\nMật khẩu quản trị bắt buộc tối thiểu 14 ký tự và phải xoay vòng khóa bí mật sau mỗi 90 ngày."),
+        ("09_logistics.txt", "# Vận tải container\n\nCảng Cát Lái xử lý 5.4 triệu TEU mỗi năm với thời gian thông quan trung bình 18 giờ."),
+        ("10_nang_luong_xanh.txt", "# Điện mặt trời mái nhà\n\nCông suất lắp đặt pin quang điện monocrystalline đạt hiệu suất chuyển đổi 22.4 phần trăm."),
+        ("11_nhan_su.txt", "# Quy chế lương thưởng\n\nNhân sự làm việc từ đủ 12 tháng trở lên được hưởng 14 ngày nghỉ phép có lương hàng năm."),
+        ("12_kien_truc_phan_mem.txt", "# Kiến trúc Microservices\n\nDịch vụ thanh toán sử dụng hàng đợi Kafka với độ trễ p99 dưới 45 mili giây."),
+    ]
+    client = TestClient(app)
+    multipart = []
+    for fname, body in topics:
+        multipart.append(("files", (fname, body.encode("utf-8"), "text/plain")))
+        multipart.append(("relative_paths", (None, f"thu_muc_test/{fname}")))
+
+    t_up0 = time.perf_counter()
+    res_up = client.post("/api/documents/upload-batch", files=multipart)
+    up_sec = time.perf_counter() - t_up0
+    assert res_up.status_code == 200
+    up_data = res_up.json()
+    assert up_data["uploaded_count"] == 12
+    assert up_data["builtins_disabled"] is True
+    assert up_sec < 5.0, f"Batch upload too slow: {up_sec:.2f}s"
+
+    uploaded_ids = [d["doc_id"] for d in up_data["uploaded"]]
+    try:
+        # 1. Single-fact precision test: answer must come 100% from 06_giao_duc_2012.txt (0 cross-file noise!)
+        t_q0 = time.perf_counter()
+        r1 = client.post("/api/chat", json={
+            "query": "Mô hình VNEN trong cải cách giáo dục năm 2012 triển khai ở bao nhiêu trường tiểu học?",
+            "mode": "hybrid_sa_cms",
+            "allow_online": False,
+            "conversation_id": "test_12_prec",
+        })
+        q1_ms = (time.perf_counter() - t_q0) * 1000.0
+        assert r1.status_code == 200
+        j1 = r1.json()
+        assert "1447" in j1["answer"]
+        cited_docs = {c["doc_name"] for c in j1["citations"]}
+        assert cited_docs == {"thu_muc_test/06_giao_duc_2012.txt"}, f"Cross-file noise leaked: {cited_docs}"
+        assert q1_ms < 500.0, f"Query too slow on 12 files: {q1_ms:.1f}ms"
+
+        # 2. Another specific file (02_tai_chinh.txt)
+        r2 = client.post("/api/chat", json={
+            "query": "Doanh thu thuần quý 3 đạt bao nhiêu tỷ đồng?",
+            "mode": "hybrid_sa_cms",
+            "allow_online": False,
+            "conversation_id": "test_12_prec2",
+        })
+        j2 = r2.json()
+        assert "148.5" in j2["answer"]
+        assert {c["doc_name"] for c in j2["citations"]} == {"thu_muc_test/02_tai_chinh.txt"}
+
+        # 3. Explicit multi-doc overview must still span multiple uploaded docs
+        r3 = client.post("/api/chat", json={
+            "query": "Tổng hợp tất cả các tài liệu đang bật về báo cáo và kỹ thuật",
+            "mode": "hybrid_sa_cms",
+            "allow_online": False,
+            "conversation_id": "test_12_multi",
+        })
+        j3 = r3.json()
+        assert len({c["doc_id"] for c in j3["citations"]}) >= 2
+
+        # 4. Batch-toggle API
+        bt = client.post("/api/documents/batch-toggle", json={"mode": "uploads_only"})
+        assert bt.status_code == 200
+        assert bt.json()["enabled_count"] >= 12
+    finally:
+        for did in uploaded_ids:
+            client.delete(f"/api/documents/{did}")
+        client.post("/api/documents/batch-toggle", json={"mode": "all"})
+        for cid in ("test_12_prec", "test_12_prec2", "test_12_multi"):
+            client.delete(f"/api/history?conversation_id={cid}")

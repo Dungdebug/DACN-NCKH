@@ -14,6 +14,7 @@ from collections import OrderedDict
 from contextlib import nullcontext
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -1418,9 +1419,58 @@ class DocumentMemoryBank:
         self._cpu_sem_mat: Optional[torch.Tensor] = None
         self._cpu_title_mat: Optional[torch.Tensor] = None
         self._use_mean_centering: bool = False
+        self._bm25_tf: List[Dict[str, int]] = []
+        self._bm25_dl: List[int] = []
+        self._bm25_df: Dict[str, int] = {}
+        self._bm25_avg_dl: float = 1.0
         self.entries: Dict[str, Dict[str, Any]] = {}
 
         self._load_all_persisted_banks()
+
+    @staticmethod
+    def _pack_states_fp16(states_per_block: List[List[Dict[str, Any]]]) -> List[List[Dict[str, Any]]]:
+        """Compresses per-block memory states to FP16 on disk (drops transient momentum -> ~4x smaller .bank.pt)."""
+        packed: List[List[Dict[str, Any]]] = []
+        for blk_st in states_per_block:
+            layers_out: List[Dict[str, Any]] = []
+            for layer_st in blk_st:
+                d_out: Dict[str, Any] = {}
+                for k, v in layer_st.items():
+                    if k in ("mom_fast", "mom_slow"):
+                        continue
+                    if isinstance(v, torch.Tensor) and v.is_floating_point():
+                        d_out[k] = v.detach().to(device="cpu", dtype=torch.float16)
+                    else:
+                        d_out[k] = v
+                layers_out.append(d_out)
+            packed.append(layers_out)
+        return packed
+
+    @staticmethod
+    def _unpack_states_fp32(states_per_block: List[List[Dict[str, Any]]]) -> List[List[Dict[str, Any]]]:
+        """Restores FP16 or legacy FP32 saved memory states back to FP32 with zero momentum tensors if omitted."""
+        unpacked: List[List[Dict[str, Any]]] = []
+        for blk_st in states_per_block:
+            layers_out: List[Dict[str, Any]] = []
+            for layer_st in blk_st:
+                d_out: Dict[str, Any] = {}
+                for k, v in layer_st.items():
+                    if isinstance(v, torch.Tensor) and v.is_floating_point():
+                        d_out[k] = v.to(dtype=torch.float32)
+                    else:
+                        d_out[k] = v
+                if "M_fast" in d_out and "mom_fast" not in d_out:
+                    d_out["mom_fast"] = torch.zeros_like(d_out["M_fast"])
+                if "M_slow" in d_out and "mom_slow" not in d_out:
+                    d_out["mom_slow"] = torch.zeros_like(d_out["M_slow"])
+                layers_out.append(d_out)
+            unpacked.append(layers_out)
+        return unpacked
+
+    @staticmethod
+    def _bm25_tokens(text: str) -> List[str]:
+        norm = _strip_accents_lower(text or "")
+        return [t for t in re.findall(r"[a-z0-9]+", norm) if len(t) >= 2 or t.isdigit()]
 
     def _cache_doc_states(self, pid: str, states_per_block: List[List[Dict[str, Any]]]) -> None:
         self._state_lru[pid] = states_per_block
@@ -1530,6 +1580,24 @@ class DocumentMemoryBank:
             self._gpu_mid_mean = None
             self._use_mean_centering = False
 
+        # Build lightweight corpus-IDF BM25 table over all blocks for `hybrid_bm25_384d` routing (<5 ms CPU)
+        self._bm25_tf = []
+        self._bm25_dl = []
+        self._bm25_df = {}
+        total_dl = 0
+        for r in self._block_refs:
+            b_blk = self._doc_cache[r["parent_doc_id"]]["blocks"][int(r["block_idx"])]
+            toks = self._bm25_tokens(f"{r.get('source_file_name', '')} {r.get('section_title', '')} {b_blk.get('stream', '')}")
+            tf_map: Dict[str, int] = {}
+            for t in toks:
+                tf_map[t] = tf_map.get(t, 0) + 1
+            for t in tf_map.keys():
+                self._bm25_df[t] = self._bm25_df.get(t, 0) + 1
+            self._bm25_tf.append(tf_map)
+            self._bm25_dl.append(len(toks))
+            total_dl += len(toks)
+        self._bm25_avg_dl = max(1.0, total_dl / max(1, len(self._bm25_dl)))
+
         self._save_index()
 
     def _save_index(self) -> None:
@@ -1578,6 +1646,7 @@ class DocumentMemoryBank:
         sem_mat = torch.stack([_embed_384d_content(b["stream"]) for b in blocks], dim=0)
         title_mat = torch.stack([_embed_384d_content(b["section_title"]) for b in blocks], dim=0)
 
+        packed_states = self._pack_states_fp16(states_list)
         bank_path = self.bank_dir / f"{base_id}.bank.pt"
         payload = {
             "doc_id": base_id,
@@ -1600,7 +1669,7 @@ class DocumentMemoryBank:
                     "tokens": b["tokens"],
                     "is_reference": bool(b.get("is_reference", False)),
                     "stream": b["stream"],
-                    "memory_states": states_list[i],
+                    "memory_states": packed_states[i],
                 }
                 for i, b in enumerate(blocks)
             ],
@@ -1663,6 +1732,7 @@ class DocumentMemoryBank:
             )
             sem_mat = torch.stack([_embed_384d_content(b["stream"]) for b in blocks], dim=0)
             title_mat = torch.stack([_embed_384d_content(b["section_title"]) for b in blocks], dim=0)
+            packed_states = self._pack_states_fp16(states_list)
             base_id = hashlib.sha1(f"{p.as_posix()}:{p.stat().st_size}".encode("utf-8")).hexdigest()[:12]
             bank_path = self.bank_dir / f"{base_id}.bank.pt"
             payload = {
@@ -1686,7 +1756,7 @@ class DocumentMemoryBank:
                         "tokens": b["tokens"],
                         "is_reference": bool(b.get("is_reference", False)),
                         "stream": b["stream"],
-                        "memory_states": states_list[i],
+                        "memory_states": packed_states[i],
                     }
                     for i, b in enumerate(blocks)
                 ],
@@ -1756,7 +1826,8 @@ class DocumentMemoryBank:
                 bp = Path(payload.get("bank_path", ""))
                 if bp.exists():
                     full_p = torch.load(str(bp), map_location="cpu", weights_only=False)
-                    st_list = [b.get("memory_states") for b in full_p.get("blocks") or []]
+                    raw_st = [b.get("memory_states") for b in full_p.get("blocks") or []]
+                    st_list = self._unpack_states_fp32(raw_st)
                     self._cache_doc_states(pid, st_list)
                     blk["memory_states"] = st_list[bidx]
                 else:
@@ -1791,21 +1862,42 @@ class DocumentMemoryBank:
             return [], 0.0
 
         mode = (router_mode or "hybrid_384d").strip().lower()
-        if mode == "hybrid_384d" and self._cpu_sem_mat is not None:
+        if mode in ("hybrid_384d", "hybrid_bm25_384d") and self._cpu_sem_mat is not None:
             t_mat0 = time.perf_counter()
             q_sem = _embed_384d_content(query)
             cos_body = torch.mv(self._cpu_sem_mat, q_sem)
             if self._cpu_title_mat is not None:
                 cos_title = torch.mv(self._cpu_title_mat, q_sem)
-                scores = 0.70 * cos_body + 0.30 * cos_title
+                sem_scores = 0.70 * cos_body + 0.30 * cos_title
             else:
-                scores = cos_body
+                sem_scores = cos_body
+            if mode == "hybrid_bm25_384d" and len(self._bm25_tf) == len(self._block_refs):
+                q_toks = list(dict.fromkeys(self._bm25_tokens(query)))
+                n_blk = max(1, len(self._bm25_tf))
+                k1, b_param = 1.5, 0.75
+                bm25_raw = np.zeros(n_blk, dtype=np.float32)
+                if q_toks:
+                    for term in q_toks:
+                        df = self._bm25_df.get(term, 0)
+                        if df == 0:
+                            continue
+                        idf = math.log(1.0 + (n_blk - df + 0.5) / (df + 0.5))
+                        for idx_b, tf_map in enumerate(self._bm25_tf):
+                            tf = tf_map.get(term, 0)
+                            if tf:
+                                dl = max(1, self._bm25_dl[idx_b])
+                                bm25_raw[idx_b] += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b_param + b_param * dl / self._bm25_avg_dl))
+                max_b = float(bm25_raw.max()) if bm25_raw.size else 0.0
+                bm25_norm = torch.from_numpy(bm25_raw / max_b) if max_b > 1e-6 else torch.zeros_like(sem_scores)
+                scores = 0.55 * bm25_norm + 0.45 * sem_scores
+            else:
+                scores = sem_scores
             # Year constraint boost/penalty when query explicitly names a 4-digit year (e.g. "giáo dục năm 2012")
             q_years = _extract_years(query)
             if q_years:
                 yr_adj = []
                 for r in self._block_refs:
-                    b_stream = str(self._get_block_data(r).get("stream") or "")
+                    b_stream = str(self._get_block_data(r, include_states=False).get("stream") or "")
                     yr_adj.append(0.10 if any(y in b_stream for y in q_years) else -0.06)
                 scores = scores + torch.tensor(yr_adj, dtype=scores.dtype, device=scores.device)
             dev_mask = torch.device("cpu")
@@ -1959,13 +2051,13 @@ class DocumentMemoryBank:
             else:
                 chapters[chap_index[key]]["refs"].append(r)
 
-        # Keep chapters that have genuine non-boilerplate prose sentences
+        # Keep chapters that have genuine non-boilerplate prose sentences (text-only read -> include_states=False!)
         valid_chapters: List[Dict[str, Any]] = []
         for ch in chapters:
             ch_sents: List[str] = []
             seen_s = set()
             for r in ch["refs"]:
-                blk = self._get_block_data(r)
+                blk = self._get_block_data(r, include_states=False)
                 for s in _split_clean_sentences(str(blk.get("stream") or ""), exclude_boilerplate=True):
                     nk = _strip_accents_lower(s)[:90]
                     if nk not in seen_s:
@@ -1978,7 +2070,7 @@ class DocumentMemoryBank:
         if not valid_chapters:
             # Graceful fallback for tiny synthetic/table-only docs
             for ch in chapters[:max_sections]:
-                blk0 = self._get_block_data(ch["refs"][0])
+                blk0 = self._get_block_data(ch["refs"][0], include_states=False)
                 fallback_s = _split_clean_sentences(str(blk0.get("stream") or ""), exclude_boilerplate=False)
                 ch["sentences"] = fallback_s or [_clean_evidence_text(str(blk0.get("stream") or ""), max_chars=280)]
                 valid_chapters.append(ch)
@@ -1989,10 +2081,11 @@ class DocumentMemoryBank:
             if matched_ch:
                 valid_chapters = matched_ch
 
-        # Per-Document Chapter Quota when summarizing multiple documents (ensures all 8-20+ files are covered)
+        # Per-Document Chapter Quota capped strictly at `max_sections` (fast on CPU laptops even with 20 docs)
         n_unique_docs = len({ch["parent_doc_id"] for ch in valid_chapters})
+        hard_max_ch = max(1, min(12, int(max_sections)))
         if n_unique_docs >= 2 and not chapter_filter:
-            per_doc_cap = max(2, min(4, max(12, int(max_sections)) // n_unique_docs))
+            per_doc_cap = max(1, min(3, hard_max_ch // n_unique_docs))
             picked_chapters = []
             by_pid: Dict[str, List[Dict[str, Any]]] = {}
             for ch in valid_chapters:
@@ -2003,13 +2096,13 @@ class DocumentMemoryBank:
                 else:
                     idxs = sorted({round(i * (len(pid_chs) - 1) / max(1, per_doc_cap - 1)) for i in range(per_doc_cap)})
                     picked_chapters.extend(pid_chs[i] for i in idxs[:per_doc_cap])
+            picked_chapters = picked_chapters[:hard_max_ch]
         else:
-            max_ch = max(1, min(12, int(max_sections)))
-            if len(valid_chapters) <= max_ch:
+            if len(valid_chapters) <= hard_max_ch:
                 picked_chapters = valid_chapters
             else:
-                idxs = sorted({round(i * (len(valid_chapters) - 1) / max(1, max_ch - 1)) for i in range(max_ch)})
-                picked_chapters = [valid_chapters[i] for i in idxs[:max_ch]]
+                idxs = sorted({round(i * (len(valid_chapters) - 1) / max(1, hard_max_ch - 1)) for i in range(hard_max_ch)})
+                picked_chapters = [valid_chapters[i] for i in idxs[:hard_max_ch]]
 
         # 3. Build Document Structure Overview header
         doc_names = ", ".join(m["file_name"] for m in doc_meta_seen.values())
@@ -2039,7 +2132,8 @@ class DocumentMemoryBank:
             ref0 = ch["refs"][0]
             picked_refs.append(ref0)
             blk0 = self._get_block_data(ref0)
-            sents = ch["sentences"][:32]  # Cap per-chapter candidate pool for fast batched LSS
+            sent_cap = 32 if self.engine.device.type == "cuda" else 16
+            sents = ch["sentences"][:sent_cap]  # Cap per-chapter candidate pool for fast batched LSS
             sec_lbl = ch["chapter_title"]
 
             if len(sents) <= 3:
@@ -2148,8 +2242,8 @@ class DocumentMemoryBank:
             if chap_block_ids:
                 qa_allowed = chap_block_ids
 
-        # In hybrid_384d mode, gather Top-5 blocks for Multi-Block Grounded QA
-        fetch_k = max(5, int(top_k)) if mode == "hybrid_384d" else int(top_k)
+        # In hybrid modes, gather Top-5 blocks for Multi-Block Grounded QA
+        fetch_k = max(5, int(top_k)) if mode in ("hybrid_384d", "hybrid_bm25_384d") else int(top_k)
         routed, route_ms = self.route_with_timing(
             route_q,
             top_k=fetch_k,
@@ -2160,12 +2254,12 @@ class DocumentMemoryBank:
             raise ValueError("DocumentMemoryBank is empty or no allowed documents matched.")
 
         active_mode = str(routed[0].get("router_mode", mode))
-        eff_thresh = float(min_cos_threshold) if min_cos_threshold is not None else (0.22 if active_mode == "hybrid_384d" else 0.05)
+        eff_thresh = float(min_cos_threshold) if min_cos_threshold is not None else (0.22 if active_mode in ("hybrid_384d", "hybrid_bm25_384d") else 0.05)
 
         best_score = float(routed[0].get("cosine_similarity", 0.0))
         z_margin = float(routed[0].get("z_margin", 0.0))
         n_cand = int(routed[0].get("n_candidates", 1))
-        blk0 = self._get_block_data(routed[0])
+        blk0 = self._get_block_data(routed[0], include_states=(active_mode == "pure_struct_hope"))
         evidence = {
             "doc_name": routed[0].get("source_file_name") or routed[0].get("title", ""),
             "section_title": routed[0].get("section_title", "Full Document"),
@@ -2206,36 +2300,38 @@ class DocumentMemoryBank:
                 routed[: max(1, int(top_k))],
             )
 
-        mem_states = [
-            {k: (v.to(self.engine.device) if isinstance(v, torch.Tensor) else v) for k, v in st.items()}
-            for st in blk0["memory_states"]
-        ]
-        if int(top_k) >= 2 and len(routed) >= 2:
-            blk1 = self._get_block_data(routed[1])
-            s2 = str(blk1.get("stream") or "").strip()
-            if s2:
-                mem_states, _ = self.engine.ingest_stream(s2, consolidation_passes=1, init_memory_states=mem_states, first_pass_eta_scale=0.5)
+        # Multi-Block Grounded QA with relative-margin doc-locking (prevents unrelated files leaking into QA!)
+        t_qa0 = time.perf_counter()
+        rel_floor = max(eff_thresh, 0.78 * best_score)
+        win_pid = routed[0].get("parent_doc_id")
+        qualifying = [
+            r for r in routed
+            if float(r.get("cosine_similarity", 0.0)) >= rel_floor
+        ][:5] or routed[:1]
+        # Lock to Top-1 doc if its lead over any other doc is clear (>= 1.25x), else cap to top-2 docs
+        other_docs = [r for r in qualifying if r.get("parent_doc_id") != win_pid]
+        if other_docs and best_score >= 1.25 * float(other_docs[0].get("cosine_similarity", 0.0)):
+            qualifying = [r for r in qualifying if r.get("parent_doc_id") == win_pid] or routed[:1]
+        else:
+            seen_pids: List[str] = []
+            capped_q: List[Dict[str, Any]] = []
+            for r in qualifying:
+                pid_r = str(r.get("parent_doc_id") or "")
+                if pid_r not in seen_pids:
+                    if len(seen_pids) >= 2:
+                        continue
+                    seen_pids.append(pid_r)
+                capped_q.append(r)
+            qualifying = capped_q or routed[:1]
 
-        # Semantic-Routed Context Re-Injection (~384 local tokens of the winning block)
-        out = self.engine.answer_question(
-            route_q,
-            mem_states,
-            max_new_tokens=max_new_tokens,
-            confidence_threshold=confidence_threshold,
-            context_stream=blk0.get("stream"),
-        )
-        model_raw_answer = str(out.get("answer") or "").strip()
-
-        # Multi-Block Grounded QA (Top-3..5 blocks > eff_thresh + MMR 4-6 complete sentences grouped by chapter)
-        qualifying = [r for r in routed if float(r.get("cosine_similarity", 0.0)) >= eff_thresh][:5]
-        if not qualifying:
-            qualifying = routed[:1]
-
+        multi_doc_qa = len({r.get("parent_doc_id") for r in qualifying}) >= 2
         cand_items: List[Tuple[str, str, float]] = []  # (section_label, sentence, block_score)
         seen_qa = set()
         for r in qualifying:
-            b_data = self._get_block_data(r)
+            b_data = self._get_block_data(r, include_states=False)
             sec_base = re.sub(r"\s*\(Part\s+\d+\)$", "", str(r.get("section_title") or "Nội dung")).strip()
+            if multi_doc_qa:
+                sec_base = f"[{r.get('source_file_name') or r.get('title', '')}] {sec_base}"
             b_sc = float(r.get("cosine_similarity", 0.0))
             b_sents = _split_clean_sentences(str(b_data.get("stream") or ""), exclude_boilerplate=True)
             if not b_sents:
@@ -2268,7 +2364,6 @@ class DocumentMemoryBank:
             chosen = [cand_items[i] for i in sel_idxs] if sel_idxs else cand_items[:4]
             key_sents = [it[1] for it in chosen]
 
-            # Group selected sentences cleanly by chapter/section title
             grouped: Dict[str, List[str]] = {}
             for sec_lbl, sent_txt, _ in chosen:
                 grouped.setdefault(sec_lbl, []).append(sent_txt)
@@ -2278,11 +2373,40 @@ class DocumentMemoryBank:
             ]
             grounded_md = "\n\n".join(md_blocks)
 
-        if active_mode == "hybrid_384d" and grounded_md:
-            # Present clean Multi-Block Grounded QA directly (avoids garbled 15M-param Vietnamese text),
-            # while keeping `model_raw_answer` in metadata for academic inspection.
-            out["answer"] = grounded_md
-            out["refused"] = False
+        # Skip discarded 96-step neural autoregressive decode in hybrid modes when grounded_md succeeds (10-30x faster CPU!)
+        if active_mode in ("hybrid_384d", "hybrid_bm25_384d") and grounded_md:
+            qa_ms = round((time.perf_counter() - t_qa0) * 1000.0 + route_ms, 2)
+            gen_toks = max(1, len(grounded_md.split()))
+            out: Dict[str, Any] = {
+                "answer": grounded_md,
+                "generated_tokens": gen_toks,
+                "avg_confidence": round(min(0.99, max(0.5, best_score)), 4),
+                "refused": False,
+                "latency_ms": qa_ms,
+                "tokens_per_sec": round(gen_toks / max(1e-4, qa_ms / 1000.0), 1),
+            }
+            model_raw_answer = ""
+        else:
+            if "memory_states" not in blk0:
+                blk0 = self._get_block_data(routed[0], include_states=True)
+            mem_states = [
+                {k: (v.to(self.engine.device) if isinstance(v, torch.Tensor) else v) for k, v in st.items()}
+                for st in blk0["memory_states"]
+            ]
+            if int(top_k) >= 2 and len(routed) >= 2:
+                blk1 = self._get_block_data(routed[1], include_states=False)
+                s2 = str(blk1.get("stream") or "").strip()
+                if s2:
+                    mem_states, _ = self.engine.ingest_stream(s2, consolidation_passes=1, init_memory_states=mem_states, first_pass_eta_scale=0.5)
+
+            out = self.engine.answer_question(
+                route_q,
+                mem_states,
+                max_new_tokens=max_new_tokens,
+                confidence_threshold=confidence_threshold,
+                context_stream=blk0.get("stream"),
+            )
+            model_raw_answer = str(out.get("answer") or "").strip()
 
         out["model_raw_answer"] = model_raw_answer
         out["grounded_answer"] = grounded_md

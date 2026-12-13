@@ -36,6 +36,8 @@ const docList = $("docList");
 const docCountBadge = $("docCountBadge");
 const sidebarUploadBtn = $("sidebarUploadBtn");
 const sidebarFolderBtn = $("sidebarFolderBtn");
+const onlyUploadedDocsBtn = $("onlyUploadedDocsBtn");
+const uncheckAllDocsBtn = $("uncheckAllDocsBtn");
 const folderInput = $("folderInput");
 const clearAllDocsBtn = $("clearAllDocsBtn");
 const restoreDocsBtn = $("restoreDocsBtn");
@@ -456,6 +458,9 @@ function renderDocuments() {
   docCountBadge.textContent = `${enabledCount}/${state.documents.length}`;
   composerScopeInfo.textContent = `Đang tra cứu trên ${enabledCount} tài liệu • Nhấn Enter để gửi, Shift+Enter xuống dòng`;
 
+  const hasUploads = state.documents.some((d) => d.category === "uploaded");
+  if (onlyUploadedDocsBtn) onlyUploadedDocsBtn.classList.toggle("hidden", !hasUploads);
+  if (uncheckAllDocsBtn) uncheckAllDocsBtn.classList.toggle("hidden", enabledCount === 0);
   clearAllDocsBtn.classList.toggle("hidden", state.documents.length === 0);
   restoreDocsBtn.classList.toggle("hidden", !state.hasHiddenBuiltins);
 
@@ -543,6 +548,35 @@ function renderDocuments() {
     item.appendChild(meta);
     item.appendChild(actionsWrap);
     docList.appendChild(item);
+  });
+}
+
+if (onlyUploadedDocsBtn) {
+  onlyUploadedDocsBtn.addEventListener("click", async () => {
+    const res = await fetch("/api/documents/batch-toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "uploads_only" }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      showToast(`Chỉ bật ${data.enabled_count} tài liệu bạn đã tải lên (đã tắt tài liệu mặc định).`);
+      await fetchHealthAndDocs();
+    }
+  });
+}
+
+if (uncheckAllDocsBtn) {
+  uncheckAllDocsBtn.addEventListener("click", async () => {
+    const res = await fetch("/api/documents/batch-toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "none" }),
+    });
+    if (res.ok) {
+      showToast("Đã bỏ chọn tất cả tài liệu. Hãy tích vào đúng file cần hỏi.");
+      await fetchHealthAndDocs();
+    }
   });
 }
 
@@ -662,7 +696,8 @@ async function handleUploadFiles(filesOrItems) {
       if (!res.ok) {
         showToast(`Lỗi nạp thư mục: ${data.detail || "Không thể tải lên"}`);
       } else {
-        showToast(`Đã nạp xong ${data.uploaded_count}/${valid.length} tài liệu (${data.total_chunks} đoạn).`);
+        const isoMsg = data.builtins_disabled ? " • Đã tự tắt tài liệu mặc định chống nhiễu" : "";
+        showToast(`Đã nạp xong ${data.uploaded_count}/${valid.length} tài liệu (${data.total_chunks} đoạn${isoMsg}).`);
         await fetchHealthAndDocs();
       }
     } catch {
@@ -1537,7 +1572,6 @@ function setActiveView(view) {
     });
   }
   if (isBench) fetchBenchmarkCompare();
-  if (isOffline) fetchOfflineDocuments();
 }
 
 if (viewSwitcher) {
