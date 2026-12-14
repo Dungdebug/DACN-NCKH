@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+import difflib
 import hashlib
 import json
 import math
@@ -457,14 +458,23 @@ class DocumentRAGEngine:
         )
         chunks: List[DocChunk] = []
         idx = 0
+        current_chap = ""
         current_sec = "Tổng quan"
+        current_level = 1
         buf = ""
 
-        def _flush(section_title: str, content: str) -> None:
+        def _make_sec_path(chap: str, sec: str) -> str:
+            if chap and sec and chap != sec:
+                return f"{chap} > {sec}"
+            return sec or chap or "Tổng quan"
+
+        def _flush(section_title: str, content: str, chap_title: str, lvl: int) -> None:
             nonlocal idx
             s = content.strip()
             if not s:
                 return
+            sec_path = _make_sec_path(chap_title, section_title)
+            parent_sec_id = f"{doc_id}::sec_{abs(hash(chap_title)) % 100000}" if chap_title else ""
             if len(s) <= max_chars:
                 chunks.append(DocChunk(
                     chunk_id=f"{doc_id}_{idx}",
@@ -472,6 +482,10 @@ class DocumentRAGEngine:
                     doc_name=doc_name,
                     section=section_title,
                     text=s,
+                    section_path=sec_path,
+                    parent_section_id=parent_sec_id,
+                    level=lvl,
+                    order_index=idx,
                 ))
                 idx += 1
                 return
@@ -494,31 +508,43 @@ class DocumentRAGEngine:
                         doc_name=doc_name,
                         section=section_title,
                         text=piece,
+                        section_path=sec_path,
+                        parent_section_id=parent_sec_id,
+                        level=lvl,
+                        order_index=idx,
                     ))
                     idx += 1
                 if end >= len(s):
                     break
                 start = max(end - 150, start + 200)
 
+        chap_re = re.compile(r"^(?:#\s+.+|(?:CH[UƯ]ƠNG|PH[AẦ]N|CHAPTER)\s+\d+[^\n]*)$", re.IGNORECASE)
         for para in re.split(r"\n\s*\n", clean):
             p = para.strip()
             if not p:
                 continue
             first_line = p.splitlines()[0].strip()
             if len(first_line) <= 100 and heading_re.match(first_line):
-                _flush(current_sec, buf)
+                _flush(current_sec, buf, current_chap, current_level)
                 buf = ""
-                current_sec = first_line.lstrip("#").strip()[:90]
+                cleaned_head = first_line.lstrip("#").strip()[:90]
+                if chap_re.match(first_line):
+                    current_chap = cleaned_head
+                    current_sec = cleaned_head
+                    current_level = 1
+                else:
+                    current_sec = cleaned_head
+                    current_level = 2 if current_chap else 1
                 rest = "\n".join(p.splitlines()[1:]).strip()
                 if rest:
                     buf = rest
                 continue
             if buf and len(buf) + len(p) + 2 > max_chars:
-                _flush(current_sec, buf)
+                _flush(current_sec, buf, current_chap, current_level)
                 buf = p
             else:
                 buf = (buf + "\n\n" + p).strip() if buf else p
-        _flush(current_sec, buf)
+        _flush(current_sec, buf, current_chap, current_level)
         return chunks
 
     def _add_document_from_text(
@@ -1200,6 +1226,21 @@ class DocumentRAGEngine:
                     for ch in self.chunks
                 ])
 
+    def _fuzzy_expand_tokens(self, tokens: List[str]) -> List[str]:
+        if not self._df:
+            return tokens
+        vocab_cands = [t for t in self._df.keys() if len(t) >= 5]
+        if not vocab_cands:
+            return tokens
+        out: List[str] = []
+        for qt in tokens:
+            out.append(qt)
+            if len(qt) >= 5 and qt not in self._df:
+                matches = difflib.get_close_matches(qt, vocab_cands, n=1, cutoff=0.62)
+                if matches:
+                    out.append(matches[0])
+        return out
+
     def retrieve(
         self,
         query: str,
@@ -1219,6 +1260,7 @@ class DocumentRAGEngine:
             q_tokens = expand_query_tokens(query, include_ml_synonyms=has_builtin_active)
             if not q_tokens:
                 return []
+            q_tokens = self._fuzzy_expand_tokens(q_tokens)
             q_base_tokens = tokenize(query)
             q_accent_tokens = tokenize_accent(query)
             q_bigrams = make_bigrams(q_base_tokens)
@@ -1246,7 +1288,10 @@ class DocumentRAGEngine:
             chap_nums = re.findall(r"(?:chuong|chapter|phan)\s*(\d+)", norm_query)
             wants_all = any(
                 kw in norm_query
-                for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "overview", "summarize", "all")
+                for kw in (
+                    "tong quan", "tom tat", "tat ca", "toan bo", "noi dung",
+                    "chi tiet", "day du", "tron bo", "overview", "summarize", "all",
+                )
             )
             asks_boilerplate = any(
                 kw in norm_query
@@ -1463,15 +1508,29 @@ class DocumentRAGEngine:
         matched_section_exact = False
         token_budget_fallback = False
         TOKEN_BUDGET = 3500
+        CHAPTER_TOKEN_BUDGET = 12000
+
+        def _is_toc_chunk(ch: DocChunk) -> bool:
+            sec_l = strip_accents((ch.section_path or ch.section).lower())
+            if "muc luc" in sec_l or ch.text.count("....") >= 2 or ch.is_boilerplate:
+                return True
+            # Detect Word TOC lines where page numbers stick to section titles (e.g. "1.1.Khảo sát hiện trường3")
+            toc_line_hits = len(re.findall(r"(?:^|\s)\d+(?:\.\d+)+\.?[^\n]{4,80}\d{1,3}(?=\s|$)", ch.text))
+            if toc_line_hits >= 3 and len(ch.text) < 1800:
+                return True
+            if re.search(r"[A-ZÀ-Ỹ]{3,}\d{1,3}$", ch.section.strip()):
+                return True
+            return False
+
         if chap_nums and wants_all:
             with self.cms_memory.lock:
                 target_chap_chunks: List[Tuple[float, DocChunk]] = []
                 for ch in self.chunks:
                     if ch.doc_id not in allowed_ids:
                         continue
-                    sec_norm = strip_accents((ch.section_path or ch.section).lower())
-                    if "muc luc" in sec_norm or ch.text.count("....") >= 2:
+                    if _is_toc_chunk(ch):
                         continue
+                    sec_norm = strip_accents((ch.section_path or ch.section).lower())
                     if any(
                         re.search(rf"(?:chuong|chapter|phan)\s*{cn}\b", sec_norm)
                         or re.match(rf"^{cn}(?:\.\d+)*\b", strip_accents(ch.section.lower()))
@@ -1481,22 +1540,19 @@ class DocumentRAGEngine:
                         target_chap_chunks.append((sc_val, ch))
             target_chap_chunks.sort(key=lambda x: x[1].order_index)
             total_tok = sum(max(1, len(c.text) // 4) for _, c in target_chap_chunks)
-            if target_chap_chunks and total_tok <= TOKEN_BUDGET:
+            if target_chap_chunks and total_tok <= CHAPTER_TOKEN_BUDGET:
                 top = target_chap_chunks
                 matched_section_exact = True
             elif target_chap_chunks:
-                # Exceeded Token Budget: fall back to Level-2 Section Memory summaries
+                # Exceeded Chapter Token Budget: sample representative chunks across ALL sections in order
                 token_budget_fallback = True
                 matched_section_exact = True
-                seen_sec_rep: set = set()
                 summary_chunks: List[Tuple[float, DocChunk]] = []
-                for sc_val, ch in target_chap_chunks:
-                    s_key = (ch.doc_id, ch.section)
-                    if s_key in seen_sec_rep:
-                        continue
-                    seen_sec_rep.add(s_key)
+                step = max(1, len(target_chap_chunks) // 24)
+                for idx_tc in range(0, len(target_chap_chunks), step):
+                    sc_val, ch = target_chap_chunks[idx_tc]
                     sums = self.cms_memory.get_section_summaries(ch.doc_id, section_prefix=ch.section)
-                    sum_txt = sums[0]["summary"] if sums else ch.text[:320]
+                    sum_txt = ch.text[:480] if len(target_chap_chunks) > 1 else (sums[0]["summary"] if sums else ch.text[:480])
                     summary_chunks.append((
                         sc_val,
                         DocChunk(
@@ -1515,12 +1571,18 @@ class DocumentRAGEngine:
                             page_number=ch.page_number,
                         ),
                     ))
-                top = summary_chunks[:20]
+                top = summary_chunks[:24]
             else:
                 top = reranked[:top_k]
         else:
             # Subtree Expansion: match section title strongly (even without explicit "tất cả"/"phần"/"mục")
-            q_set = set(q_tokens)
+            _title_stop = {
+                "cho", "toi", "biet", "tat", "ca", "ve", "phan", "muc", "chuong",
+                "section", "chapter", "la", "gi", "nhu", "the", "nao", "giai",
+                "thich", "chi", "tiet", "hay", "neu", "trinh", "bay", "noi", "dung",
+                "cua", "trong", "tai", "lieu", "co", "nhung", "gi", "tom", "luoc",
+            }
+            q_core_set = {t for t in set(q_tokens) if t not in _title_stop} or set(q_tokens)
             best_sec_key: Optional[Tuple[str, str]] = None
             best_sec_id: Optional[str] = None
             best_sec_score = 0.0
@@ -1531,12 +1593,14 @@ class DocumentRAGEngine:
                     sec_norm = ch.norm_section
                     if "muc luc" in sec_norm or ch.norm_text.count("....") >= 2:
                         continue
-                    sec_toks = ch.section_tokens
+                    # Strip leading numbering (e.g. "2.2. ") so title tokens match cleanly
+                    sec_clean = re.sub(r"^\d+(?:\.\d+)*\.?\s*", "", sec_norm).strip()
+                    sec_toks = set(tokenize(sec_clean)) if sec_clean else ch.section_tokens
                     if len(sec_toks) < 2:
                         continue
-                    cov = len(sec_toks & q_set) / len(sec_toks)
-                    if cov >= 0.72 and len(sec_toks & q_set) >= 2:
-                        sc = cov + 0.1 * len(sec_toks & q_set) + (0.05 if ch.doc_id.startswith("upload_") else 0.0)
+                    cov = len(sec_toks & q_core_set) / len(sec_toks)
+                    if cov >= 0.72 and len(sec_toks & q_core_set) >= 2:
+                        sc = cov + 0.1 * len(sec_toks & q_core_set) + (0.05 if ch.doc_id.startswith("upload_") else 0.0)
                         if sc > best_sec_score:
                             best_sec_score = sc
                             best_sec_key = (ch.doc_id, ch.section)
@@ -1546,7 +1610,7 @@ class DocumentRAGEngine:
                 if (
                     not multi_doc_overview
                     and best_sec_key is not None
-                    and (best_sec_score >= 0.85 or qa_info["is_section_list"] or qa_info["is_overview"] or any(w in norm_query for w in ("phan ", "muc ", "chuong ", "section ", "la gi")))
+                    and (best_sec_score >= 0.85 or qa_info["is_section_list"] or qa_info["is_overview"] or any(w in norm_query for w in ("phan ", "muc ", "chuong ", "section ", "la gi", "tat ca")))
                 ):
                     exact_sec_chunks: List[Tuple[float, DocChunk]] = []
                     for ch in self.chunks:
@@ -1571,6 +1635,32 @@ class DocumentRAGEngine:
                         top = _select_multidoc_top(reranked, top_k)
                 else:
                     top = _select_multidoc_top(reranked, top_k)
+                    # Adjacent-chunk continuation & cross-section noise pruning for single-topic QA
+                    if top and not multi_doc_overview and not qa_info["is_compare"]:
+                        top_sc, top_ch = top[0]
+                        filtered_top: List[Tuple[float, DocChunk]] = [(top_sc, top_ch)]
+                        seen_cids = {top_ch.chunk_id}
+                        # Pull immediate next chunk in same section/doc if it continues a list or section
+                        for ch in self.chunks:
+                            if (
+                                ch.doc_id == top_ch.doc_id
+                                and ch.section == top_ch.section
+                                and ch.order_index == top_ch.order_index + 1
+                                and ch.chunk_id not in seen_cids
+                            ):
+                                adj_sc = max(top_sc * 0.88, bm25_map[ch.chunk_id][0] if ch.chunk_id in bm25_map else top_sc * 0.85)
+                                filtered_top.append((adj_sc, ch))
+                                seen_cids.add(ch.chunk_id)
+                                break
+                        # Keep remaining reranked chunks only if they are strongly relevant or in the same section
+                        for sc_val, ch in top[1:]:
+                            if ch.chunk_id in seen_cids:
+                                continue
+                            same_sec = (ch.doc_id == top_ch.doc_id and ch.section == top_ch.section)
+                            if same_sec or sc_val >= top_sc * 0.52:
+                                filtered_top.append((sc_val, ch))
+                                seen_cids.add(ch.chunk_id)
+                        top = filtered_top[:max(top_k, len(filtered_top) if len(filtered_top) <= top_k + 1 else top_k)]
         max_s = top[0][0] if top else 1.0
 
         results = []
@@ -1611,7 +1701,7 @@ class DocumentRAGEngine:
     # Answer Synthesis (100% Internal Structured SA-CMS Synthesizer)
     # -------------------------------------------------------------------------
     def _synthesize_cms_rag_answer(self, query: str, citations: List[Dict[str, Any]]) -> str:
-        q_tokens = set(expand_query_tokens(query, include_ml_synonyms=any(c["doc_id"].startswith("builtin_") for c in citations)))
+        q_tokens = set(self._fuzzy_expand_tokens(expand_query_tokens(query, include_ml_synonyms=any(c["doc_id"].startswith("builtin_") for c in citations))))
         norm_q = strip_accents(query.lower())
         qa_info = QueryUnderstanding.analyze(query)
         is_chap_overview = bool(re.findall(r"(?:chuong|chapter|phan)\s*\d+", norm_q)) and any(
@@ -2095,7 +2185,7 @@ class DocumentRAGEngine:
         # Strict Refusal Guard for Hybrid SA-CMS + RAG when evidence is absent or too weak
         base_q_list = tokenize(retrieval_query)
         base_q_toks = set(base_q_list)
-        q_tok_set = set(expand_query_tokens(retrieval_query))
+        q_tok_set = set(self._fuzzy_expand_tokens(expand_query_tokens(retrieval_query)))
         min_tok_hits = 2 if len(q_tok_set) >= 2 else 1
         top_chunk_hits = 0
         base_chunk_hits = 0
