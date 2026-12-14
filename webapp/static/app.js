@@ -2005,10 +2005,8 @@ function setupBenchmarkAutoRefresh() {
 }
 
 // ==========================================================================
-// Competition Demo Tools: 3-Way Arena, Conflict Auditor, Live Oscilloscope XAI, Audit Export
+// Tools: Live Oscilloscope XAI, Audit Export
 // ==========================================================================
-const arenaRunBtn = $("arenaRunBtn");
-const conflictAuditBtn = $("conflictAuditBtn");
 const exportAuditBtn = $("exportAuditBtn");
 const runOscilloscopeBtn = $("runOscilloscopeBtn");
 const oscilloscopeBox = $("oscilloscopeBox");
@@ -2040,92 +2038,6 @@ function appendLocalReportToChat(userPrompt, mdContent, gateActivations = null, 
   renderHistory();
   renderActiveSession();
   if (gateActivations) renderGateVisualizer(gateActivations);
-}
-
-if (conflictAuditBtn) {
-  conflictAuditBtn.addEventListener("click", async () => {
-    if (conflictAuditBtn.disabled) return;
-    conflictAuditBtn.disabled = true;
-    showToast("Đang quét mâu thuẫn số liệu & điều khoản giữa các tài liệu đang bật...");
-    try {
-      const res = await fetch("/api/documents/conflicts");
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Lỗi kiểm toán");
-      let md = `### [Mức 3 • Cross-Doc Conflict Auditor] Quét ${data.enabled_docs} tài liệu trong \`${data.audit_ms} ms\` (0% LLM ngoài)\n\n`;
-      if (data.conflicts && data.conflicts.length > 0) {
-        md += "| Mức độ | Chủ đề | Tài liệu A | Tài liệu B |\n| :---: | :--- | :--- | :--- |\n";
-        data.conflicts.forEach((cf) => {
-          const sev = cf.severity === "high" ? "🔴 Cao" : "🟡 Trung bình";
-          md += `| ${sev} | **${escapeMdCell(cf.subject)}** | **${escapeMdCell(cf.doc_a)}** › *${escapeMdCell(cf.section_a)}*: \`${escapeMdCell(cf.val_a)}\` | **${escapeMdCell(cf.doc_b)}** › *${escapeMdCell(cf.section_b)}*: \`${escapeMdCell(cf.val_b)}\` |\n`;
-        });
-      } else {
-        md += "Không phát hiện mâu thuẫn số liệu hoặc điều khoản trái ngược giữa các tài liệu đang bật.";
-      }
-      appendLocalReportToChat(
-        "Kiểm toán mâu thuẫn liên tài liệu (Mức 3 SA-CMS)",
-        md,
-        null,
-        Number(((data.audit_ms || 0) / 1000).toFixed(3))
-      );
-    } catch (err) {
-      showToast(`Lỗi kiểm toán: ${err.message}`);
-    } finally {
-      conflictAuditBtn.disabled = false;
-    }
-  });
-}
-
-if (arenaRunBtn) {
-  arenaRunBtn.addEventListener("click", async () => {
-    if (arenaRunBtn.disabled) return;
-    const q = (promptInput?.value || "").trim() || "So sánh thông số và kết luận chính trong các tài liệu đang bật";
-    const activeDocIds = state.documents.filter((d) => d.enabled).map((d) => d.doc_id);
-    arenaRunBtn.disabled = true;
-    showToast("Đang chạy Live 3-Way Judge Arena (Flat RAG vs BaselineHOPE vs Struct-HOPE)...");
-    try {
-      const res = await fetch("/api/chat/arena", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q, active_doc_ids: activeDocIds, top_k: 5 }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Lỗi Arena");
-      const sh = data.struct_hope_sacms || {};
-      const bh = data.baseline_hope || {};
-      const fl = data.flat_rag || {};
-      const ex = data.audit_extras || {};
-      const shG = sh.gate_activations || {};
-      const md = [
-        `### ⚔️ Live 3-Way Judge Arena (100% Air-Gapped • \`${data.elapsed_ms} ms\` • ${data.active_doc_count} file)`,
-        "",
-        "| Tiêu chí | 1. Flat RAG (Chỉ Mức 0) | 2. BaselineHOPE 15.16M | 3. Struct-HOPE 15.16M + SA-CMS |",
-        "| :--- | :--- | :--- | :--- |",
-        `| **Khóa nguồn / Chống nhiễu** | ${fl.distinct_docs ?? 0} file lẫn nhau | Không ST-CMS / Không Elastic Anchor | **${(sh.citations || []).length} chứng cứ sạch • Refusal Guard Bật** |`,
-        `| **Tensor thật (LSS / ‖M_slow‖)** | Không có bộ nhớ Neural | ${escapeMdCell(bh.note || "—")} | **LSS=${shG.lss_context ?? "—"} • ‖M_slow‖=${shG.m_slow_norm ?? "—"} • Mid=${shG.trig_mid_layers ?? 0}/6, Low=${shG.trig_low_layers ?? 0}/6** |`,
-        `| **Kiểm toán Mức 3** | Không hỗ trợ | Không hỗ trợ | **${ex.conflicts_count || 0} mâu thuẫn • ${ex.version_deltas_count || 0} Version-Delta** |`,
-        "",
-        "#### Đáp án cột 3 — Struct-HOPE + SA-CMS",
-        sh.answer || "",
-        "",
-        "#### Đáp án cột 1 — Flat RAG (đối chứng)",
-        fl.answer || "",
-      ].join("\n");
-      appendLocalReportToChat(
-        `[Arena 3 cột] ${q}`,
-        md,
-        sh.gate_activations || null,
-        Number(((data.elapsed_ms || 0) / 1000).toFixed(3))
-      );
-      if (promptInput) {
-        promptInput.value = "";
-        autoResizeTextarea();
-      }
-    } catch (err) {
-      showToast(`Lỗi Arena: ${err.message}`);
-    } finally {
-      arenaRunBtn.disabled = false;
-    }
-  });
 }
 
 if (runOscilloscopeBtn && oscilloscopeBox) {
