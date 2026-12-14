@@ -67,55 +67,164 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         raw_blocks = [b.strip() for b in re.split(r"\n\s*\n+", text.strip()) if b.strip()]
         paras: List[str] = []
         for b in raw_blocks:
-            lines = [ln.strip() for ln in b.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+            lines = [ln.strip() for ln in b.splitlines() if ln.strip()]
             if not lines:
                 continue
-            # If a single block contains multiple "Label: content" lines, split them cleanly
-            if len(lines) > 1 and sum(1 for ln in lines if re.match(r"^[A-ZÀ-Ỹ][^:\n]{3,75}:\s+\S", ln)) >= 2:
-                paras.extend(lines)
-            else:
-                joined = " ".join(lines)
-                if joined:
-                    paras.append(joined)
+            buf_lines: List[str] = []
+            for ln in lines:
+                is_struct = bool(
+                    ln.startswith("#")
+                    or re.match(r"^[-*•+]\s+", ln)
+                    or re.match(r"^\d+[\.\)]\s+", ln)
+                    or re.match(r"^[a-zA-Z]\)\s+", ln)
+                    or re.match(r"^[A-ZÀ-Ỹ][^:\n]{3,75}:\s+\S", ln)
+                    or re.match(r"^\d+(?:\.\d+)+\.?\s+[A-ZÀ-Ỹ]", ln)
+                )
+                if is_struct:
+                    if buf_lines:
+                        paras.append(" ".join(buf_lines))
+                        buf_lines = []
+                    paras.append(ln)
+                else:
+                    buf_lines.append(ln)
+            if buf_lines:
+                paras.append(" ".join(buf_lines))
         return paras
 
+    @staticmethod
+    def _is_list_or_continuation(p: str) -> bool:
+        s = p.lstrip()
+        return bool(
+            re.match(r"^[-*•+]\s+", s)
+            or re.match(r"^\d+[\.\)]\s+", s)
+            or re.match(r"^[a-zA-Z]\)\s+", s)
+        )
+
+    @staticmethod
+    def _is_new_block_boundary(p: str) -> bool:
+        s = p.strip()
+        if re.match(r"^#{1,4}\s+", s) or re.match(r"^\d+(?:\.\d+)+\.?\s+[A-ZÀ-Ỹ]", s):
+            return True
+        if re.match(r"^[^:\n]{4,70}:\s+\S", s) and not StructuredExtractiveSynthesizer._is_list_or_continuation(s):
+            return True
+        return False
+
     @classmethod
-    def find_exact_paragraph(cls, query: str, text: str, q_tokens: set) -> Optional[str]:
+    def find_exact_block(
+        cls,
+        query: str,
+        text: str,
+        q_tokens: set,
+        next_text: Optional[str] = None,
+    ) -> Optional[str]:
         """
-        Matches a specific named sub-section/paragraph (e.g. 'Luồng xử lý nhận diện hóa đơn bằng AI/OCR: ...')
-        and returns that complete paragraph without bleeding sentences from preceding paragraphs.
+        Matches a specific named sub-section, heading, or 'Label: body' paragraph
+        and returns the complete block including any following bullet/list items
+        (and continuation into the adjacent chunk if applicable).
         """
         paras = cls._split_paragraphs(text)
         if not paras or not q_tokens:
             return None
 
         norm_q = _strip_accents_lower(query)
-        best_para: Optional[str] = None
+        q_clean = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
+        best_idx = -1
         best_score = 0.0
 
-        for p in paras:
-            if p.startswith("|") or p.startswith("```"):
+        for idx, p in enumerate(paras):
+            if p.startswith("#") or p.startswith("|") or p.startswith("```"):
                 continue
             if re.match(r"^(?:Hình|Figure|Fig\.?|Bảng|Table)\s+\d+(?:\.\d+)?\s*:", p, re.IGNORECASE) and len(p) < 180:
                 continue
 
-            # Check explicit "Label: body" prefix match
-            label_match = re.match(r"^([^:\n]{4,90}):\s+", p)
             label_score = 0.0
+            label_match = re.match(r"^([^:\n]{4,90}):\s+", p)
             if label_match:
                 label_norm = _strip_accents_lower(label_match.group(1))
-                label_toks = _tok_norm(label_norm)
-                if label_toks and (label_norm in norm_q or len(label_toks & q_tokens) / len(label_toks) >= 0.75):
+                label_toks = {t for t in _tok_norm(label_norm) if t not in _SYNTH_STOPWORDS} or _tok_norm(label_norm)
+                if label_toks and (label_norm in norm_q or len(label_toks & q_clean) / len(label_toks) >= 0.72):
+                    label_score = 5.5
+            elif re.match(r"^(?:#{1,4}\s+|\d+(?:\.\d+)+\.?\s+)", p):
+                head_norm = _strip_accents_lower(re.sub(r"^(?:#{1,4}\s+|\d+(?:\.\d+)+\.?\s+)", "", p))
+                head_toks = {t for t in _tok_norm(head_norm) if t not in _SYNTH_STOPWORDS} or _tok_norm(head_norm)
+                if head_toks and (head_norm in norm_q or len(head_toks & q_clean) / len(head_toks) >= 0.72):
                     label_score = 5.0
 
             p_toks = _tok_norm(p)
-            coverage = len(p_toks & q_tokens) / max(1, len(q_tokens))
+            coverage = len(p_toks & q_clean) / max(1, len(q_clean))
             score = label_score + coverage * 3.0
-            if score > best_score and (label_score > 0 or coverage >= 0.65):
+            if score > best_score and (label_score > 0 or coverage >= 0.70):
                 best_score = score
-                best_para = p
+                best_idx = idx
 
-        return best_para
+        if best_idx < 0:
+            return None
+
+        collected = [paras[best_idx]]
+        total_chars = len(paras[best_idx])
+        # Collect consecutive paragraphs & list items belonging to this topic until the next topic boundary
+        for j in range(best_idx + 1, len(paras)):
+            nxt = paras[j]
+            if re.match(r"^(?:Hình|Figure|Fig\.?|Bảng|Table)\s+\d+(?:\.\d+)?\s*:", nxt, re.IGNORECASE) and len(nxt) < 180:
+                continue
+            if cls._is_new_block_boundary(nxt):
+                break
+            if total_chars + len(nxt) > 2200:
+                break
+            collected.append(nxt)
+            total_chars += len(nxt)
+
+        # Continue scanning into adjacent chunk until the next topic boundary
+        if next_text and total_chars < 2200:
+            next_paras = cls._split_paragraphs(next_text)
+            for np in next_paras:
+                if cls._is_new_block_boundary(np) or total_chars + len(np) > 2200:
+                    break
+                collected.append(np)
+                total_chars += len(np)
+
+        return "\n\n".join(collected)
+
+    @classmethod
+    def _generate_followup_questions(
+        cls,
+        query: str,
+        citations: List[Dict[str, Any]],
+        exclude_text: str = "",
+    ) -> List[str]:
+        norm_q = _strip_accents_lower(query)
+        norm_ex = _strip_accents_lower(exclude_text[:200])
+        suggestions: List[str] = []
+        seen: set = set()
+        for c in citations[:6]:
+            for p in cls._split_paragraphs(c.get("text", "")):
+                m = re.match(r"^([^:\n]{5,65}):\s+\S", p)
+                if not m:
+                    continue
+                lbl = m.group(1).strip().lstrip("#-*• ").strip()
+                lbl_norm = _strip_accents_lower(lbl)
+                if not lbl or lbl_norm in norm_q or (norm_ex and lbl_norm in norm_ex):
+                    continue
+                if re.match(r"^(?:hinh|figure|fig|bang|table)\s+\d+", lbl_norm):
+                    continue
+                if lbl_norm not in seen:
+                    seen.add(lbl_norm)
+                    suggestions.append(f"- {lbl} là gì?")
+                if len(suggestions) >= 3:
+                    return suggestions
+            sec = str(c.get("section", "")).strip()
+            sec_norm = _strip_accents_lower(sec)
+            if sec and sec_norm not in norm_q and sec_norm not in seen and "tong quan" not in sec_norm:
+                seen.add(sec_norm)
+                suggestions.append(f"- Chi tiết nội dung mục **{sec}** là gì?")
+                if len(suggestions) >= 3:
+                    return suggestions
+        return suggestions
+
+    @classmethod
+    def find_exact_paragraph(cls, query: str, text: str, q_tokens: set) -> Optional[str]:
+        """Backward-compatible alias returning the matched exact block."""
+        return cls.find_exact_block(query, text, q_tokens)
 
     @classmethod
     def extract_best_sentences(cls, text: str, q_tokens: set, max_items: int = 3) -> List[str]:
@@ -139,7 +248,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         q_clean = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
         scored_paras: List[Tuple[float, int, str]] = []
         for idx, p in enumerate(paras):
-            if p.startswith("|") or p.startswith("```"):
+            if p.startswith("#") or p.startswith("|") or p.startswith("```"):
                 continue
             p_toks = _tok_norm(p)
             overlap = _spec_weight(p_toks & q_clean)
@@ -262,8 +371,8 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             for doc_name, sec_title, sec_cits in grouped:
                 sec_bullets: List[str] = []
                 for c in sec_cits:
-                    # Extract ALL non-caption paragraphs in original order for complete section coverage
-                    paras = self._split_paragraphs(c["text"])
+                    # Extract ALL non-caption, non-heading paragraphs in original order for complete section coverage
+                    paras = [p for p in self._split_paragraphs(c["text"]) if not p.startswith("#")]
                     unique_paras = _filter_unique(paras)
                     for up in unique_paras:
                         cleaned_p = re.sub(r"^[-*•]\s+", "", up).strip()
@@ -292,18 +401,38 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         matched_docs = list(dict.fromkeys(c["doc_name"] for c in citations))
         is_compare = bool((extra or {}).get("is_compare"))
 
-        # Check if primary citation contains an exact named paragraph matching the query
+        # Check if primary (or secondary) citation contains an exact named block matching the query
         # (Skip single-doc early return when comparing across >= 2 documents!)
-        exact_para = None if (is_compare and len(matched_docs) >= 2) else self.find_exact_paragraph(query, primary["text"], q_tokens)
+        exact_para = None
+        exact_cit = primary
+        if not (is_compare and len(matched_docs) >= 2):
+            for idx_c, cand_c in enumerate(citations[:2]):
+                nxt_txt = None
+                if idx_c + 1 < len(citations):
+                    nxt_c = citations[idx_c + 1]
+                    if (
+                        nxt_c["doc_name"] == cand_c["doc_name"]
+                        and nxt_c["section"] == cand_c["section"]
+                        and nxt_c.get("order_index", -1) == cand_c.get("order_index", -99) + 1
+                    ):
+                        nxt_txt = nxt_c["text"]
+                found_blk = self.find_exact_block(query, cand_c["text"], q_tokens, next_text=nxt_txt)
+                if found_blk:
+                    exact_para = found_blk
+                    exact_cit = cand_c
+                    break
         if exact_para:
             seen_norms.append(_norm_s(exact_para))
             seen_tok_sets.append(set(_norm_s(exact_para).split()))
-            pg = primary.get("page_number")
+            pg = exact_cit.get("page_number")
             pg_tag = f" • Trang {pg}" if pg else ""
-            parts.append(f"### {primary['section']} (*{primary['doc_name'].split(' (')[0]}{pg_tag}*) `[{primary['index']}]`")
+            parts.append(f"### {exact_cit['section']} (*{exact_cit['doc_name'].split(' (')[0]}{pg_tag}*) `[{exact_cit['index']}]`")
             parts.append(exact_para)
+            followups = self._generate_followup_questions(query, citations, exclude_text=exact_para)
+            if followups:
+                parts.append("### Gợi ý câu hỏi tiếp theo\n" + "\n".join(followups))
             parts.append(
-                f"> *Ghi chú: Trích xuất chính xác đoạn phù hợp nhất từ tài liệu (độ khớp **{primary['relevance_pct']}%**). Bấm vào thẻ nguồn bên dưới để xem nguyên văn.*"
+                f"> *Ghi chú: Trích xuất chính xác và đầy đủ nội dung phù hợp nhất từ tài liệu (độ khớp **{exact_cit['relevance_pct']}%**). Bấm vào thẻ nguồn bên dưới để xem nguyên văn.*"
             )
             return SynthesisResult(
                 answer="\n\n".join(parts),
@@ -353,8 +482,11 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 if d_lines:
                     parts.append(f"### Tài liệu: {short_d}\n" + "\n".join(d_lines))
         else:
-            for c in citations[:max_cits]:
-                sents = _filter_unique(self.extract_best_sentences(c["text"], q_tokens, max_items=2))
+            for c in citations[1:max_cits]:
+                same_sec = (c["doc_name"] == primary["doc_name"] and c["section"] == primary["section"])
+                if not same_sec and c.get("relevance_pct", 0) < 55:
+                    continue
+                sents = _filter_unique(self.extract_best_sentences(c["text"], q_tokens, max_items=3 if same_sec else 2))
                 if not sents:
                     continue
                 excerpt = " ".join(sents)
@@ -373,6 +505,9 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 parts.append("### Chi tiết trích xuất từ tài liệu")
                 parts.append("\n".join(detail_bullets))
 
+        followups = self._generate_followup_questions(query, citations, exclude_text=" ".join(lead_sents))
+        if followups:
+            parts.append("### Gợi ý câu hỏi tiếp theo\n" + "\n".join(followups))
         parts.append(
             f"> *Ghi chú: Câu trả lời được tổng hợp hoàn toàn từ **{len(citations)} đoạn trích** trong kho tài liệu "
             f"(độ khớp cao nhất: **{primary['relevance_pct']}%**). Bấm vào các thẻ nguồn bên dưới để xem nguyên văn.*"
