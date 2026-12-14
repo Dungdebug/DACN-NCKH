@@ -355,6 +355,17 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                     out.append(s)
             return out
 
+        def _empty_section_result() -> SynthesisResult:
+            sec_label = primary.get("section_path") or primary.get("section") or "mục/chương được yêu cầu"
+            short_d = primary["doc_name"].split(" (")[0]
+            return SynthesisResult(
+                answer=(
+                    f"Không có câu trả lời (nội dung trống): mục/chương **{sec_label}** "
+                    f"trong tài liệu *{short_d}* không có nội dung chi tiết bên trong."
+                ),
+                engine_name="Structured Extractive Synthesizer",
+            )
+
         is_chapter_overview = bool((extra or {}).get("is_chapter_overview")) or bool(primary.get("is_section_exact"))
         if is_chapter_overview:
             # Group chunks by (doc_name, section) so identical section headers are never repeated
@@ -385,9 +396,12 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                     parts.append(f"### {sec_label} (*{short_doc}{pg_tag}*)")
                     parts.append("\n".join(sec_bullets))
 
+            if len(parts) <= 1:
+                return _empty_section_result()
+
             if primary.get("token_budget_fallback"):
                 parts.append(
-                    f"> *Ghi chú: Chương/mục vượt quá ngân sách token (3,500 tokens), hệ thống tự động tổng hợp từ **tóm tắt Mức 2 (Section Memory)** của **{len(citations)} mục**. Bấm vào thẻ nguồn bên dưới để xem nguyên văn.*"
+                    f"> *Ghi chú: Chương/mục vượt quá ngân sách token, hệ thống tự động tổng hợp từ **tóm tắt Mức 2 (Section Memory)** của **{len(citations)} mục**. Bấm vào thẻ nguồn bên dưới để xem nguyên văn.*"
                 )
             else:
                 parts.append(
@@ -504,6 +518,9 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             if detail_bullets:
                 parts.append("### Chi tiết trích xuất từ tài liệu")
                 parts.append("\n".join(detail_bullets))
+
+        if len(parts) <= 1:
+            return _empty_section_result()
 
         followups = self._generate_followup_questions(query, citations, exclude_text=" ".join(lead_sents))
         if followups:
