@@ -123,12 +123,6 @@ class ChatRequest(BaseModel):
     ui_context: Optional[Dict[str, Any]] = None
 
 
-class ArenaRequest(BaseModel):
-    query: str
-    active_doc_ids: Optional[List[str]] = None
-    top_k: int = 5
-
-
 class ToggleDocRequest(BaseModel):
     enabled: bool
 
@@ -518,20 +512,6 @@ def delete_snapshot(snapshot_id: str) -> Dict[str, Any]:
     return {"deleted": snapshot_id}
 
 
-@app.get("/api/documents/conflicts")
-def get_cross_doc_conflicts() -> Dict[str, Any]:
-    """Level-3 Cross-Document Conflict Auditor across all enabled documents (0% LLM, <80ms CPU)."""
-    t0 = time.perf_counter()
-    allowed = {d.doc_id for d in engine.documents.values() if d.enabled}
-    conflicts = engine.cms_memory.detect_cross_doc_conflicts(allowed_doc_ids=allowed)
-    return {
-        "enabled_docs": len(allowed),
-        "conflicts_count": len(conflicts),
-        "conflicts": conflicts,
-        "audit_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-    }
-
-
 @app.get("/api/documents/{doc_id}/oscilloscope")
 async def get_document_oscilloscope(doc_id: str, max_blocks: int = 10, compare_baseline: bool = True) -> Dict[str, Any]:
     """Live Nested-Memory Oscilloscope & LSS Heatmap (XAI) running real Struct-HOPE 15.16M tensors."""
@@ -552,20 +532,6 @@ async def get_document_oscilloscope(doc_id: str, max_blocks: int = 10, compare_b
             compare_baseline,
         )
     res["doc_id"] = doc_id
-    return res
-
-
-@app.post("/api/chat/arena")
-async def chat_arena(req: ArenaRequest) -> Dict[str, Any]:
-    """Live 3-Way Judge Arena: Flat RAG vs BaselineHOPE 15.16M vs Struct-HOPE + SA-CMS (100% Offline)."""
-    q = req.query.strip()
-    if not q:
-        raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
-    async with _HEAVY_SEM:
-        res = await asyncio.wait_for(
-            asyncio.to_thread(engine.run_3way_arena, q, req.active_doc_ids, req.top_k),
-            timeout=120.0,
-        )
     return res
 
 
