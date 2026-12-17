@@ -6,16 +6,207 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Struct-HOPE DocChat — Hỏi Đáp Tài Liệu Nested Learning</title>
   <link rel="icon" type="image/svg+xml"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2'%3E%3Cpolygon points='12 2 2 7 12 12 22 7 12 2'/%3E%3Cpolyline points='2 17 12 22 22 17'/%3E%3Cpolyline points='2 12 12 17 22 12'/%3E%3C/svg%3E" />
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2338bdf8' stroke-width='2.2'%3E%3Cpolygon points='12 2 2 7 12 12 22 7 12 2'/%3E%3Cpolyline points='2 17 12 22 22 17'/%3E%3Cpolyline points='2 12 12 17 22 12'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=14" />
+  <link rel="stylesheet" href="/static/styles.css?v=20" />
 </head>
 
 <body>
+  <!-- Live 3D Perspective Wave Grid + Plasma Aurora Backdrop (GPU Canvas) -->
+  <canvas id="bgSceneCanvas" class="bg-scene-canvas" aria-hidden="true"></canvas>
+  <!-- Foreground Interactive Spark Burst Layer (pointer-events: none) -->
+  <canvas id="emberCanvas" class="ember-canvas" aria-hidden="true"></canvas>
+
+  <!-- Full-Screen Jet Auth Gate (Login / Register using SQLite L0 /api/auth/*) -->
+  <div id="authOverlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="authHeading">
+    <div class="auth-backdrop-grid" aria-hidden="true"></div>
+    <div class="auth-shell">
+      <section class="auth-showcase" aria-label="Giới thiệu Struct-HOPE">
+        <div class="auth-showcase-top">
+          <div class="auth-brand-row">
+            <div class="brand-mark auth-brand-mark" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                <polyline points="2 17 12 22 22 17" />
+                <polyline points="2 12 12 17 22 12" />
+              </svg>
+            </div>
+            <div>
+              <div class="auth-brand-title">Struct-HOPE</div>
+              <div class="auth-brand-sub">Nested Learning Workbench</div>
+            </div>
+          </div>
+          <span class="auth-pill-tag">
+            <i class="hero-badge-dot"></i>
+            Air-Gapped • 100% Nội bộ
+          </span>
+        </div>
+
+        <div class="auth-showcase-body">
+          <h1 class="auth-hero-heading">Hỏi đáp tài liệu chuẩn xác với Bộ nhớ Đa tầng SA-CMS</h1>
+          <p class="auth-hero-copy">
+            Kết hợp kiến trúc <strong>Struct-HOPE 15.16M</strong> cùng bộ nhớ phân cấp Mức 0 → 3, truy xuất trích dẫn trực tiếp và kiểm chứng tốc độ ngay trên máy cục bộ.
+          </p>
+
+          <div class="auth-feature-list">
+            <div class="auth-feature-item">
+              <span class="auth-feat-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+              </span>
+              <div>
+                <div class="auth-feat-title">Bảo mật tuyệt đối • 0% LLM ngoài</div>
+                <div class="auth-feat-desc">Tài khoản &amp; phiên làm việc lưu trực tiếp trong SQLite cục bộ.</div>
+              </div>
+            </div>
+
+            <div class="auth-feature-item">
+              <span class="auth-feat-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+                </svg>
+              </span>
+              <div>
+                <div class="auth-feat-title">Quan sát Tensor &amp; Oscilloscope XAI</div>
+                <div class="auth-feat-desc">Theo dõi kích hoạt cổng g₁, g₂, g₃ và độ bất ngờ LSS theo thời gian thực.</div>
+              </div>
+            </div>
+
+            <div class="auth-feature-item">
+              <span class="auth-feat-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                </svg>
+              </span>
+              <div>
+                <div class="auth-feat-title">Đa tài liệu &amp; Khóa nguồn chống nhiễu</div>
+                <div class="auth-feat-desc">Hỗ trợ nạp cả thư mục PDF, DOCX, Markdown và xuất báo cáo kiểm toán.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="auth-spec-strip" aria-label="Thông số lõi hệ thống">
+          <div class="auth-spec-cell">
+            <span class="auth-spec-val">15.16M</span>
+            <span class="auth-spec-lbl">Struct-HOPE</span>
+          </div>
+          <div class="auth-spec-cell">
+            <span class="auth-spec-val">100%</span>
+            <span class="auth-spec-lbl">Route@20</span>
+          </div>
+          <div class="auth-spec-cell">
+            <span class="auth-spec-val">0%</span>
+            <span class="auth-spec-lbl">Cloud / LLM</span>
+          </div>
+        </div>
+
+        <div class="auth-showcase-foot">
+          <span>arXiv:2512.24695v1 • Nested Learning</span>
+          <span>SQLite L0 Auth</span>
+        </div>
+      </section>
+
+      <section class="auth-card" aria-label="Biểu mẫu đăng nhập và đăng ký">
+        <div class="auth-card-head">
+          <h2 id="authHeading" class="auth-card-title">Đăng nhập tài khoản</h2>
+          <p id="authSubheading" class="auth-card-sub">Đăng nhập để lưu lịch sử trò chuyện và bản sao lưu bộ nhớ riêng của bạn.</p>
+        </div>
+
+        <div class="auth-tabs" role="tablist" aria-label="Chuyển giữa đăng nhập và đăng ký">
+          <button id="authTabLogin" type="button" class="auth-tab-btn active" role="tab" aria-selected="true" data-auth-mode="login">
+            Đăng nhập
+          </button>
+          <button id="authTabRegister" type="button" class="auth-tab-btn" role="tab" aria-selected="false" data-auth-mode="register">
+            Đăng ký
+          </button>
+        </div>
+
+        <form id="authForm" class="auth-form" novalidate>
+          <div class="auth-field">
+            <label for="authUsername" class="auth-label">Tên đăng nhập</label>
+            <div class="auth-input-wrap">
+              <svg class="auth-input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                <circle cx="12" cy="7" r="4" />
+              </svg>
+              <input id="authUsername" class="auth-input" type="text" name="username" minlength="3" maxlength="40"
+                placeholder="VD: nguyenvana (tối thiểu 3 ký tự)" autocomplete="username" required />
+            </div>
+          </div>
+
+          <div class="auth-field">
+            <label for="authPassword" class="auth-label">Mật khẩu</label>
+            <div class="auth-input-wrap">
+              <svg class="auth-input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+              <input id="authPassword" class="auth-input" type="password" name="password" minlength="4" maxlength="100"
+                placeholder="Nhập mật khẩu (tối thiểu 4 ký tự)" autocomplete="current-password" required />
+              <button id="toggleAuthPwBtn" type="button" class="auth-pw-toggle" aria-label="Hiện hoặc ẩn mật khẩu" title="Hiện / ẩn mật khẩu">
+                <svg id="authEyeShow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <svg id="authEyeHide" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                  <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                  <line x1="1" y1="1" x2="23" y2="23" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="authConfirmWrap" class="auth-field hidden">
+            <label for="authConfirmPassword" class="auth-label">Xác nhận mật khẩu</label>
+            <div class="auth-input-wrap">
+              <svg class="auth-input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                <polyline points="22 4 12 14.01 9 11.01" />
+              </svg>
+              <input id="authConfirmPassword" class="auth-input" type="password" name="confirmPassword" minlength="4"
+                maxlength="100" placeholder="Nhập lại mật khẩu để xác nhận" autocomplete="new-password" />
+            </div>
+          </div>
+
+          <div id="authErrorBox" class="auth-error hidden" role="alert"></div>
+
+          <button id="authSubmitBtn" type="submit" class="auth-submit-btn">
+            <span id="authSubmitLabel">Đăng nhập vào Workspace</span>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="5" y1="12" x2="19" y2="12" />
+              <polyline points="12 5 19 12 12 19" />
+            </svg>
+          </button>
+        </form>
+
+        <div class="auth-divider"><span>hoặc</span></div>
+
+        <button id="authGuestBtn" type="button" class="auth-guest-btn">
+          Tiếp tục nhanh với chế độ Khách
+        </button>
+      </section>
+    </div>
+  </div>
+
   <!-- Drag & Drop Upload Overlay -->
   <div id="dropOverlay" class="drop-overlay hidden" role="dialog" aria-modal="true" aria-label="Tải lên tài liệu">
     <div class="drop-card">
@@ -243,6 +434,39 @@
             </svg>
             <span id="themeLabel">Sáng</span>
           </button>
+
+          <!-- User Account Pill & Dropdown -->
+          <div id="authAccountWrap" class="account-wrap">
+            <button id="authUserBtn" class="topbar-pill-btn account-pill-btn" type="button" aria-haspopup="menu"
+              aria-expanded="false" title="Tài khoản người dùng">
+              <span id="authAvatarBadge" class="account-avatar" aria-hidden="true">K</span>
+              <span id="authUserLabel">Đăng nhập</span>
+            </button>
+            <div id="authDropdown" class="account-dropdown hidden" role="menu">
+              <div class="account-dd-head">
+                <div id="authDdName" class="account-dd-name">Khách</div>
+                <div id="authDdSub" class="account-dd-sub">Chưa đăng nhập • Phiên cục bộ</div>
+              </div>
+              <button id="authSwitchBtn" type="button" class="account-dd-btn" role="menuitem">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+                  <polyline points="10 17 15 12 10 7" />
+                  <line x1="15" y1="12" x2="3" y2="12" />
+                </svg>
+                <span id="authSwitchLabel">Đăng nhập / Đăng ký</span>
+              </button>
+              <button id="authLogoutBtn" type="button" class="account-dd-btn danger hidden" role="menuitem">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                  <polyline points="16 17 21 12 16 7" />
+                  <line x1="21" y1="12" x2="9" y2="12" />
+                </svg>
+                <span>Đăng xuất</span>
+              </button>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -648,7 +872,7 @@
     </aside>
   </div>
 
-  <script src="/static/app.js?v=18"></script>
+  <script src="/static/app.js?v=22"></script>
 </body>
 
 </html>

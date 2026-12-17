@@ -32,7 +32,7 @@ from webapp.doc_parser import (
     is_boilerplate_paragraph,
 )
 from webapp.neural_bridge import StructHopeNeuralBridge
-from webapp.synthesizer import StructuredExtractiveSynthesizer
+from webapp.synthesizer import StructuredExtractiveSynthesizer, detect_concept_query
 from webapp.vector_store import LocalVectorStore
 
 
@@ -1265,18 +1265,33 @@ class DocumentRAGEngine:
             q_accent_tokens = tokenize_accent(query)
             q_bigrams = make_bigrams(q_base_tokens)
 
-            # Detect explicitly mentioned document filenames/stems so queries targeting 1-2 specific files lock cleanly
+            # Detect explicitly mentioned document filenames/stems/IDs so queries targeting 1-2 specific files lock cleanly
             mentioned_doc_ids: Set[str] = set()
+            norm_q_toks = set(re.findall(r"[a-z0-9]+", norm_query))
             for did in allowed_ids:
                 rec = self.documents.get(did)
                 if rec is None:
                     continue
                 raw_name = strip_accents(rec.name.lower())
-                stem = strip_accents(Path(rec.name.split(" (")[0]).stem.lower())
+                base_name = raw_name.split(" (")[0].strip()
+                stem = strip_accents(Path(base_name).stem.lower())
                 stem_clean = re.sub(r"^[0-9a-f]{8}_", "", stem)
                 stem_spaced = re.sub(r"[_\-]+", " ", stem_clean).strip()
-                if (len(stem_clean) >= 4 and stem_clean in norm_query) or (len(stem_spaced) >= 5 and stem_spaced in norm_query) or (len(raw_name.split(" (")[0]) >= 5 and raw_name.split(" (")[0] in norm_query):
+                stem_parts = [p for p in re.split(r"[_\-\s]+", stem_clean) if len(p) >= 5 and (p.isdigit() or re.search(r"\d", p) or len(p) >= 7)]
+                if (
+                    (len(stem_clean) >= 4 and stem_clean in norm_query)
+                    or (len(stem_spaced) >= 5 and stem_spaced in norm_query)
+                    or (len(base_name) >= 5 and base_name in norm_query)
+                    or any(part in norm_q_toks for part in stem_parts)
+                ):
                     mentioned_doc_ids.add(did)
+
+            concept_info = detect_concept_query(
+                query,
+                doc_names=[self.documents[d].name for d in allowed_ids if d in self.documents],
+            )
+            is_concept_query = bool(concept_info.get("is_concept"))
+            concept_tokens = set(concept_info.get("concept_tokens") or set())
 
             n_docs = max(1, len(self.chunks))
             k1, b = 1.5, 0.75
@@ -1336,6 +1351,19 @@ class DocumentRAGEngine:
                 if ch.doc_id in mentioned_doc_ids:
                     score *= 3.0
 
+                # Boost definition/concept chunks & demote numeric result tables when user asks for a concept ("khái niệm ... là gì?")
+                if is_concept_query:
+                    if any(k in sec_norm for k in ("khai niem", "dinh nghia", "tong quan", "gioi thieu", "abstract", "introduction", "overview", "co so ly thuyet")):
+                        score *= 1.38
+                    if any(k in sec_norm for k in ("table ", "bang ", "figure ", "fig.", "hinh ", "experiment", "result", "ablation", "ket qua")):
+                        score *= 0.52
+                    if concept_tokens:
+                        c_ov = len(concept_tokens & set(tc.keys())) / len(concept_tokens)
+                        if c_ov >= 0.5:
+                            score *= 1.0 + 0.45 * c_ov
+                    if any(sig in txt_norm for sig in ("la mot", "duoc dinh nghia", "khai niem", "is a ", "refers to", "defined as", "introduces", "called hope", "hope is")):
+                        score *= 1.25
+
                 # Strong heading/entity boost for Table N, Figure N, Equation N, Chapter N
                 for cn in chap_nums:
                     is_target_chap = bool(
@@ -1380,6 +1408,37 @@ class DocumentRAGEngine:
                         score *= 1.15
 
                 scored.append((score, ch))
+
+            # If the user explicitly named 1+ files (e.g. "file 2380600401 có gì" / "khái niệm bài 2380600401"),
+            # guarantee that named file's substantive intro/concept chunks enter scoring (skipping cover/TOC pages).
+            if mentioned_doc_ids:
+                present_dids = {ch.doc_id for _, ch in scored}
+                for mdid in mentioned_doc_ids:
+                    if mdid not in present_dids or (is_concept_query and concept_info.get("is_whole_doc_concept")):
+                        def _is_cover_or_toc(ch: DocChunk) -> bool:
+                            nt = ch.norm_text
+                            if ch.is_boilerplate or ch.text.count("....") >= 2:
+                                return True
+                            if any(k in nt for k in ("muc luc", "loi cam on", "loi cam doan", "giang vien huong dan", "truong dai hoc", "sinh vien thuc hien")):
+                                return True
+                            if nt.count("chuong ") >= 3 and len(ch.text) < 1500:
+                                return True
+                            return False
+
+                        def _concept_chunk_rank(ch: DocChunk) -> Tuple[int, int, int]:
+                            ns = ch.norm_section
+                            nt = ch.norm_text
+                            sec_prio = 0 if any(k in ns for k in ("khai niem", "dinh nghia", "tong quan", "gioi thieu", "abstract", "introduction", "co so ly thuyet")) else 1
+                            has_def = 0 if any(k in nt for k in ("la mot", "la he thong", "duoc dinh nghia", "khai niem", "de tai", "muc tieu", "gioi thieu", "is a ", "we introduce", "propose")) else 1
+                            return (sec_prio, has_def, ch.order_index)
+
+                        doc_chs = [c for c in self.chunks if c.doc_id == mdid and not _is_cover_or_toc(c)]
+                        if not doc_chs:
+                            doc_chs = [c for c in self.chunks if c.doc_id == mdid]
+                        doc_chs.sort(key=_concept_chunk_rank)
+                        for idx_m, ch in enumerate(doc_chs[:6]):
+                            if not any(existing.chunk_id == ch.chunk_id for _, existing in scored):
+                                scored.append((max(3.5, 6.5 - idx_m * 0.4), ch))
 
             vec_hits = self.vector_store.search(query=query, top_k=max(top_k * 2, 12), allowed_doc_ids=allowed_ids)
             vec_score_map: Dict[str, float] = {h["chunk_id"]: float(h["vector_score"]) for h in vec_hits}
@@ -1454,6 +1513,45 @@ class DocumentRAGEngine:
             or (wants_all and len(allowed_ids) >= 2 and not chap_nums and len(mentioned_doc_ids) != 1)
         )
 
+        def _canon_doc_name(did: str) -> str:
+            rec = self.documents.get(did)
+            raw = (rec.name if rec else did).split(" (")[0].strip()
+            return re.sub(r"\s*_\d+_(?=\.[a-z0-9]+$)", "", raw, flags=re.IGNORECASE).lower()
+
+        core_topic_list = [
+            t for t in q_base_tokens
+            if len(t) >= 2 and t not in {"khai", "niem", "dinh", "nghia", "la", "gi", "cua", "trong", "ve", "cho", "toi", "biet", "cai", "bai", "file", "cac", "nhung"}
+        ]
+        core_topic_toks = concept_tokens if (is_concept_query and concept_tokens) else set(core_topic_list)
+        core_topic_bigrams = set(make_bigrams(core_topic_list))
+
+        def _doc_has_real_topic_match(chs: List[Tuple[float, DocChunk]], top1_vec: float) -> bool:
+            if not chs:
+                return False
+            best_vec = max(vec_score_map.get(c.chunk_id, 0.0) for _, c in chs[:3])
+            if best_vec >= 0.22:
+                return True
+            # If the primary document has strong semantic vector similarity, never let a zero-vector doc piggyback on scattered unigrams
+            if top1_vec >= 0.22 and best_vec < 0.14:
+                if core_topic_bigrams:
+                    has_core_bg = any(
+                        len(core_topic_bigrams & c.bigrams) >= max(2, len(core_topic_bigrams) // 2)
+                        for _, c in chs[:3]
+                    )
+                    if not has_core_bg:
+                        return False
+                else:
+                    return False
+            if not core_topic_toks:
+                return True
+            for _, c in chs[:3]:
+                hits = len(core_topic_toks & set(c.token_counts.keys()))
+                cov = hits / len(core_topic_toks)
+                bg_ok = (not core_topic_bigrams) or bool(core_topic_bigrams & c.bigrams)
+                if (len(core_topic_toks) == 1 and hits == 1) or (len(core_topic_toks) == 2 and hits == 2 and bg_ok) or (len(core_topic_toks) >= 3 and cov >= 0.65 and bg_ok):
+                    return True
+            return False
+
         def _select_multidoc_top(candidates: List[Tuple[float, DocChunk]], base_k: int) -> List[Tuple[float, DocChunk]]:
             if not candidates:
                 return []
@@ -1463,13 +1561,17 @@ class DocumentRAGEngine:
             if len(doc_buckets) <= 1:
                 return candidates[:base_k]
 
-            doc_ranked = sorted(
-                doc_buckets.items(),
-                key=lambda kv: kv[1][0][0],
-                reverse=True,
-            )
+            # Deduplicate canonical duplicate copies (e.g. 2512.24695v1.pdf & 2512.24695v1 _2_.pdf) so distinct files get fair slots
+            canon_best: Dict[str, Tuple[str, List[Tuple[float, DocChunk]]]] = {}
+            for did, chs in sorted(doc_buckets.items(), key=lambda kv: kv[1][0][0], reverse=True):
+                ck = _canon_doc_name(did)
+                if ck not in canon_best:
+                    canon_best[ck] = (did, chs)
+            doc_ranked = list(canon_best.values())
+            if len(doc_ranked) <= 1:
+                return doc_ranked[0][1][:base_k]
 
-            # Single-Doc Precision Lock (default for specific fact/lookup queries)
+            # Single-Doc Lock ONLY when user explicitly named 1 specific file
             if not explicit_multidoc:
                 if len(mentioned_doc_ids) == 1:
                     only_did = next(iter(mentioned_doc_ids))
@@ -1477,14 +1579,22 @@ class DocumentRAGEngine:
                         return doc_buckets[only_did][:base_k]
                 top1_did, top1_chs = doc_ranked[0]
                 s1 = top1_chs[0][0]
-                s2 = doc_ranked[1][1][0][0]
-                if s1 >= 1.25 * max(s2, 1e-6):
-                    # Clear winning document -> hard-lock 100% to that file (0 cross-file noise)
-                    return top1_chs[:base_k]
-                # Genuine near-tie (s2 >= 0.80 * s1): keep ONLY top-2 docs with tight cutoff
-                allowed_top2 = {top1_did, doc_ranked[1][0]}
-                tight = [(sc, ch) for sc, ch in candidates if ch.doc_id in allowed_top2 and sc >= 0.72 * s1]
-                return (tight or top1_chs)[:base_k]
+                top1_vec = max((vec_score_map.get(c.chunk_id, 0.0) for _, c in top1_chs[:3]), default=0.0)
+                # True Multi-File Support: include up to 4 DISTINCT files that genuinely match the topic (>= 0.40 * s1 + real topic coverage)
+                qualifying_docs = [(top1_did, top1_chs)] + [
+                    (did, chs)
+                    for did, chs in doc_ranked[1:4]
+                    if chs[0][0] >= 0.40 * max(s1, 1e-6) and _doc_has_real_topic_match(chs, top1_vec)
+                ]
+                if len(qualifying_docs) >= 2:
+                    picked_m: List[Tuple[float, DocChunk]] = []
+                    for slot in range(2):
+                        for _, chs in qualifying_docs:
+                            if slot < len(chs):
+                                picked_m.append(chs[slot])
+                    picked_m.sort(key=lambda x: x[0], reverse=True)
+                    return picked_m[:max(base_k, 2 * len(qualifying_docs))]
+                return top1_chs[:base_k]
 
             # Explicit Multi-Doc Synthesis / Comparison / Overview
             best_doc_score = doc_ranked[0][1][0][0]
@@ -1609,8 +1719,9 @@ class DocumentRAGEngine:
                 multi_doc_overview = len(allowed_ids) >= 2 and (explicit_multidoc or wants_all or qa_info["is_overview"]) and not chap_nums
                 if (
                     not multi_doc_overview
+                    and not is_concept_query
                     and best_sec_key is not None
-                    and (best_sec_score >= 0.85 or qa_info["is_section_list"] or qa_info["is_overview"] or any(w in norm_query for w in ("phan ", "muc ", "chuong ", "section ", "la gi", "tat ca")))
+                    and (best_sec_score >= 0.85 or qa_info["is_section_list"] or qa_info["is_overview"] or any(w in norm_query for w in ("phan ", "muc ", "chuong ", "section ", "tat ca")))
                 ):
                     exact_sec_chunks: List[Tuple[float, DocChunk]] = []
                     for ch in self.chunks:
@@ -1635,32 +1746,76 @@ class DocumentRAGEngine:
                         top = _select_multidoc_top(reranked, top_k)
                 else:
                     top = _select_multidoc_top(reranked, top_k)
-                    # Adjacent-chunk continuation & cross-section noise pruning for single-topic QA
-                    if top and not multi_doc_overview and not qa_info["is_compare"]:
+                    # Adjacent-chunk continuation & cross-section noise pruning ONLY for single-doc QA
+                    if top and not multi_doc_overview and not qa_info["is_compare"] and len({c.doc_id for _, c in top}) == 1:
                         top_sc, top_ch = top[0]
                         filtered_top: List[Tuple[float, DocChunk]] = [(top_sc, top_ch)]
                         seen_cids = {top_ch.chunk_id}
-                        # Pull immediate next chunk in same section/doc if it continues a list or section
+                        # Pull immediate next chunk in same section/doc OR adjacent slide page (e.g. Trang 18 + Trang 19 P1/P2)
                         for ch in self.chunks:
-                            if (
-                                ch.doc_id == top_ch.doc_id
-                                and ch.section == top_ch.section
-                                and ch.order_index == top_ch.order_index + 1
-                                and ch.chunk_id not in seen_cids
-                            ):
-                                adj_sc = max(top_sc * 0.88, bm25_map[ch.chunk_id][0] if ch.chunk_id in bm25_map else top_sc * 0.85)
+                            if ch.doc_id != top_ch.doc_id or ch.chunk_id in seen_cids:
+                                continue
+                            same_sec_next = ch.section == top_ch.section and ch.order_index == top_ch.order_index + 1
+                            adj_slide = (
+                                top_ch.page_number is not None
+                                and ch.page_number is not None
+                                and abs(ch.page_number - top_ch.page_number) == 1
+                                and len(core_topic_toks & set(ch.token_counts.keys())) >= max(1, len(core_topic_toks) // 2)
+                            )
+                            if same_sec_next or adj_slide:
+                                adj_sc = max(top_sc * 0.86, bm25_map[ch.chunk_id][0] if ch.chunk_id in bm25_map else top_sc * 0.82)
                                 filtered_top.append((adj_sc, ch))
                                 seen_cids.add(ch.chunk_id)
-                                break
-                        # Keep remaining reranked chunks only if they are strongly relevant or in the same section
+                        # Keep remaining reranked chunks only if strongly relevant or in the same section
                         for sc_val, ch in top[1:]:
                             if ch.chunk_id in seen_cids:
                                 continue
                             same_sec = (ch.doc_id == top_ch.doc_id and ch.section == top_ch.section)
-                            if same_sec or sc_val >= top_sc * 0.52:
+                            if same_sec or sc_val >= top_sc * 0.50:
                                 filtered_top.append((sc_val, ch))
                                 seen_cids.add(ch.chunk_id)
                         top = filtered_top[:max(top_k, len(filtered_top) if len(filtered_top) <= top_k + 1 else top_k)]
+
+        # Concept-Slide Expansion: if a concept query hit a cover/title slide (e.g. Trang 1 of a presentation PDF),
+        # automatically attach that document's substantive Overview/Intro/Concept slides (e.g. Trang 4-7) so we extract the real concept!
+        concept_overview_cids: Set[str] = set()
+        if is_concept_query and top:
+            top_dids_ordered = list(dict.fromkeys(ch.doc_id for _, ch in top))
+            seen_top_cids = {ch.chunk_id for _, ch in top}
+            for tdid in top_dids_ordered[:3]:
+                has_cover_hit = any(
+                    ch.doc_id == tdid and (
+                        (ch.page_number is not None and ch.page_number <= 2)
+                        or any(k in ch.norm_text for k in ("mssv", "gvhd", "nhom ", "muc luc", "do an mon hoc"))
+                    )
+                    for _, ch in top
+                )
+                if not has_cover_hit and not concept_info.get("is_whole_doc_concept"):
+                    continue
+                overview_cands = [
+                    ch for ch in self.chunks
+                    if ch.doc_id == tdid
+                    and ch.chunk_id not in seen_top_cids
+                    and not ch.is_boilerplate
+                    and not any(k in ch.norm_text for k in ("muc luc", "noi dung thuyet trinh", "mssv", "gvhd", "cam on thay"))
+                    and any(
+                        k in ch.norm_text[:180] or k in ch.norm_section
+                        for k in ("tong quan", "gioi thieu", "thuc trang", "nhiem vu", "co so ly thuyet", "khai niem", "muc dich", "abstract", "introduction")
+                    )
+                ]
+                overview_cands.sort(key=lambda c: (c.page_number or 999, c.order_index))
+                ref_sc = max(sc for sc, ch in top if ch.doc_id == tdid)
+                for idx_ov, ov_ch in enumerate(overview_cands[:3]):
+                    top.append((ref_sc * (0.94 - idx_ov * 0.05), ov_ch))
+                    seen_top_cids.add(ov_ch.chunk_id)
+                    concept_overview_cids.add(ov_ch.chunk_id)
+            # Re-rank so real overview slides sit ahead of cover/title slides
+            top.sort(
+                key=lambda x: (
+                    1 if (x[1].page_number == 1 and any(k in x[1].norm_text for k in ("mssv", "gvhd", "do an mon hoc"))) else 0,
+                    -x[0],
+                )
+            )
         max_s = top[0][0] if top else 1.0
 
         results = []
@@ -1686,6 +1841,8 @@ class DocumentRAGEngine:
                 "source_type": "local",
                 "is_section_exact": matched_section_exact,
                 "token_budget_fallback": token_budget_fallback,
+                "doc_explicitly_named": ch.doc_id in mentioned_doc_ids,
+                "is_concept_overview_slide": ch.chunk_id in concept_overview_cids,
                 "cms_weights": dyn_weights,
                 "score": round(sc, 3),
                 "bm25_score": round(raw_bm25_map.get(ch.chunk_id, 0.0), 3),
@@ -1708,6 +1865,7 @@ class DocumentRAGEngine:
             kw in norm_q
             for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "overview", "summarize", "all")
         )
+        concept_info = detect_concept_query(query, doc_names=[c.get("doc_name", "") for c in citations])
         res = self.synthesizer.synthesize(
             query=query,
             citations=citations,
@@ -1715,6 +1873,7 @@ class DocumentRAGEngine:
             extra={
                 "is_chapter_overview": is_chap_overview,
                 "is_compare": bool(qa_info["is_compare"]),
+                "concept_info": concept_info,
             },
         )
         return res.answer
@@ -2211,7 +2370,8 @@ class DocumentRAGEngine:
             (len(base_q_toks) >= 4 and base_coverage < 0.35 and top_vec < 0.30)
             or (len(base_q_toks) >= 4 and not bigram_hit and base_coverage < 0.65 and top_vec < 0.20)
         )
-        if norm_mode == "hybrid_sa_cms" and (
+        top_doc_named = bool(citations and citations[0].get("doc_explicitly_named"))
+        if norm_mode == "hybrid_sa_cms" and not top_doc_named and (
             not citations
             or top_bm25 <= 0.0
             or top_chunk_hits < min_tok_hits

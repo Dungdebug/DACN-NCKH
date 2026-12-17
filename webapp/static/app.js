@@ -5,8 +5,13 @@
 const STORAGE_SESSIONS_KEY = "hope_docchat_sessions_v1";
 const STORAGE_THEME_KEY = "hope_docchat_theme_v1";
 const STORAGE_MODE_KEY = "hope_docchat_mode_v1";
+const STORAGE_AUTH_TOKEN_KEY = "hope_auth_token_v1";
+const STORAGE_AUTH_GUEST_KEY = "hope_auth_guest_v1";
 
 const state = {
+  authToken: localStorage.getItem(STORAGE_AUTH_TOKEN_KEY) || "",
+  authUser: null,
+  authMode: "login",
   sessions: [],
   activeSessionId: null,
   documents: [],
@@ -318,25 +323,37 @@ document.addEventListener("click", () => {
 });
 
 // ==========================================================================
-// Chat Sessions (Persisted in localStorage)
+// Chat Sessions (Persisted in localStorage, scoped per signed-in user)
 // ==========================================================================
+function getSessionsStorageKey() {
+  return state.authUser?.username
+    ? `${STORAGE_SESSIONS_KEY}_${state.authUser.username}`
+    : STORAGE_SESSIONS_KEY;
+}
+
+function getAuthHeaders(extra = {}) {
+  const h = { ...extra };
+  if (state.authToken) {
+    h.Authorization = `Bearer ${state.authToken}`;
+  }
+  return h;
+}
+
 function loadSessions() {
   try {
-    const raw = localStorage.getItem(STORAGE_SESSIONS_KEY);
+    const raw = localStorage.getItem(getSessionsStorageKey());
     state.sessions = raw ? JSON.parse(raw) : [];
     state.sessions.forEach((s) => (s.messages || []).forEach((m) => { if (m.loading) m.loading = false; }));
   } catch {
     state.sessions = [];
   }
-  if (state.sessions.length > 0) {
-    state.activeSessionId = state.sessions[0].id;
-  }
+  state.activeSessionId = state.sessions.length > 0 ? state.sessions[0].id : null;
   renderHistory();
   renderActiveSession();
 }
 
 function saveSessions() {
-  localStorage.setItem(STORAGE_SESSIONS_KEY, JSON.stringify(state.sessions.slice(0, 40)));
+  localStorage.setItem(getSessionsStorageKey(), JSON.stringify(state.sessions.slice(0, 40)));
 }
 
 function getActiveSession() {
@@ -1106,7 +1123,7 @@ async function streamAnswer(query, sess) {
   try {
     const res = await fetch("/api/chat/stream", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: getAuthHeaders({ "Content-Type": "application/json" }),
       signal: state.abortController.signal,
       body: JSON.stringify({
         query,
@@ -1449,6 +1466,7 @@ if (versionFileInput) {
     try {
       const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/update-version`, {
         method: "POST",
+        headers: getAuthHeaders(),
         body: fd,
       });
       const data = await res.json();
@@ -1528,7 +1546,7 @@ if (backupMemoryBtn) {
     try {
       const res = await fetch("/api/snapshots/backup", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ note: "" }),
       });
       const data = await res.json();
@@ -2120,12 +2138,568 @@ if (exportAuditBtn) {
 }
 
 // ==========================================================================
+// Authentication (Login / Register / Logout wired to SQLite L0 /api/auth/*)
+// ==========================================================================
+const authOverlay = $("authOverlay");
+const authHeading = $("authHeading");
+const authSubheading = $("authSubheading");
+const authTabLogin = $("authTabLogin");
+const authTabRegister = $("authTabRegister");
+const authForm = $("authForm");
+const authUsername = $("authUsername");
+const authPassword = $("authPassword");
+const authConfirmWrap = $("authConfirmWrap");
+const authConfirmPassword = $("authConfirmPassword");
+const toggleAuthPwBtn = $("toggleAuthPwBtn");
+const authEyeShow = $("authEyeShow");
+const authEyeHide = $("authEyeHide");
+const authErrorBox = $("authErrorBox");
+const authSubmitBtn = $("authSubmitBtn");
+const authSubmitLabel = $("authSubmitLabel");
+const authGuestBtn = $("authGuestBtn");
+
+const authUserBtn = $("authUserBtn");
+const authAvatarBadge = $("authAvatarBadge");
+const authUserLabel = $("authUserLabel");
+const authDropdown = $("authDropdown");
+const authDdName = $("authDdName");
+const authDdSub = $("authDdSub");
+const authSwitchBtn = $("authSwitchBtn");
+const authSwitchLabel = $("authSwitchLabel");
+const authLogoutBtn = $("authLogoutBtn");
+
+function showAuthError(msg) {
+  if (!authErrorBox) return;
+  if (!msg) {
+    authErrorBox.textContent = "";
+    authErrorBox.classList.add("hidden");
+    return;
+  }
+  authErrorBox.textContent = msg;
+  authErrorBox.classList.remove("hidden");
+}
+
+function setAuthMode(mode) {
+  state.authMode = mode === "register" ? "register" : "login";
+  const isReg = state.authMode === "register";
+  if (authTabLogin) {
+    authTabLogin.classList.toggle("active", !isReg);
+    authTabLogin.setAttribute("aria-selected", String(!isReg));
+  }
+  if (authTabRegister) {
+    authTabRegister.classList.toggle("active", isReg);
+    authTabRegister.setAttribute("aria-selected", String(isReg));
+  }
+  if (authHeading) authHeading.textContent = isReg ? "Tạo tài khoản mới" : "Đăng nhập tài khoản";
+  if (authSubheading) {
+    authSubheading.textContent = isReg
+      ? "Tài khoản được lưu hoàn toàn cục bộ trong SQLite L0 của máy bạn."
+      : "Đăng nhập để lưu lịch sử trò chuyện và bản sao lưu bộ nhớ riêng của bạn.";
+  }
+  if (authConfirmWrap) authConfirmWrap.classList.toggle("hidden", !isReg);
+  if (authConfirmPassword) {
+    authConfirmPassword.required = isReg;
+    if (!isReg) authConfirmPassword.value = "";
+  }
+  if (authPassword) authPassword.autocomplete = isReg ? "new-password" : "current-password";
+  if (authSubmitLabel) authSubmitLabel.textContent = isReg ? "Tạo tài khoản & Đăng nhập" : "Đăng nhập vào Workspace";
+  showAuthError("");
+}
+
+function syncAuthUI() {
+  const user = state.authUser;
+  if (user && user.username) {
+    const initial = user.username.trim().charAt(0).toUpperCase() || "U";
+    if (authAvatarBadge) authAvatarBadge.textContent = initial;
+    if (authUserLabel) authUserLabel.textContent = user.username;
+    if (authDdName) authDdName.textContent = `@${user.username}`;
+    if (authDdSub) authDdSub.textContent = "Đã đăng nhập • Lưu trữ SQLite L0";
+    if (authSwitchLabel) authSwitchLabel.textContent = "Đổi tài khoản";
+    if (authLogoutBtn) authLogoutBtn.classList.remove("hidden");
+  } else {
+    if (authAvatarBadge) authAvatarBadge.textContent = "K";
+    if (authUserLabel) authUserLabel.textContent = "Đăng nhập";
+    if (authDdName) authDdName.textContent = "Chế độ Khách";
+    if (authDdSub) authDdSub.textContent = "Chưa đăng nhập • Phiên cục bộ";
+    if (authSwitchLabel) authSwitchLabel.textContent = "Đăng nhập / Đăng ký";
+    if (authLogoutBtn) authLogoutBtn.classList.add("hidden");
+  }
+}
+
+function openAuthOverlay(mode = "login") {
+  if (!authOverlay) return;
+  setAuthMode(mode);
+  authOverlay.classList.remove("hidden");
+  if (authDropdown) authDropdown.classList.add("hidden");
+  if (authUsername) setTimeout(() => authUsername.focus(), 40);
+}
+
+function closeAuthOverlay() {
+  if (authOverlay) authOverlay.classList.add("hidden");
+  showAuthError("");
+}
+
+async function initAuth() {
+  if (state.authToken) {
+    try {
+      const res = await fetch("/api/auth/me", { headers: getAuthHeaders() });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.authenticated && data.user) {
+          state.authUser = data.user;
+          syncAuthUI();
+          closeAuthOverlay();
+          loadSessions();
+          return;
+        }
+      }
+    } catch {
+      // Fallback to guest/login prompt below
+    }
+    state.authToken = "";
+    localStorage.removeItem(STORAGE_AUTH_TOKEN_KEY);
+  }
+  state.authUser = null;
+  syncAuthUI();
+  loadSessions();
+  if (sessionStorage.getItem(STORAGE_AUTH_GUEST_KEY) === "1") {
+    closeAuthOverlay();
+  } else {
+    openAuthOverlay("login");
+  }
+}
+
+if (authTabLogin) authTabLogin.addEventListener("click", () => setAuthMode("login"));
+if (authTabRegister) authTabRegister.addEventListener("click", () => setAuthMode("register"));
+
+if (toggleAuthPwBtn && authPassword) {
+  toggleAuthPwBtn.addEventListener("click", () => {
+    const show = authPassword.type === "password";
+    authPassword.type = show ? "text" : "password";
+    if (authConfirmPassword) authConfirmPassword.type = show ? "text" : "password";
+    if (authEyeShow) authEyeShow.classList.toggle("hidden", show);
+    if (authEyeHide) authEyeHide.classList.toggle("hidden", !show);
+  });
+}
+
+if (authGuestBtn) {
+  authGuestBtn.addEventListener("click", () => {
+    sessionStorage.setItem(STORAGE_AUTH_GUEST_KEY, "1");
+    closeAuthOverlay();
+    showToast("Đang sử dụng chế độ Khách (100% cục bộ).");
+  });
+}
+
+if (authUserBtn && authDropdown) {
+  authUserBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!state.authUser) {
+      openAuthOverlay("login");
+      return;
+    }
+    const isHidden = authDropdown.classList.toggle("hidden");
+    authUserBtn.setAttribute("aria-expanded", String(!isHidden));
+  });
+  document.addEventListener("click", () => {
+    authDropdown.classList.add("hidden");
+    authUserBtn.setAttribute("aria-expanded", "false");
+  });
+}
+
+if (authSwitchBtn) {
+  authSwitchBtn.addEventListener("click", () => openAuthOverlay("login"));
+}
+
+if (authLogoutBtn) {
+  authLogoutBtn.addEventListener("click", async () => {
+    const tok = state.authToken;
+    if (tok) {
+      try {
+        await fetch("/api/auth/logout", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tok}` },
+        });
+      } catch {
+        // Ignore network errors on logout
+      }
+    }
+    state.authToken = "";
+    state.authUser = null;
+    localStorage.removeItem(STORAGE_AUTH_TOKEN_KEY);
+    sessionStorage.removeItem(STORAGE_AUTH_GUEST_KEY);
+    if (authDropdown) authDropdown.classList.add("hidden");
+    syncAuthUI();
+    loadSessions();
+    openAuthOverlay("login");
+    showToast("Đã đăng xuất tài khoản.");
+  });
+}
+
+if (authForm) {
+  authForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const username = (authUsername?.value || "").trim();
+    const password = authPassword?.value || "";
+    const confirmPw = authConfirmPassword?.value || "";
+    const isReg = state.authMode === "register";
+
+    if (username.length < 3) {
+      showAuthError("Tên đăng nhập phải có ít nhất 3 ký tự.");
+      authUsername?.focus();
+      return;
+    }
+    if (password.length < 4) {
+      showAuthError("Mật khẩu phải có ít nhất 4 ký tự.");
+      authPassword?.focus();
+      return;
+    }
+    if (isReg && password !== confirmPw) {
+      showAuthError("Mật khẩu xác nhận chưa trùng khớp.");
+      authConfirmPassword?.focus();
+      return;
+    }
+
+    showAuthError("");
+    if (authSubmitBtn) authSubmitBtn.disabled = true;
+    if (authSubmitLabel) authSubmitLabel.textContent = isReg ? "Đang tạo tài khoản..." : "Đang xác thực...";
+
+    try {
+      if (isReg) {
+        const regRes = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const regData = await regRes.json().catch(() => ({}));
+        if (!regRes.ok) {
+          const detail = String(regData.detail || "Không thể đăng ký tài khoản.");
+          if (detail.toLowerCase().includes("already exists")) {
+            throw new Error(`Tên đăng nhập "${username}" đã tồn tại. Vui lòng chọn tên khác hoặc chuyển sang Đăng nhập.`);
+          }
+          throw new Error(detail);
+        }
+      }
+
+      const loginRes = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const loginData = await loginRes.json().catch(() => ({}));
+      if (!loginRes.ok || !loginData.token) {
+        throw new Error(loginData.detail || "Sai tên đăng nhập hoặc mật khẩu.");
+      }
+
+      state.authToken = loginData.token;
+      state.authUser = loginData.user;
+      localStorage.setItem(STORAGE_AUTH_TOKEN_KEY, loginData.token);
+      sessionStorage.removeItem(STORAGE_AUTH_GUEST_KEY);
+      if (authPassword) authPassword.value = "";
+      if (authConfirmPassword) authConfirmPassword.value = "";
+      syncAuthUI();
+      loadSessions();
+      closeAuthOverlay();
+      showToast(isReg ? `Chào mừng ${loginData.user.username}! Đã tạo tài khoản thành công.` : `Xin chào ${loginData.user.username}!`);
+    } catch (err) {
+      showAuthError(err.message || "Đã xảy ra lỗi xác thực.");
+    } finally {
+      if (authSubmitBtn) authSubmitBtn.disabled = false;
+      if (authSubmitLabel) {
+        authSubmitLabel.textContent = state.authMode === "register" ? "Tạo tài khoản & Đăng nhập" : "Đăng nhập vào Workspace";
+      }
+    }
+  });
+}
+
+// ==========================================================================
+// Live 3D Perspective Wave Grid + Flowing Plasma Aurora + Ember Sparks FX
+// ==========================================================================
+function initEmberFX() {
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+  const bgCanvas = $("bgSceneCanvas");
+  const fgCanvas = $("emberCanvas");
+  const bgCtx = bgCanvas && bgCanvas.getContext ? bgCanvas.getContext("2d") : null;
+  const fgCtx = fgCanvas && fgCanvas.getContext ? fgCanvas.getContext("2d") : null;
+  if (!bgCtx && !fgCtx) return;
+
+  let w = 0;
+  let h = 0;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  function resize() {
+    w = window.innerWidth;
+    h = window.innerHeight;
+    if (bgCanvas && bgCtx) {
+      bgCanvas.width = Math.floor(w * dpr);
+      bgCanvas.height = Math.floor(h * dpr);
+      bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    if (fgCanvas && fgCtx) {
+      fgCanvas.width = Math.floor(w * dpr);
+      fgCanvas.height = Math.floor(h * dpr);
+      fgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+  }
+  resize();
+  window.addEventListener("resize", resize);
+
+  // Smooth mouse parallax for 3D camera + subtle Auth card 3D tilt
+  let mouseX = 0.5;
+  let mouseY = 0.5;
+  let smoothX = 0.5;
+  let smoothY = 0.5;
+  const authShell = document.querySelector(".auth-shell");
+
+  const COLORS = ["#38bdf8", "#60a5fa", "#818cf8", "#34d399", "#e0f2fe"];
+  const ambient = [];
+  const bursts = [];
+
+  function spawnAmbient(randomY = false) {
+    return {
+      x: Math.random() * w,
+      y: randomY ? Math.random() * h : h + 10 + Math.random() * 50,
+      vx: (Math.random() - 0.5) * 0.35,
+      vy: -(0.3 + Math.random() * 0.8),
+      r: 0.9 + Math.random() * 1.8,
+      alpha: 0.25 + Math.random() * 0.55,
+      life: 0,
+      maxLife: 190 + Math.random() * 210,
+      wobble: Math.random() * Math.PI * 2,
+      color: COLORS[Math.floor(Math.random() * COLORS.length)],
+    };
+  }
+  for (let i = 0; i < 24; i++) ambient.push(spawnAmbient(true));
+
+  function emitBurst(x, y, count = 14) {
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.4 + Math.random() * 3.6;
+      bursts.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 1.2,
+        r: 1.2 + Math.random() * 2.2,
+        life: 0,
+        maxLife: 26 + Math.random() * 20,
+        color: COLORS[Math.floor(Math.random() * COLORS.length)],
+      });
+    }
+  }
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest?.("button");
+    if (!btn) return;
+    if (
+      btn.id === "sendBtn" ||
+      btn.id === "newChatBtn" ||
+      btn.id === "authSubmitBtn" ||
+      btn.classList.contains("suggestion-card") ||
+      btn.classList.contains("view-tab-btn") ||
+      btn.classList.contains("rq3-mode-btn")
+    ) {
+      emitBurst(e.clientX || w / 2, e.clientY || h / 2, btn.id === "authSubmitBtn" ? 22 : 14);
+    }
+  });
+
+  window.addEventListener("pointermove", (e) => {
+    mouseX = e.clientX / Math.max(1, w);
+    mouseY = e.clientY / Math.max(1, h);
+    if (authShell && authOverlay && !authOverlay.classList.contains("hidden") && w > 860) {
+      const rx = (0.5 - mouseY) * 5;
+      const ry = (mouseX - 0.5) * 6;
+      authShell.style.transform = `perspective(1200px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
+    }
+  }, { passive: true });
+
+  function draw3DBackground(t) {
+    if (!bgCtx) return;
+    const isLight = document.documentElement.getAttribute("data-theme") === "light";
+    bgCtx.fillStyle = isLight ? "#f6f8fc" : "#07090f";
+    bgCtx.fillRect(0, 0, w, h);
+
+    // 1. Drifting Soft Aurora Clouds (serene sapphire + cyan + gentle violet)
+    const cx1 = w * (0.28 + Math.sin(t * 0.25) * 0.12 + (smoothX - 0.5) * 0.06);
+    const cy1 = h * (0.22 + Math.cos(t * 0.2) * 0.08 + (smoothY - 0.5) * 0.04);
+    const g1 = bgCtx.createRadialGradient(cx1, cy1, 0, cx1, cy1, Math.max(w, h) * 0.5);
+    if (isLight) {
+      g1.addColorStop(0, "rgba(56, 189, 248, 0.10)");
+      g1.addColorStop(0.5, "rgba(99, 102, 241, 0.04)");
+      g1.addColorStop(1, "rgba(99, 102, 241, 0)");
+    } else {
+      g1.addColorStop(0, "rgba(56, 189, 248, 0.15)");
+      g1.addColorStop(0.48, "rgba(99, 102, 241, 0.08)");
+      g1.addColorStop(1, "rgba(7, 9, 15, 0)");
+    }
+    bgCtx.fillStyle = g1;
+    bgCtx.fillRect(0, 0, w, h);
+
+    const cx2 = w * (0.76 + Math.cos(t * 0.22) * 0.1 - (smoothX - 0.5) * 0.05);
+    const cy2 = h * (0.78 + Math.sin(t * 0.26) * 0.07);
+    const g2 = bgCtx.createRadialGradient(cx2, cy2, 0, cx2, cy2, Math.max(w, h) * 0.46);
+    if (isLight) {
+      g2.addColorStop(0, "rgba(52, 211, 153, 0.08)");
+      g2.addColorStop(1, "rgba(52, 211, 153, 0)");
+    } else {
+      g2.addColorStop(0, "rgba(99, 102, 241, 0.14)");
+      g2.addColorStop(0.55, "rgba(52, 211, 153, 0.06)");
+      g2.addColorStop(1, "rgba(7, 9, 15, 0)");
+    }
+    bgCtx.fillStyle = g2;
+    bgCtx.fillRect(0, 0, w, h);
+
+    // 2. Animated 3D Perspective Carbon-Titanium Wave Grid (Bottom Horizon)
+    const cols = 26;
+    const rows = 15;
+    const horizonY = h * 0.46 + (smoothY - 0.5) * 28;
+    const camX = (smoothX - 0.5) * 180;
+    const fov = Math.min(w, h) * 0.85;
+    const zOffset = (t * 1.15) % 1;
+
+    const project = (gx, gz) => {
+      const worldX = (gx - cols / 2) * 1.15;
+      const worldZ = gz + 1.4;
+      const wave =
+        Math.sin(worldX * 0.55 + t * 1.1) * 0.42 +
+        Math.cos((gz + t * 1.15) * 0.55) * 0.34;
+      const worldY = 3.2 - wave;
+      const scale = fov / (worldZ * 1.15);
+      return {
+        x: w * 0.5 + (worldX * 1.8) * scale - camX * (1 / worldZ),
+        y: horizonY + worldY * scale * 0.48,
+        crest: Math.max(0, wave),
+        depth: Math.max(0, 1 - gz / rows),
+      };
+    };
+
+    const grid = [];
+    for (let r = 0; r <= rows; r++) {
+      const rowPts = [];
+      const gz = r - zOffset + 0.5;
+      for (let c = 0; c <= cols; c++) {
+        rowPts.push(project(c, gz));
+      }
+      grid.push(rowPts);
+    }
+
+    bgCtx.lineWidth = 1;
+    // Draw horizontal wave ribbons
+    for (let r = 0; r <= rows; r++) {
+      const depth = Math.max(0, 1 - r / rows);
+      const alpha = (isLight ? 0.14 : 0.18) * Math.pow(depth, 1.35);
+      if (alpha < 0.008) continue;
+      bgCtx.beginPath();
+      for (let c = 0; c <= cols; c++) {
+        const p = grid[r][c];
+        if (c === 0) bgCtx.moveTo(p.x, p.y);
+        else bgCtx.lineTo(p.x, p.y);
+      }
+      const isPulseRow = r === Math.floor((t * 3.0) % rows);
+      bgCtx.strokeStyle = isPulseRow
+        ? `rgba(56, 189, 248, ${(alpha * 2.2).toFixed(3)})`
+        : isLight
+          ? `rgba(15, 23, 42, ${alpha.toFixed(3)})`
+          : `rgba(186, 230, 253, ${(alpha * 0.85).toFixed(3)})`;
+      bgCtx.stroke();
+    }
+
+    // Draw receding perspective ribs
+    for (let c = 0; c <= cols; c++) {
+      bgCtx.beginPath();
+      for (let r = 0; r <= rows; r++) {
+        const p = grid[r][c];
+        if (r === 0) bgCtx.moveTo(p.x, p.y);
+        else bgCtx.lineTo(p.x, p.y);
+      }
+      const edgeFade = 1 - Math.abs(c - cols / 2) / (cols / 2);
+      const alpha = (isLight ? 0.07 : 0.09) * Math.max(0.15, edgeFade);
+      bgCtx.strokeStyle = isLight
+        ? `rgba(15, 23, 42, ${alpha.toFixed(3)})`
+        : `rgba(203, 213, 225, ${alpha.toFixed(3)})`;
+      bgCtx.stroke();
+    }
+
+    // Soft glowing aurora nodes on high wave crests
+    for (let r = 1; r < rows - 2; r += 2) {
+      for (let c = 2; c < cols - 1; c += 2) {
+        const p = grid[r][c];
+        if (p.crest > 0.36) {
+          const glowA = Math.min(0.68, p.crest * p.depth * 0.95);
+          bgCtx.fillStyle = `rgba(56, 189, 248, ${glowA.toFixed(3)})`;
+          bgCtx.beginPath();
+          bgCtx.arc(p.x, p.y, 1.5 + p.depth * 1.2, 0, Math.PI * 2);
+          bgCtx.fill();
+        }
+      }
+    }
+  }
+
+  function tick(nowMs) {
+    if (!document.hidden) {
+      const t = nowMs * 0.001;
+      smoothX += (mouseX - smoothX) * 0.06;
+      smoothY += (mouseY - smoothY) * 0.06;
+
+      draw3DBackground(t);
+
+      if (fgCtx) {
+        fgCtx.clearRect(0, 0, w, h);
+
+        for (let i = 0; i < ambient.length; i++) {
+          const p = ambient[i];
+          p.life++;
+          p.wobble += 0.025;
+          p.x += p.vx + Math.sin(p.wobble) * 0.25;
+          p.y += p.vy;
+          const progress = p.life / p.maxLife;
+          const fade = progress < 0.15 ? progress / 0.15 : Math.max(0, 1 - (progress - 0.15) / 0.85);
+          fgCtx.save();
+          fgCtx.globalAlpha = p.alpha * fade;
+          fgCtx.fillStyle = p.color;
+          fgCtx.shadowColor = p.color;
+          fgCtx.shadowBlur = 9;
+          fgCtx.beginPath();
+          fgCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          fgCtx.fill();
+          fgCtx.restore();
+          if (p.life >= p.maxLife || p.y < -14) ambient[i] = spawnAmbient(false);
+        }
+
+        for (let i = bursts.length - 1; i >= 0; i--) {
+          const b = bursts[i];
+          b.life++;
+          b.x += b.vx;
+          b.y += b.vy;
+          b.vx *= 0.95;
+          b.vy = b.vy * 0.95 - 0.03;
+          const fade = Math.max(0, 1 - b.life / b.maxLife);
+          fgCtx.save();
+          fgCtx.globalAlpha = 0.9 * fade;
+          fgCtx.fillStyle = b.color;
+          fgCtx.shadowColor = b.color;
+          fgCtx.shadowBlur = 12;
+          fgCtx.beginPath();
+          fgCtx.arc(b.x, b.y, b.r * (0.4 + 0.6 * fade), 0, Math.PI * 2);
+          fgCtx.fill();
+          fgCtx.restore();
+          if (b.life >= b.maxLife) bursts.splice(i, 1);
+        }
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+}
+
+// ==========================================================================
 // Boot
 // ==========================================================================
 initTheme();
+initEmberFX();
 syncModeSwitcherUI();
 initNetworkMonitor();
-loadSessions();
+initAuth();
 fetchHealthAndDocs();
 fetchSnapshots();
 fetchBenchmarkCompare();
