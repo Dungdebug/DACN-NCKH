@@ -40,7 +40,10 @@ class SQLiteStorageL0:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     username TEXT NOT NULL UNIQUE,
                     password_hash TEXT NOT NULL,
-                    created_at REAL NOT NULL
+                    created_at REAL NOT NULL,
+                    display_name TEXT NOT NULL DEFAULT '',
+                    bio TEXT NOT NULL DEFAULT '',
+                    plan TEXT NOT NULL DEFAULT 'Cơ bản (Miễn phí)'
                 );
                 CREATE TABLE IF NOT EXISTS sessions (
                     token TEXT PRIMARY KEY,
@@ -118,6 +121,14 @@ class SQLiteStorageL0:
                     ON cms_l3_deltas(doc_id, to_version DESC);
                 """
             )
+            # Safe migration for existing databases lacking profile columns
+            existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "display_name" not in existing_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+            if "bio" not in existing_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+            if "plan" not in existing_cols:
+                conn.execute("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'Cơ bản (Miễn phí)'")
 
     @staticmethod
     def _hash_password(password: str, salt_hex: Optional[str] = None) -> str:
@@ -179,7 +190,7 @@ class SQLiteStorageL0:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT u.id, u.username, s.expires_at
+                SELECT u.id, u.username, u.display_name, u.bio, u.plan, u.created_at, s.expires_at
                 FROM sessions s JOIN users u ON u.id = s.user_id
                 WHERE s.token = ?
                 """,
@@ -190,12 +201,78 @@ class SQLiteStorageL0:
             if float(row["expires_at"]) < now:
                 conn.execute("DELETE FROM sessions WHERE token = ?", (token.strip(),))
                 return None
-            return {"id": int(row["id"]), "username": row["username"]}
+            return {
+                "id": int(row["id"]),
+                "username": row["username"],
+                "display_name": row["display_name"] or "",
+                "bio": row["bio"] or "",
+                "plan": row["plan"] or "Cơ bản (Miễn phí)",
+                "created_at": float(row["created_at"]),
+            }
+
+    def update_user_profile(
+        self,
+        user_id: int,
+        display_name: Optional[str] = None,
+        bio: Optional[str] = None,
+        plan: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, username, display_name, bio, plan, created_at FROM users WHERE id = ?",
+                (int(user_id),),
+            ).fetchone()
+            if row is None:
+                return None
+            new_name = (display_name if display_name is not None else row["display_name"]).strip()[:60]
+            new_bio = (bio if bio is not None else row["bio"]).strip()[:200]
+            new_plan = (plan if plan is not None else row["plan"]).strip()[:60] or "Cơ bản (Miễn phí)"
+            conn.execute(
+                "UPDATE users SET display_name = ?, bio = ?, plan = ? WHERE id = ?",
+                (new_name, new_bio, new_plan, int(user_id)),
+            )
+            return {
+                "id": int(row["id"]),
+                "username": row["username"],
+                "display_name": new_name,
+                "bio": new_bio,
+                "plan": new_plan,
+                "created_at": float(row["created_at"]),
+            }
 
     def logout(self, token: str) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM sessions WHERE token = ?", (token.strip(),))
             return cur.rowcount > 0
+
+    def login_or_register_oauth(self, email: str, ttl_seconds: int = 7 * 86400) -> Dict[str, Any]:
+        uname = (email or "").strip().lower()
+        if not uname or "@" not in uname:
+            raise ValueError("Email Google không hợp lệ.")
+        now = time.time()
+        with self._connect() as conn:
+            row = conn.execute("SELECT id, username FROM users WHERE username = ?", (uname,)).fetchone()
+            if row is None:
+                pw_hash = self._hash_password(secrets.token_urlsafe(24))
+                cur = conn.execute(
+                    "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
+                    (uname, pw_hash, now),
+                )
+                uid = int(cur.lastrowid)
+            else:
+                uid = int(row["id"])
+            token = secrets.token_urlsafe(32)
+            expires_at = now + ttl_seconds
+            conn.execute(
+                "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (token, uid, now, expires_at),
+            )
+            return {
+                "token": token,
+                "user": {"id": uid, "username": uname},
+                "expires_at": expires_at,
+                "provider": "google",
+            }
 
     # -------------------------------------------------------------------------
     # Chat History

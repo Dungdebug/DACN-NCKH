@@ -2120,9 +2120,602 @@ if (exportAuditBtn) {
 }
 
 // ==========================================================================
+// Authentication UI (Login / Register / Google / Guest)
+// ==========================================================================
+const AUTH_TOKEN_KEY = "sa_cms_auth_token";
+const AUTH_USER_KEY = "sa_cms_auth_user";
+const AUTH_GUEST_KEY = "sa_cms_guest";
+
+const _nativeFetch = window.fetch.bind(window);
+window.fetch = (input, init = {}) => {
+  const url = typeof input === "string" ? input : (input && input.url) || "";
+  const tok = localStorage.getItem(AUTH_TOKEN_KEY);
+  if (tok && url.startsWith("/api/")) {
+    const headers = new Headers(init.headers || (typeof input !== "string" && input.headers) || {});
+    if (!headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${tok}`);
+    }
+    init = { ...init, headers };
+  }
+  return _nativeFetch(input, init);
+};
+
+async function initAuthUI() {
+  const overlay = document.getElementById("authOverlay");
+  const tabLogin = document.getElementById("authTabLogin");
+  const tabRegister = document.getElementById("authTabRegister");
+  const titleEl = document.getElementById("authTitle");
+  const subEl = document.getElementById("authSubtitle");
+  const form = document.getElementById("authForm");
+  const emailInput = document.getElementById("authEmailInput");
+  const pwInput = document.getElementById("authPasswordInput");
+  const confirmGroup = document.getElementById("authConfirmGroup");
+  const confirmInput = document.getElementById("authConfirmInput");
+  const forgotRow = document.getElementById("authForgotRow");
+  const forgotBtn = document.getElementById("forgotPwBtn");
+  const togglePwBtn = document.getElementById("toggleAuthPwBtn");
+  const errEl = document.getElementById("authErrorMsg");
+  const submitBtn = document.getElementById("authSubmitBtn");
+  const submitLabel = document.getElementById("authSubmitLabel");
+  const switchPrefix = document.getElementById("authSwitchPrefix");
+  const switchBtn = document.getElementById("authSwitchBtn");
+  const googleBtn = document.getElementById("googleLoginBtn");
+  const googlePanel = document.getElementById("googleQuickPanel");
+  const googleEmailInput = document.getElementById("googleEmailInput");
+  const googleConfirmBtn = document.getElementById("googleConfirmBtn");
+  const guestBtn = document.getElementById("authGuestBtn");
+  const userBtn = document.getElementById("authUserBtn");
+  const userAvatar = document.getElementById("authUserAvatar");
+  const profileMenu = document.getElementById("profileMenu");
+  const profileMenuName = document.getElementById("profileMenuName");
+  const profileMenuStatus = document.getElementById("profileMenuStatus");
+  const profileInfoBtn = document.getElementById("profileInfoBtn");
+  const profileUpgradeBtn = document.getElementById("profileUpgradeBtn");
+  const profileLogoutBtn = document.getElementById("profileLogoutBtn");
+  const profileLogoutLabel = document.getElementById("profileLogoutLabel");
+  const profileModal = document.getElementById("profileModal");
+  const profileModalTitle = document.getElementById("profileModalTitle");
+  const profileModalSub = document.getElementById("profileModalSub");
+  const profileModalBody = document.getElementById("profileModalBody");
+  const closeProfileModalBtn = document.getElementById("closeProfileModalBtn");
+
+  if (!overlay || !form) return;
+
+  let authMode = "login";
+
+  function showErr(msg) {
+    if (!errEl) return;
+    if (!msg) {
+      errEl.textContent = "";
+      errEl.classList.add("hidden");
+    } else {
+      errEl.textContent = msg;
+      errEl.classList.remove("hidden");
+    }
+  }
+
+  function setAuthMode(mode) {
+    authMode = mode === "register" ? "register" : "login";
+    showErr("");
+    if (tabLogin) {
+      tabLogin.classList.toggle("active", authMode === "login");
+      tabLogin.setAttribute("aria-selected", authMode === "login" ? "true" : "false");
+    }
+    if (tabRegister) {
+      tabRegister.classList.toggle("active", authMode === "register");
+      tabRegister.setAttribute("aria-selected", authMode === "register" ? "true" : "false");
+    }
+    if (authMode === "login") {
+      if (titleEl) titleEl.textContent = "Chào mừng trở lại";
+      if (subEl) subEl.textContent = "Đăng nhập để tiếp tục trò chuyện cùng Struct-HOPE.";
+      if (submitLabel) submitLabel.textContent = "Đăng nhập";
+      if (confirmGroup) confirmGroup.classList.add("hidden");
+      if (confirmInput) confirmInput.required = false;
+      if (forgotRow) forgotRow.classList.remove("hidden");
+      if (switchPrefix) switchPrefix.textContent = "Chưa có tài khoản?";
+      if (switchBtn) switchBtn.textContent = "Đăng ký ngay";
+    } else {
+      if (titleEl) titleEl.textContent = "Tạo tài khoản mới";
+      if (subEl) subEl.textContent = "Đăng ký để lưu lịch sử trò chuyện và tài liệu của bạn.";
+      if (submitLabel) submitLabel.textContent = "Đăng ký";
+      if (confirmGroup) confirmGroup.classList.remove("hidden");
+      if (confirmInput) confirmInput.required = true;
+      if (forgotRow) forgotRow.classList.add("hidden");
+      if (switchPrefix) switchPrefix.textContent = "Đã có tài khoản?";
+      if (switchBtn) switchBtn.textContent = "Đăng nhập ngay";
+    }
+  }
+
+  function updateUserPill(user) {
+    if (user && user.username) {
+      const shownName = (user.display_name || "").trim() || user.username;
+      const initial = String(shownName).trim().charAt(0).toUpperCase() || "U";
+      if (userAvatar) userAvatar.textContent = initial;
+      if (userBtn) userBtn.title = `Tài khoản: ${shownName}`;
+      if (profileMenuName) profileMenuName.textContent = shownName;
+      if (profileMenuStatus) profileMenuStatus.textContent = user.plan || "Đã đăng nhập";
+      if (profileLogoutLabel) profileLogoutLabel.textContent = "Đăng xuất";
+    } else {
+      if (userAvatar) {
+        userAvatar.innerHTML = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
+      }
+      if (userBtn) userBtn.title = "Tài khoản (Khách)";
+      if (profileMenuName) profileMenuName.textContent = "Khách";
+      if (profileMenuStatus) profileMenuStatus.textContent = "Chưa đăng nhập";
+      if (profileLogoutLabel) profileLogoutLabel.textContent = "Đăng nhập";
+    }
+  }
+
+  function applyLoginSession(data) {
+    localStorage.setItem(AUTH_TOKEN_KEY, data.token);
+    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
+    sessionStorage.removeItem(AUTH_GUEST_KEY);
+    updateUserPill(data.user);
+    overlay.classList.add("hidden");
+    if (googlePanel) googlePanel.classList.add("hidden");
+    showErr("");
+    showToast(`Xin chào, ${data.user.username}!`);
+  }
+
+  if (tabLogin) tabLogin.addEventListener("click", () => setAuthMode("login"));
+  if (tabRegister) tabRegister.addEventListener("click", () => setAuthMode("register"));
+  if (switchBtn) {
+    switchBtn.addEventListener("click", () => {
+      setAuthMode(authMode === "login" ? "register" : "login");
+    });
+  }
+
+  if (togglePwBtn && pwInput) {
+    togglePwBtn.addEventListener("click", () => {
+      const nextType = pwInput.type === "password" ? "text" : "password";
+      pwInput.type = nextType;
+      if (confirmInput) confirmInput.type = nextType;
+    });
+  }
+
+  if (forgotBtn) {
+    forgotBtn.addEventListener("click", () => {
+      showToast("Vui lòng liên hệ quản trị viên hoặc đăng ký tài khoản mới.");
+    });
+  }
+
+  if (guestBtn) {
+    guestBtn.addEventListener("click", () => {
+      sessionStorage.setItem(AUTH_GUEST_KEY, "1");
+      overlay.classList.add("hidden");
+      updateUserPill(null);
+    });
+  }
+
+  const googleOfficialWrap = document.getElementById("googleOfficialBtnWrap");
+  let googleClientId = "";
+  let gsiReady = false;
+
+  async function handleGoogleCredential(response) {
+    if (!response || !response.credential) return;
+    showErr("");
+    try {
+      const res = await _nativeFetch("/api/auth/google", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credential: response.credential }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || "Xác thực Google thất bại.");
+      }
+      if (googleOfficialWrap) googleOfficialWrap.classList.add("hidden");
+      applyLoginSession(data);
+    } catch (err) {
+      showErr(err.message || "Không thể đăng nhập bằng Google.");
+    }
+  }
+
+  function tryInitGsi() {
+    if (gsiReady || !googleClientId) return false;
+    if (window.google && window.google.accounts && window.google.accounts.id) {
+      window.google.accounts.id.initialize({
+        client_id: googleClientId,
+        callback: handleGoogleCredential,
+        auto_select: false,
+      });
+      if (googleOfficialWrap) {
+        googleOfficialWrap.innerHTML = "";
+        window.google.accounts.id.renderButton(googleOfficialWrap, {
+          theme: "filled_black",
+          size: "large",
+          text: "continue_with",
+          shape: "pill",
+          width: 340,
+        });
+      }
+      gsiReady = true;
+      return true;
+    }
+    return false;
+  }
+
+  (async () => {
+    try {
+      const cfgRes = await _nativeFetch("/api/auth/config");
+      if (cfgRes.ok) {
+        const cfg = await cfgRes.json();
+        googleClientId = (cfg && cfg.google_client_id) || "";
+        if (!tryInitGsi() && googleClientId) {
+          let tries = 0;
+          const timer = setInterval(() => {
+            tries += 1;
+            if (tryInitGsi() || tries >= 15) clearInterval(timer);
+          }, 400);
+          window.addEventListener("load", tryInitGsi, { once: true });
+        }
+      }
+    } catch (_) {}
+  })();
+
+  if (googleBtn) {
+    googleBtn.addEventListener("click", () => {
+      showErr("");
+      if (tryInitGsi()) {
+        if (googleOfficialWrap) googleOfficialWrap.classList.remove("hidden");
+        try {
+          window.google.accounts.id.prompt();
+        } catch (_) {}
+        return;
+      }
+      if (googlePanel) {
+        googlePanel.classList.toggle("hidden");
+        if (!googlePanel.classList.contains("hidden") && googleEmailInput) {
+          googleEmailInput.focus();
+        }
+      }
+    });
+  }
+
+  async function submitGoogleLogin() {
+    const email = (googleEmailInput ? googleEmailInput.value : "").trim();
+    if (!email || !email.includes("@")) {
+      showErr("Vui lòng nhập địa chỉ Gmail hợp lệ (ví dụ: tenban@gmail.com).");
+      return;
+    }
+    showErr("");
+    try {
+      const res = await _nativeFetch("/api/auth/google", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || "Đăng nhập Google thất bại.");
+      }
+      applyLoginSession(data);
+    } catch (err) {
+      showErr(err.message || "Không thể đăng nhập bằng Google.");
+    }
+  }
+
+  if (googleConfirmBtn) {
+    googleConfirmBtn.addEventListener("click", submitGoogleLogin);
+  }
+  if (googleEmailInput) {
+    googleEmailInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitGoogleLogin();
+      }
+    });
+  }
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const username = (emailInput ? emailInput.value : "").trim();
+    const password = pwInput ? pwInput.value : "";
+    if (username.length < 3) {
+      showErr("Email hoặc tên đăng nhập phải có ít nhất 3 ký tự.");
+      return;
+    }
+    if (password.length < 4) {
+      showErr("Mật khẩu phải có ít nhất 4 ký tự.");
+      return;
+    }
+    if (authMode === "register") {
+      const confirmPw = confirmInput ? confirmInput.value : "";
+      if (password !== confirmPw) {
+        showErr("Mật khẩu xác nhận không khớp.");
+        return;
+      }
+    }
+
+    showErr("");
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      if (authMode === "register") {
+        const regRes = await _nativeFetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const regData = await regRes.json();
+        if (!regRes.ok) {
+          throw new Error(regData.detail || "Đăng ký thất bại.");
+        }
+      }
+      const loginRes = await _nativeFetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const loginData = await loginRes.json();
+      if (!loginRes.ok) {
+        throw new Error(loginData.detail || "Sai tài khoản hoặc mật khẩu.");
+      }
+      applyLoginSession(loginData);
+    } catch (err) {
+      showErr(err.message || "Có lỗi xảy ra khi xác thực.");
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  function closeProfileMenu() {
+    if (profileMenu) profileMenu.classList.add("hidden");
+    if (userBtn) userBtn.setAttribute("aria-expanded", "false");
+  }
+
+  if (userBtn && profileMenu) {
+    userBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = profileMenu.classList.contains("hidden");
+      profileMenu.classList.toggle("hidden", !willOpen);
+      userBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+    document.addEventListener("click", (e) => {
+      if (!profileMenu.classList.contains("hidden") && !profileMenu.contains(e.target) && !userBtn.contains(e.target)) {
+        closeProfileMenu();
+      }
+    });
+  }
+
+  if (closeProfileModalBtn && profileModal) {
+    closeProfileModalBtn.addEventListener("click", () => profileModal.classList.add("hidden"));
+    profileModal.addEventListener("click", (e) => {
+      if (e.target === profileModal) profileModal.classList.add("hidden");
+    });
+  }
+
+  if (profileInfoBtn && profileModal) {
+    profileInfoBtn.addEventListener("click", () => {
+      closeProfileMenu();
+      let u = null;
+      try {
+        u = JSON.parse(localStorage.getItem(AUTH_USER_KEY) || "null");
+      } catch (_) {}
+      const activeDocs = (state.docs || []).filter((d) => d.enabled).length;
+      const shownName = u ? ((u.display_name || "").trim() || u.username) : "Khách";
+      const avatarChar = String(shownName).trim().charAt(0).toUpperCase() || "K";
+      const planText = (u && u.plan) || "Cơ bản (Miễn phí)";
+
+      if (profileModalTitle) profileModalTitle.textContent = "Hồ sơ tài khoản";
+      if (profileModalSub) profileModalSub.textContent = u ? "Xem và chỉnh sửa thông tin cá nhân" : "Chế độ khách";
+      if (profileModalBody) {
+        if (!u) {
+          profileModalBody.innerHTML = `
+            <div class="profile-banner">
+              <div class="profile-banner-avatar">K</div>
+              <div class="profile-banner-meta">
+                <div class="profile-banner-name">Khách (Chưa đăng nhập)</div>
+                <div class="profile-banner-sub">Đăng nhập để lưu và chỉnh sửa hồ sơ cá nhân</div>
+              </div>
+            </div>
+            <div class="profile-info-grid">
+              <div class="profile-info-cell">
+                <div class="profile-info-k">Tài liệu đang bật</div>
+                <div class="profile-info-v">${activeDocs} / ${(state.docs || []).length} tài liệu</div>
+              </div>
+              <div class="profile-info-cell">
+                <div class="profile-info-k">Trạng thái</div>
+                <div class="profile-info-v">Chế độ khách</div>
+              </div>
+            </div>
+            <div class="profile-edit-actions" style="margin-top:14px;">
+              <button type="button" id="profileOpenLoginBtn" class="profile-save-btn">Đăng nhập ngay</button>
+            </div>
+          `;
+          const goLoginBtn = document.getElementById("profileOpenLoginBtn");
+          if (goLoginBtn) {
+            goLoginBtn.addEventListener("click", () => {
+              profileModal.classList.add("hidden");
+              sessionStorage.removeItem(AUTH_GUEST_KEY);
+              setAuthMode("login");
+              overlay.classList.remove("hidden");
+            });
+          }
+        } else {
+          profileModalBody.innerHTML = `
+            <div class="profile-banner">
+              <div id="profileBannerAvatar" class="profile-banner-avatar">${escapeHtml(avatarChar)}</div>
+              <div class="profile-banner-meta">
+                <div id="profileBannerName" class="profile-banner-name">${escapeHtml(shownName)}</div>
+                <div class="profile-banner-sub">${escapeHtml(u.username)}</div>
+                <span class="profile-plan-badge">${escapeHtml(planText)}</span>
+              </div>
+            </div>
+            <div class="profile-info-grid">
+              <div class="profile-info-cell">
+                <div class="profile-info-k">Gói hiện tại</div>
+                <div class="profile-info-v">${escapeHtml(planText)}</div>
+              </div>
+              <div class="profile-info-cell">
+                <div class="profile-info-k">Tài liệu đang bật</div>
+                <div class="profile-info-v">${activeDocs} / ${(state.docs || []).length} tài liệu</div>
+              </div>
+            </div>
+            <form id="profileEditForm" class="profile-edit-form">
+              <div>
+                <label for="editDisplayNameInput" class="profile-edit-label">Tên hiển thị</label>
+                <input id="editDisplayNameInput" type="text" class="profile-edit-input" maxlength="60"
+                  placeholder="Nhập tên hiển thị của bạn" value="${escapeHtml(u.display_name || "")}" />
+              </div>
+              <div>
+                <label for="editBioInput" class="profile-edit-label">Giới thiệu / Ghi chú</label>
+                <input id="editBioInput" type="text" class="profile-edit-input" maxlength="200"
+                  placeholder="Ví dụ: Sinh viên NCKH - Đề tài SA-CMS" value="${escapeHtml(u.bio || "")}" />
+              </div>
+              <div class="profile-edit-actions">
+                <button type="submit" id="saveProfileBtn" class="profile-save-btn">Lưu thay đổi</button>
+              </div>
+            </form>
+          `;
+          const editForm = document.getElementById("profileEditForm");
+          const nameInput = document.getElementById("editDisplayNameInput");
+          const bioInput = document.getElementById("editBioInput");
+          const saveBtn = document.getElementById("saveProfileBtn");
+          if (editForm) {
+            editForm.addEventListener("submit", async (ev) => {
+              ev.preventDefault();
+              if (saveBtn) saveBtn.disabled = true;
+              try {
+                const res = await fetch("/api/auth/profile", {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    display_name: nameInput ? nameInput.value : "",
+                    bio: bioInput ? bioInput.value : "",
+                  }),
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail || "Không thể cập nhật hồ sơ.");
+                localStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
+                updateUserPill(data.user);
+                const newShown = (data.user.display_name || "").trim() || data.user.username;
+                const bName = document.getElementById("profileBannerName");
+                const bAv = document.getElementById("profileBannerAvatar");
+                if (bName) bName.textContent = newShown;
+                if (bAv) bAv.textContent = newShown.charAt(0).toUpperCase() || "U";
+                showToast("Đã cập nhật thông tin tài khoản!");
+              } catch (err) {
+                showToast(err.message || "Lỗi cập nhật thông tin.");
+              } finally {
+                if (saveBtn) saveBtn.disabled = false;
+              }
+            });
+          }
+        }
+      }
+      profileModal.classList.remove("hidden");
+    });
+  }
+
+  if (profileUpgradeBtn && profileModal) {
+    profileUpgradeBtn.addEventListener("click", () => {
+      closeProfileMenu();
+      if (profileModalTitle) profileModalTitle.textContent = "Nâng cấp gói dịch vụ";
+      if (profileModalSub) profileModalSub.textContent = "Chọn gói phù hợp cho nhu cầu nghiên cứu & hỏi đáp tài liệu";
+      if (profileModalBody) {
+        profileModalBody.innerHTML = `
+          <div class="plan-cards">
+            <div class="plan-card">
+              <div class="plan-title">Cơ bản</div>
+              <div class="plan-price">0đ / tháng</div>
+              <div class="plan-desc">Hybrid SA-CMS + RAG cục bộ, tối đa 25 MB/file.</div>
+              <button type="button" class="plan-select-btn" data-plan="Cơ bản (Miễn phí)">Chọn gói Cơ bản</button>
+            </div>
+            <div class="plan-card featured">
+              <div class="plan-title">Pro Nghiên cứu</div>
+              <div class="plan-price">199.000đ / tháng</div>
+              <div class="plan-desc">Kho tài liệu không giới hạn, ưu tiên xử lý song song &amp; xuất báo cáo nâng cao.</div>
+              <button type="button" class="plan-select-btn" data-plan="Pro Nghiên cứu">Chọn gói Pro</button>
+            </div>
+            <div class="plan-card">
+              <div class="plan-title">Nhóm NCKH</div>
+              <div class="plan-price">499.000đ / tháng</div>
+              <div class="plan-desc">Chia sẻ kho tri thức SA-CMS nhiều thành viên &amp; quản trị phiên.</div>
+              <button type="button" class="plan-select-btn" data-plan="Nhóm NCKH">Chọn gói Nhóm</button>
+            </div>
+          </div>
+        `;
+        profileModalBody.querySelectorAll(".plan-select-btn").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const chosen = btn.dataset.plan;
+            const tok = localStorage.getItem(AUTH_TOKEN_KEY);
+            if (tok) {
+              try {
+                const res = await fetch("/api/auth/profile", {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ plan: chosen }),
+                });
+                if (res.ok) {
+                  const data = await res.json();
+                  localStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
+                  updateUserPill(data.user);
+                }
+              } catch (_) {}
+            }
+            showToast(`Đã cập nhật gói: ${chosen}.`);
+            profileModal.classList.add("hidden");
+          });
+        });
+      }
+      profileModal.classList.remove("hidden");
+    });
+  }
+
+  if (profileLogoutBtn) {
+    profileLogoutBtn.addEventListener("click", async () => {
+      closeProfileMenu();
+      const tok = localStorage.getItem(AUTH_TOKEN_KEY);
+      if (tok) {
+        try {
+          await _nativeFetch("/api/auth/logout", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${tok}` },
+          });
+        } catch (_) {}
+        localStorage.removeItem(AUTH_TOKEN_KEY);
+        localStorage.removeItem(AUTH_USER_KEY);
+        updateUserPill(null);
+        showToast("Đã đăng xuất.");
+      }
+      sessionStorage.removeItem(AUTH_GUEST_KEY);
+      setAuthMode("login");
+      overlay.classList.remove("hidden");
+    });
+  }
+
+  // Verify existing session on boot
+  const savedTok = localStorage.getItem(AUTH_TOKEN_KEY);
+  if (savedTok) {
+    try {
+      const meRes = await _nativeFetch("/api/auth/me", {
+        headers: { Authorization: `Bearer ${savedTok}` },
+      });
+      if (meRes.ok) {
+        const meData = await meRes.json();
+        if (meData.authenticated && meData.user) {
+          updateUserPill(meData.user);
+          overlay.classList.add("hidden");
+          return;
+        }
+      }
+    } catch (_) {}
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    localStorage.removeItem(AUTH_USER_KEY);
+  }
+
+  updateUserPill(null);
+  if (sessionStorage.getItem(AUTH_GUEST_KEY) !== "1") {
+    setAuthMode("login");
+    overlay.classList.remove("hidden");
+  }
+}
+
+// ==========================================================================
 // Boot
 // ==========================================================================
 initTheme();
+initAuthUI();
 syncModeSwitcherUI();
 initNetworkMonitor();
 loadSessions();

@@ -18,7 +18,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 import asyncio
 import json
+import os
 import time
+import urllib.parse
+import urllib.request
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -33,6 +36,10 @@ from webapp.storage import SQLiteStorageL0
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+GOOGLE_CLIENT_ID = os.environ.get(
+    "GOOGLE_CLIENT_ID",
+    "235223789060-5caiecokbe3jm2paopvq6ati11sk6fcd.apps.googleusercontent.com",
+).strip()
 
 app = FastAPI(title="Nested Learning Document Q&A Chatbot", version="1.0.0")
 app.add_middleware(
@@ -97,6 +104,17 @@ def _resolve_user_id(authorization: Optional[str]) -> Optional[int]:
 class AuthRequest(BaseModel):
     username: str
     password: str
+
+
+class GoogleAuthRequest(BaseModel):
+    email: str = ""
+    credential: str = ""
+
+
+class ProfileUpdateRequest(BaseModel):
+    display_name: Optional[str] = None
+    bio: Optional[str] = None
+    plan: Optional[str] = None
 
 
 class SnapshotCreateRequest(BaseModel):
@@ -404,10 +422,77 @@ def auth_logout(authorization: Optional[str] = Header(default=None)) -> Dict[str
     return {"logged_out": storage_l0.logout(tok)}
 
 
+@app.get("/api/auth/config")
+def auth_config() -> Dict[str, Any]:
+    return {"google_client_id": GOOGLE_CLIENT_ID}
+
+
+@app.post("/api/auth/google")
+def auth_google(body: GoogleAuthRequest) -> Dict[str, Any]:
+    email = (body.email or "").strip().lower()
+    if body.credential:
+        verified_email = ""
+        # 1. Prefer google-auth cryptographic verification if installed
+        try:
+            from google.oauth2 import id_token as google_id_token  # type: ignore[import-not-found]
+            from google.auth.transport import requests as google_requests  # type: ignore[import-not-found]
+
+            id_info = google_id_token.verify_oauth2_token(
+                body.credential, google_requests.Request(), GOOGLE_CLIENT_ID
+            )
+            if id_info.get("email_verified") in (True, "true", "True"):
+                verified_email = str(id_info.get("email", "")).strip().lower()
+        except ImportError:
+            # 2. Verify via Google's official tokeninfo endpoint (zero extra dependencies)
+            try:
+                q_tok = urllib.parse.urlencode({"id_token": body.credential})
+                req = urllib.request.Request(
+                    f"https://oauth2.googleapis.com/tokeninfo?{q_tok}",
+                    method="GET",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    info = json.loads(resp.read().decode("utf-8"))
+                if (
+                    info.get("aud") == GOOGLE_CLIENT_ID
+                    and info.get("email_verified") in (True, "true", "True")
+                ):
+                    verified_email = str(info.get("email", "")).strip().lower()
+            except Exception as exc:
+                raise HTTPException(status_code=401, detail=f"Xác thực Google token thất bại: {exc}")
+        except Exception as exc:
+            raise HTTPException(status_code=401, detail=f"Google token không hợp lệ: {exc}")
+        if not verified_email:
+            raise HTTPException(status_code=401, detail="Tài khoản Google chưa xác minh email hoặc sai Client ID.")
+        email = verified_email
+    try:
+        return storage_l0.login_or_register_oauth(email)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.get("/api/auth/me")
 def auth_me(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     user = storage_l0.get_user_by_token(_extract_bearer(authorization))
     return {"authenticated": user is not None, "user": user}
+
+
+@app.patch("/api/auth/profile")
+def auth_update_profile(
+    body: ProfileUpdateRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    if uid is None:
+        raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để sửa thông tin tài khoản.")
+    updated = storage_l0.update_user_profile(
+        uid,
+        display_name=body.display_name,
+        bio=body.bio,
+        plan=body.plan,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
+    return {"user": updated}
 
 
 @app.get("/api/history")
