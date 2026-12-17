@@ -109,6 +109,7 @@ class AuthRequest(BaseModel):
 class GoogleAuthRequest(BaseModel):
     email: str = ""
     credential: str = ""
+    access_token: str = ""
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -430,7 +431,42 @@ def auth_config() -> Dict[str, Any]:
 @app.post("/api/auth/google")
 def auth_google(body: GoogleAuthRequest) -> Dict[str, Any]:
     email = (body.email or "").strip().lower()
-    if body.credential:
+    google_name = ""
+    if body.access_token:
+        try:
+            q_tok = urllib.parse.urlencode({"access_token": body.access_token})
+            t_req = urllib.request.Request(
+                f"https://www.googleapis.com/oauth2/v3/tokeninfo?{q_tok}",
+                method="GET",
+            )
+            with urllib.request.urlopen(t_req, timeout=6) as resp:
+                t_info = json.loads(resp.read().decode("utf-8"))
+            client_match = (
+                t_info.get("aud") == GOOGLE_CLIENT_ID
+                or t_info.get("azp") == GOOGLE_CLIENT_ID
+                or t_info.get("issued_to") == GOOGLE_CLIENT_ID
+            )
+            if not client_match:
+                raise HTTPException(status_code=401, detail="Google access_token không khớp Client ID của ứng dụng.")
+
+            # Fetch guaranteed email & display name from Google UserInfo endpoint
+            u_req = urllib.request.Request(
+                "https://www.googleapis.com/oauth2/v3/userinfo",
+                headers={"Authorization": f"Bearer {body.access_token}"},
+                method="GET",
+            )
+            with urllib.request.urlopen(u_req, timeout=6) as u_resp:
+                u_info = json.loads(u_resp.read().decode("utf-8"))
+            email = str(u_info.get("email") or t_info.get("email") or "").strip().lower()
+            google_name = str(u_info.get("name") or "").strip()
+            verified = u_info.get("email_verified", t_info.get("email_verified", True))
+            if not email or verified in (False, "false", "False"):
+                raise HTTPException(status_code=401, detail="Không lấy được email đã xác minh từ tài khoản Google.")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=401, detail=f"Xác thực Google access_token thất bại: {exc}")
+    elif body.credential:
         verified_email = ""
         # 1. Prefer google-auth cryptographic verification if installed
         try:
@@ -465,7 +501,12 @@ def auth_google(body: GoogleAuthRequest) -> Dict[str, Any]:
             raise HTTPException(status_code=401, detail="Tài khoản Google chưa xác minh email hoặc sai Client ID.")
         email = verified_email
     try:
-        return storage_l0.login_or_register_oauth(email)
+        session = storage_l0.login_or_register_oauth(email)
+        if google_name and not session["user"].get("display_name"):
+            updated = storage_l0.update_user_profile(session["user"]["id"], display_name=google_name)
+            if updated:
+                session["user"] = updated
+        return session
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

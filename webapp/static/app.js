@@ -2160,9 +2160,6 @@ async function initAuthUI() {
   const switchPrefix = document.getElementById("authSwitchPrefix");
   const switchBtn = document.getElementById("authSwitchBtn");
   const googleBtn = document.getElementById("googleLoginBtn");
-  const googlePanel = document.getElementById("googleQuickPanel");
-  const googleEmailInput = document.getElementById("googleEmailInput");
-  const googleConfirmBtn = document.getElementById("googleConfirmBtn");
   const guestBtn = document.getElementById("authGuestBtn");
   const userBtn = document.getElementById("authUserBtn");
   const userAvatar = document.getElementById("authUserAvatar");
@@ -2252,7 +2249,6 @@ async function initAuthUI() {
     sessionStorage.removeItem(AUTH_GUEST_KEY);
     updateUserPill(data.user);
     overlay.classList.add("hidden");
-    if (googlePanel) googlePanel.classList.add("hidden");
     showErr("");
     showToast(`Xin chào, ${data.user.username}!`);
   }
@@ -2287,24 +2283,22 @@ async function initAuthUI() {
     });
   }
 
-  const googleOfficialWrap = document.getElementById("googleOfficialBtnWrap");
   let googleClientId = "";
+  let googleTokenClient = null;
   let gsiReady = false;
 
-  async function handleGoogleCredential(response) {
-    if (!response || !response.credential) return;
+  async function completeGoogleAuth(payload) {
     showErr("");
     try {
       const res = await _nativeFetch("/api/auth/google", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ credential: response.credential }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.detail || "Xác thực Google thất bại.");
       }
-      if (googleOfficialWrap) googleOfficialWrap.classList.add("hidden");
       applyLoginSession(data);
     } catch (err) {
       showErr(err.message || "Không thể đăng nhập bằng Google.");
@@ -2312,27 +2306,36 @@ async function initAuthUI() {
   }
 
   function tryInitGsi() {
-    if (gsiReady || !googleClientId) return false;
-    if (window.google && window.google.accounts && window.google.accounts.id) {
+    if (!googleClientId || !window.google || !window.google.accounts) return false;
+    if (!googleTokenClient && window.google.accounts.oauth2) {
+      googleTokenClient = window.google.accounts.oauth2.initTokenClient({
+        client_id: googleClientId,
+        scope: "openid email profile",
+        callback: (tokenResp) => {
+          if (tokenResp && tokenResp.access_token) {
+            completeGoogleAuth({ access_token: tokenResp.access_token });
+          } else if (tokenResp && tokenResp.error) {
+            showErr(`Lỗi Google OAuth: ${tokenResp.error}`);
+          }
+        },
+        error_callback: (err) => {
+          showErr(`Không thể mở cửa sổ Google (${(err && err.type) || "popup_error"}).`);
+        },
+      });
+    }
+    if (!gsiReady && window.google.accounts.id) {
       window.google.accounts.id.initialize({
         client_id: googleClientId,
-        callback: handleGoogleCredential,
+        callback: (resp) => {
+          if (resp && resp.credential) {
+            completeGoogleAuth({ credential: resp.credential });
+          }
+        },
         auto_select: false,
       });
-      if (googleOfficialWrap) {
-        googleOfficialWrap.innerHTML = "";
-        window.google.accounts.id.renderButton(googleOfficialWrap, {
-          theme: "filled_black",
-          size: "large",
-          text: "continue_with",
-          shape: "pill",
-          width: 340,
-        });
-      }
       gsiReady = true;
-      return true;
     }
-    return false;
+    return Boolean(googleTokenClient || gsiReady);
   }
 
   (async () => {
@@ -2356,54 +2359,16 @@ async function initAuthUI() {
   if (googleBtn) {
     googleBtn.addEventListener("click", () => {
       showErr("");
-      if (tryInitGsi()) {
-        if (googleOfficialWrap) googleOfficialWrap.classList.remove("hidden");
-        try {
-          window.google.accounts.id.prompt();
-        } catch (_) {}
+      tryInitGsi();
+      if (googleTokenClient) {
+        googleTokenClient.requestAccessToken({ prompt: "select_account" });
         return;
       }
-      if (googlePanel) {
-        googlePanel.classList.toggle("hidden");
-        if (!googlePanel.classList.contains("hidden") && googleEmailInput) {
-          googleEmailInput.focus();
-        }
+      if (gsiReady && window.google && window.google.accounts && window.google.accounts.id) {
+        window.google.accounts.id.prompt();
+        return;
       }
-    });
-  }
-
-  async function submitGoogleLogin() {
-    const email = (googleEmailInput ? googleEmailInput.value : "").trim();
-    if (!email || !email.includes("@")) {
-      showErr("Vui lòng nhập địa chỉ Gmail hợp lệ (ví dụ: tenban@gmail.com).");
-      return;
-    }
-    showErr("");
-    try {
-      const res = await _nativeFetch("/api/auth/google", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || "Đăng nhập Google thất bại.");
-      }
-      applyLoginSession(data);
-    } catch (err) {
-      showErr(err.message || "Không thể đăng nhập bằng Google.");
-    }
-  }
-
-  if (googleConfirmBtn) {
-    googleConfirmBtn.addEventListener("click", submitGoogleLogin);
-  }
-  if (googleEmailInput) {
-    googleEmailInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        submitGoogleLogin();
-      }
+      showErr("Không tải được Google Sign-In. Vui lòng kiểm tra kết nối mạng hoặc tắt trình chặn script trên trình duyệt.");
     });
   }
 

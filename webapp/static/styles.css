@@ -1916,6 +1916,12 @@ html[data-theme="dark"] .profile-menu-item.danger {
   overflow: hidden;
 }
 
+#profileModal .modal-body {
+  white-space: normal;
+  padding: 16px 18px;
+  line-height: 1.45;
+}
+
 .profile-info-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2011,7 +2017,7 @@ html[data-theme="dark"] .plan-price {
   border-radius: 18px;
   background: linear-gradient(135deg, rgba(79, 70, 229, 0.14) 0%, rgba(124, 58, 237, 0.12) 100%);
   border: 1px solid rgba(109, 40, 217, 0.25);
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 html[data-theme="dark"] .profile-banner {
@@ -2080,7 +2086,7 @@ html[data-theme="dark"] .profile-plan-badge {
 .profile-edit-form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   margin-top: 12px;
 }
 

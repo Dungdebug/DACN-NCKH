@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=18" />
+  <link rel="stylesheet" href="/static/styles.css?v=19" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 
@@ -118,18 +118,6 @@
         </svg>
         <span>Đăng nhập bằng Google</span>
       </button>
-
-      <!-- Official Google Identity Services Button Slot (when online) -->
-      <div id="googleOfficialBtnWrap" class="auth-google-official hidden" style="margin-top:10px;display:flex;justify-content:center;"></div>
-
-      <!-- Inline Google Quick Email Picker (Offline Fallback) -->
-      <div id="googleQuickPanel" class="auth-google-panel hidden">
-        <div class="auth-google-panel-title">Chọn hoặc nhập Gmail để đăng nhập nhanh</div>
-        <div class="auth-google-panel-row">
-          <input id="googleEmailInput" type="email" class="auth-input" placeholder="tenban@gmail.com" />
-          <button id="googleConfirmBtn" type="button" class="auth-google-go-btn">Tiếp tục</button>
-        </div>
-      </div>
 
       <div class="auth-footer-switch">
         <span id="authSwitchPrefix">Chưa có tài khoản?</span>
@@ -718,7 +706,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=22"></script>
+  <script src="/static/app.js?v=23"></script>
 </body>
 
 </html>
