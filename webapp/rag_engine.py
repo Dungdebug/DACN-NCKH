@@ -28,12 +28,13 @@ import uuid
 from webapp.cms_memory import ContextFusion, ContextResolver, MultiTimescaleMemory, QueryUnderstanding, compute_dynamic_weights
 from webapp.doc_parser import (
     SUPPORTED_UPLOAD_EXTENSIONS,
+    extract_document_aliases,
     extract_file_text_with_warnings,
     is_boilerplate_paragraph,
 )
 from webapp.neural_bridge import StructHopeNeuralBridge
-from webapp.synthesizer import StructuredExtractiveSynthesizer
-from webapp.vector_store import LocalVectorStore
+from webapp.synthesizer import StructuredExtractiveSynthesizer, detect_concept_query
+from webapp.vector_store import LocalVectorStore, expand_bilingual_bridge_terms, extract_concept_tags
 
 
 # Vietnamese-to-English domain bridge terms so Vietnamese questions match English paper sections seamlessly
@@ -405,6 +406,7 @@ class DocumentRAGEngine:
                 page_pairs.append((p_num, f"Trang {pages[i]}", pages[i + 1].strip()))
 
         cursor = 0
+        active_heading = ""
         for p_idx, (page_num, page_lbl, body) in enumerate(page_pairs):
             if not body:
                 continue
@@ -412,7 +414,12 @@ class DocumentRAGEngine:
                 r"(?m)^((?:(?:Ch[uươ]ơng|Ph[aầ]n|M[uụ]c)\s+\d+[^\n]{0,60})|(?:\d+(?:\.\d+)?\s+[A-ZÀ-Ỹ][^\n]{3,70})|(?:Table\s+\d+:[^\n]{3,80})|(?:Figure\s+\d+:[^\n]{3,80})|(?:Appendix\s+[A-Z][^\n]{3,70}))",
                 body,
             )
-            sec_title = f"{page_lbl} — {sec_match.group(1).strip()[:70]}" if sec_match else page_lbl
+            if sec_match:
+                active_heading = sec_match.group(1).strip()[:70]
+                sec_title = f"{page_lbl} — {active_heading}"
+            else:
+                sec_title = f"{page_lbl} — {active_heading}" if active_heading else page_lbl
+            sec_path = f"{active_heading} ({page_lbl})" if active_heading else page_lbl
             sec_id = f"{doc_id}::page_{page_num or (p_idx + 1)}"
 
             start = 0
@@ -436,6 +443,8 @@ class DocumentRAGEngine:
                         text=piece,
                         section_id=sec_id,
                         parent_section_id=f"{doc_id}::root",
+                        section_path=sec_path,
+                        order_index=idx,
                         page_number=page_num,
                         start_position=cursor + start,
                         end_position=cursor + end,
@@ -578,6 +587,10 @@ class DocumentRAGEngine:
 
         self.chunks.extend(new_chunks)
         self.cms_memory.index_document(doc_id, name, new_chunks, warnings=warnings)
+        # Harvest aliases & abbreviation tables from raw text BEFORE boilerplate filtering
+        doc_aliases = extract_document_aliases(text)
+        if doc_aliases:
+            self.cms_memory.register_document_aliases(doc_id, doc_aliases)
         rec = DocumentRecord(
             doc_id=doc_id,
             name=name,
@@ -846,16 +859,7 @@ class DocumentRAGEngine:
             self._recompute_bm25_stats()
             new_chunks = self.chunks[before_count:]
             if new_chunks:
-                self.vector_store.upsert_chunks([
-                    {
-                        "chunk_id": ch.chunk_id,
-                        "doc_id": ch.doc_id,
-                        "doc_name": ch.doc_name,
-                        "section": ch.section,
-                        "text": ch.text,
-                    }
-                    for ch in new_chunks
-                ])
+                self.vector_store.upsert_chunks([self._to_vector_payload(ch) for ch in new_chunks])
         return rec
 
     def consolidate_self_study_qa(self, doc_id: str) -> Optional[Dict[str, Any]]:
@@ -900,6 +904,7 @@ class DocumentRAGEngine:
                 for t in ch.tokens:
                     counts[t] = counts.get(t, 0) + 1
                 ch.token_counts = counts
+                ch.bigrams = make_bigrams(ch.tokens)
                 ss_chunks.append(ch)
                 idx += 1
 
@@ -915,16 +920,7 @@ class DocumentRAGEngine:
             rec.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
             self._recompute_bm25_stats()
             if ss_chunks:
-                self.vector_store.upsert_chunks([
-                    {
-                        "chunk_id": ch.chunk_id,
-                        "doc_id": ch.doc_id,
-                        "doc_name": ch.doc_name,
-                        "section": ch.section,
-                        "text": ch.text,
-                    }
-                    for ch in ss_chunks
-                ])
+                self.vector_store.upsert_chunks([self._to_vector_payload(ch) for ch in ss_chunks])
 
         return {
             "doc_id": doc_id,
@@ -1052,6 +1048,7 @@ class DocumentRAGEngine:
                 for t in ch.tokens:
                     counts[t] = counts.get(t, 0) + 1
                 ch.token_counts = counts
+                ch.bigrams = make_bigrams(ch.tokens)
                 self.chunks.append(ch)
                 chunks_by_doc.setdefault(ch.doc_id, []).append(ch)
 
@@ -1059,6 +1056,9 @@ class DocumentRAGEngine:
                 doc_chs = chunks_by_doc.get(did, [])
                 rec.num_chunks = len(doc_chs)
                 self.cms_memory.index_document(did, rec.name, doc_chs, warnings=rec.warnings)
+                restored_aliases = extract_document_aliases("\n".join(c.text for c in doc_chs))
+                if restored_aliases:
+                    self.cms_memory.register_document_aliases(did, restored_aliases)
 
             self._rebuild_index()
 
@@ -1183,6 +1183,20 @@ class DocumentRAGEngine:
         self._total_tokens_len = total_len
         self._avg_dl = max(1.0, total_len / max(1, len(self.chunks)))
 
+    @staticmethod
+    def _to_vector_payload(ch: DocChunk) -> Dict[str, Any]:
+        """Dual-text contextual payload: enriches embedding with doc/section header without polluting raw BM25 text."""
+        short_doc = ch.doc_name.split(" (")[0]
+        sec_path = ch.section_path or ch.section
+        return {
+            "chunk_id": ch.chunk_id,
+            "doc_id": ch.doc_id,
+            "doc_name": ch.doc_name,
+            "section": sec_path,
+            "text": ch.text,
+            "embed_text": f"[Tài liệu: {short_doc} | Mục: {sec_path}]\n{ch.text}",
+        }
+
     def _index_incremental_chunks(self, new_chunks: List[DocChunk]) -> None:
         """Incrementally updates BM25 stats and upserts only new chunks to VectorStore."""
         if not new_chunks:
@@ -1193,16 +1207,7 @@ class DocumentRAGEngine:
                 self._df[term] = self._df.get(term, 0) + 1
         self._avg_dl = max(1.0, self._total_tokens_len / max(1, len(self.chunks)))
         self._self_study_cache.clear()
-        self.vector_store.upsert_chunks([
-            {
-                "chunk_id": ch.chunk_id,
-                "doc_id": ch.doc_id,
-                "doc_name": ch.doc_name,
-                "section": ch.section_path or ch.section,
-                "text": ch.text,
-            }
-            for ch in new_chunks
-        ])
+        self.vector_store.upsert_chunks([self._to_vector_payload(ch) for ch in new_chunks])
 
     def _rebuild_index(self, force: bool = False) -> None:
         with self.cms_memory.lock:
@@ -1215,28 +1220,26 @@ class DocumentRAGEngine:
                     return
             self.vector_store.clear()
             if self.chunks:
-                self.vector_store.upsert_chunks([
-                    {
-                        "chunk_id": ch.chunk_id,
-                        "doc_id": ch.doc_id,
-                        "doc_name": ch.doc_name,
-                        "section": ch.section_path or ch.section,
-                        "text": ch.text,
-                    }
-                    for ch in self.chunks
-                ])
+                self.vector_store.upsert_chunks([self._to_vector_payload(ch) for ch in self.chunks])
 
     def _fuzzy_expand_tokens(self, tokens: List[str]) -> List[str]:
+        """Strict typo-only fuzzy expansion (cutoff=0.82, len>=6, non-numeric, same initial char)."""
         if not self._df:
             return tokens
-        vocab_cands = [t for t in self._df.keys() if len(t) >= 5]
+        vocab_cands = [t for t in self._df.keys() if len(t) >= 6 and not t.isdigit()]
         if not vocab_cands:
             return tokens
         out: List[str] = []
         for qt in tokens:
             out.append(qt)
-            if len(qt) >= 5 and qt not in self._df:
-                matches = difflib.get_close_matches(qt, vocab_cands, n=1, cutoff=0.62)
+            if len(qt) >= 6 and qt not in self._df and not qt.isdigit():
+                digit_ratio = sum(ch.isdigit() for ch in qt) / len(qt)
+                if digit_ratio >= 0.4:
+                    continue
+                same_head = [v for v in vocab_cands if v[0] == qt[0] and abs(len(v) - len(qt)) <= 2]
+                if not same_head:
+                    continue
+                matches = difflib.get_close_matches(qt, same_head, n=1, cutoff=0.82)
                 if matches:
                     out.append(matches[0])
         return out
@@ -1246,6 +1249,7 @@ class DocumentRAGEngine:
         query: str,
         top_k: int = 5,
         active_doc_ids: Optional[List[str]] = None,
+        out_meta: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         norm_query = strip_accents(query.lower())
         with self.cms_memory.lock:
@@ -1258,14 +1262,24 @@ class DocumentRAGEngine:
             has_upload_active = any(not did.startswith("builtin_") for did in allowed_ids)
 
             q_tokens = expand_query_tokens(query, include_ml_synonyms=has_builtin_active)
+            # Scoped Zero-LLM Document Alias Graph + multi-word bilingual technical bridge
+            alias_tokens, matched_aliases = self.cms_memory.expand_with_doc_aliases(query, allowed_ids)
+            bilingual_tokens = expand_bilingual_bridge_terms(query)
+            if alias_tokens:
+                q_tokens = list(q_tokens) + list(alias_tokens)
+            if bilingual_tokens:
+                q_tokens = list(q_tokens) + list(bilingual_tokens)
             if not q_tokens:
                 return []
             q_tokens = self._fuzzy_expand_tokens(q_tokens)
             q_base_tokens = tokenize(query)
+            q_base_set = set(q_base_tokens)
             q_accent_tokens = tokenize_accent(query)
             q_bigrams = make_bigrams(q_base_tokens)
+            ext_sem_terms = list(dict.fromkeys(list(alias_tokens) + list(bilingual_tokens)))
+            alias_q_str = f"{query} {' '.join(ext_sem_terms)}".strip() if ext_sem_terms else None
 
-            # Detect explicitly mentioned document filenames/stems so queries targeting 1-2 specific files lock cleanly
+            # Detect explicitly mentioned document filenames/stems/numeric IDs so queries targeting 1-2 specific files lock cleanly
             mentioned_doc_ids: Set[str] = set()
             for did in allowed_ids:
                 rec = self.documents.get(did)
@@ -1275,7 +1289,14 @@ class DocumentRAGEngine:
                 stem = strip_accents(Path(rec.name.split(" (")[0]).stem.lower())
                 stem_clean = re.sub(r"^[0-9a-f]{8}_", "", stem)
                 stem_spaced = re.sub(r"[_\-]+", " ", stem_clean).strip()
-                if (len(stem_clean) >= 4 and stem_clean in norm_query) or (len(stem_spaced) >= 5 and stem_spaced in norm_query) or (len(raw_name.split(" (")[0]) >= 5 and raw_name.split(" (")[0] in norm_query):
+                prefix_id_match = re.match(r"^([a-z0-9]{6,})", stem_clean)
+                prefix_id = prefix_id_match.group(1) if prefix_id_match else ""
+                if (
+                    (len(stem_clean) >= 4 and stem_clean in norm_query)
+                    or (len(stem_spaced) >= 5 and stem_spaced in norm_query)
+                    or (len(raw_name.split(" (")[0]) >= 5 and raw_name.split(" (")[0] in norm_query)
+                    or (len(prefix_id) >= 6 and re.search(rf"(?<![a-z0-9]){re.escape(prefix_id)}(?![a-z0-9])", norm_query))
+                ):
                     mentioned_doc_ids.add(did)
 
             n_docs = max(1, len(self.chunks))
@@ -1333,6 +1354,10 @@ class DocumentRAGEngine:
                     bg_ov = len(q_bigrams & ch.bigrams) / len(q_bigrams)
                     if bg_ov > 0.0:
                         score *= 1.0 + 0.45 * bg_ov
+                if q_base_set and ch.section_tokens:
+                    sec_ov = len(q_base_set & ch.section_tokens) / len(q_base_set)
+                    if sec_ov > 0.0:
+                        score *= 1.0 + 0.45 * sec_ov
                 if ch.doc_id in mentioned_doc_ids:
                     score *= 3.0
 
@@ -1381,25 +1406,100 @@ class DocumentRAGEngine:
 
                 scored.append((score, ch))
 
-            vec_hits = self.vector_store.search(query=query, top_k=max(top_k * 2, 12), allowed_doc_ids=allowed_ids)
+            # Dual-Space Semantic Vector Search (Hash+Concept + Corpus LSA) with distribution stats
+            vec_res = self.vector_store.search_with_stats(
+                query=query,
+                top_k=max(top_k * 4, 24),
+                allowed_doc_ids=allowed_ids,
+                alias_expanded_query=alias_q_str,
+            )
+            vec_hits = vec_res["hits"]
+            vec_stats = vec_res["stats"]
             vec_score_map: Dict[str, float] = {h["chunk_id"]: float(h["vector_score"]) for h in vec_hits}
-            raw_bm25_map: Dict[str, float] = {}
+            raw_bm25_map: Dict[str, float] = {ch.chunk_id: sc for sc, ch in scored}
+
+            # Backfill exact vector score for top-24 BM25 chunks so BM25 #1 never gets silent vector_score=0.0
+            bm25_ranked = sorted(scored, key=lambda x: x[0], reverse=True)
+            missing_vec_ids = [ch.chunk_id for _, ch in bm25_ranked[:24] if ch.chunk_id not in vec_score_map]
+            if missing_vec_ids:
+                vec_score_map.update(
+                    self.vector_store.score_chunk_ids(query, missing_vec_ids, alias_expanded_query=alias_q_str)
+                )
+
+            if out_meta is not None:
+                out_meta["vec_stats"] = vec_stats
+                out_meta["matched_aliases"] = matched_aliases
+                out_meta["alias_tokens"] = alias_tokens
+                out_meta["bilingual_tokens"] = bilingual_tokens
+                out_meta["mentioned_doc_ids"] = sorted(mentioned_doc_ids)
+
+            # Adaptive Weighted RRF (k=30) + bounded channel magnitude tie-breaker
+            RRF_K = 30.0
+            is_exact_id = bool(
+                table_nums or fig_nums or eq_nums or chap_nums or mentioned_doc_ids
+                or re.search(r"\b\d{6,}\b", norm_query)
+            )
+            if is_exact_id:
+                w_lex, w_vec = 0.68, 0.32
+            elif matched_aliases or not bm25_ranked:
+                w_lex, w_vec = 0.45, 0.55
+            else:
+                w_lex, w_vec = 0.56, 0.44
+
+            rank_bm25: Dict[str, int] = {ch.chunk_id: r for r, (_, ch) in enumerate(bm25_ranked, 1)}
+            qual_vec_hits = [h for h in vec_hits if float(h["vector_score"]) >= 0.14]
+            rank_vec: Dict[str, int] = {h["chunk_id"]: r for r, h in enumerate(qual_vec_hits, 1)}
+            max_raw_bm25 = bm25_ranked[0][0] if bm25_ranked else 1.0
+
+            chunk_by_id = {ch.chunk_id: ch for ch in self.chunks if ch.doc_id in allowed_ids}
+            cand_ids = list(dict.fromkeys([ch.chunk_id for _, ch in bm25_ranked[:60]] + [h["chunk_id"] for h in qual_vec_hits]))
+
             l1_candidates: List[Tuple[float, DocChunk]] = []
             bm25_map: Dict[str, Tuple[float, DocChunk]] = {}
-            for sc, ch in scored:
-                raw_bm25_map[ch.chunk_id] = sc
-                v_sc = vec_score_map.get(ch.chunk_id, 0.0)
-                l1_sc = sc * (1.0 + 0.5 * v_sc)
+            for cid in cand_ids:
+                ch = chunk_by_id.get(cid)
+                if ch is None:
+                    continue
+                rb = rank_bm25.get(cid)
+                rv = rank_vec.get(cid)
+                raw_b = raw_bm25_map.get(cid, 0.0)
+                v_sc = vec_score_map.get(cid, 0.0)
+
+                # For zero-BM25 vector-only candidates, require meaningful semantic similarity
+                if rb is None and v_sc < 0.22:
+                    continue
+
+                # Downweight single-syllable stray BM25 hits on multi-word queries so strong semantic matches win cleanly
+                lex_conf = 1.0
+                if rb is not None and not is_exact_id and len(q_base_tokens) >= 4:
+                    base_hit_cnt = sum(1 for t in q_base_tokens if t in ch.token_counts)
+                    if base_hit_cnt <= 1 and not (q_bigrams and (q_bigrams & ch.bigrams)):
+                        lex_conf = 0.45
+
+                rrf_sc = (lex_conf * w_lex / (RRF_K + rb) if rb is not None else 0.0) + (w_vec / (RRF_K + rv) if rv is not None else 0.0)
+                norm_b = min(1.0, raw_b / max(max_raw_bm25, 1.0)) if raw_b > 0.0 else 0.0
+                norm_v = min(1.0, max(0.0, v_sc))
+                # Pure cross-lingual / semantic multi-concept rescue when exact BM25 overlap is 0
+                if rb is None and v_sc >= 0.36:
+                    rrf_sc *= 1.35
+                l1_sc = rrf_sc + 0.018 * (lex_conf * w_lex * norm_b) + 0.032 * (w_vec * norm_v)
+
+                # Apply structural guard/boost consistently to vector-only candidates too
+                if not asks_boilerplate and ch.is_boilerplate:
+                    l1_sc *= 0.12
+                if ch.doc_id in mentioned_doc_ids:
+                    l1_sc *= 1.45
+                if chap_nums and rb is None:
+                    sec_n = ch.norm_section
+                    in_chap = any(
+                        re.search(rf"(?:chuong|chapter|phan)\s*{cn}\b", sec_n)
+                        or re.match(rf"^{cn}(?:\.\d+)*\b", sec_n)
+                        for cn in chap_nums
+                    )
+                    l1_sc *= 1.35 if in_chap else 0.25
                 l1_candidates.append((l1_sc, ch))
 
-            # Include ONLY high-confidence vector hits when BM25 had zero exact overlap (prevents hash-collision noise)
-            chunk_by_id = {ch.chunk_id: ch for ch in self.chunks if ch.doc_id in allowed_ids}
-            seen_l1 = {ch.chunk_id for _, ch in l1_candidates}
-            for cid, v_sc in vec_score_map.items():
-                if cid not in seen_l1 and cid in chunk_by_id and v_sc >= 0.34:
-                    l1_candidates.append((v_sc * 2.0, chunk_by_id[cid]))
-
-            # Step 2 & 3 (Đoạn -> Mục -> Tài liệu): bottom-up consolidation with Dynamic Weights
+            # Step 2 & 3 (Đoạn -> Mục -> Tài liệu): bottom-up consolidation with Additive-Bounded Dynamic Weights
             qa_info = QueryUnderstanding.analyze(query)
             dyn_weights = compute_dynamic_weights(qa_info["cms_weight_mode"])
             routing = self.cms_memory.route_bottom_up(query, l1_candidates, allowed_ids, weights=dyn_weights)
@@ -1409,22 +1509,54 @@ class DocumentRAGEngine:
             for l1_sc, ch in l1_candidates:
                 sb = sec_boost.get((ch.doc_id, ch.section), 0.0)
                 db = doc_boost.get(ch.doc_id, 0.0)
-                final_sc = l1_sc * (0.4 + w1 + w2 * sb + w3 * db)
+                final_sc = l1_sc * (1.0 + 0.35 * (w2 * sb + w3 * db))
                 bm25_map[ch.chunk_id] = (final_sc, ch)
 
         fused = sorted(bm25_map.values(), key=lambda x: x[0], reverse=True)
 
-        # Reranker: bounded O(1) Jaccard dedup on top-60 candidates WITHIN the same document
+        # Batched Sub-Window Max-Sim rerank on top-12 candidates (1 batched vector call, <3ms!)
+        if len(fused) >= 2:
+            sub_q = alias_q_str or query
+            top_n_sub = min(12, len(fused))
+            all_wins: List[str] = []
+            win_slices: List[Tuple[int, int]] = []
+            for _, ch in fused[:top_n_sub]:
+                raw_wins = [p.strip() for p in re.split(r"\n\s*\n+", ch.text.strip()) if len(p.strip()) >= 20][:5]
+                if len(raw_wins) >= 2:
+                    s_i = len(all_wins)
+                    all_wins.extend(raw_wins)
+                    win_slices.append((s_i, len(all_wins)))
+                else:
+                    win_slices.append((0, 0))
+            all_win_scores = self.vector_store.score_texts(sub_q, all_wins) if all_wins else []
+            rescored_head: List[Tuple[float, DocChunk]] = []
+            for idx_w, (sc, ch) in enumerate(fused[:top_n_sub]):
+                s_i, e_i = win_slices[idx_w]
+                if e_i > s_i and all_win_scores:
+                    max_win = max(all_win_scores[s_i:e_i])
+                    sc = sc * (1.0 + 0.22 * max_win)
+                rescored_head.append((sc, ch))
+            fused = sorted(rescored_head, key=lambda x: x[0], reverse=True) + fused[top_n_sub:]
+
+        # Reranker: bounded O(1) Token Jaccard + Vector MMR dedup on top-60 candidates WITHIN the same document
         reranked: List[Tuple[float, DocChunk]] = []
         seen_tok_sets: Dict[str, List[set]] = {}
+        seen_vecs_by_doc: Dict[str, List[Any]] = {}
         seen_sections_cmp: Dict[str, int] = {}
+        chunk_vecs = self.vector_store.get_chunk_vectors([ch.chunk_id for _, ch in fused[:60]])
         for sc, ch in fused[:60]:
             tok_set = set(ch.tokens)
+            ch_vec = chunk_vecs.get(ch.chunk_id)
             is_dup = False
             for prev_t in seen_tok_sets.get(ch.doc_id, []):
                 if tok_set and prev_t:
                     jacc = len(tok_set & prev_t) / max(1, len(tok_set | prev_t))
                     if jacc >= 0.85:
+                        is_dup = True
+                        break
+            if not is_dup and ch_vec is not None:
+                for prev_v in seen_vecs_by_doc.get(ch.doc_id, []):
+                    if float(ch_vec @ prev_v) >= 0.92:
                         is_dup = True
                         break
             if is_dup:
@@ -1439,11 +1571,14 @@ class DocumentRAGEngine:
                     adj_sc *= 0.65
                 seen_sections_cmp[ch.section] = cnt + 1
             seen_tok_sets.setdefault(ch.doc_id, []).append(tok_set)
+            if ch_vec is not None:
+                seen_vecs_by_doc.setdefault(ch.doc_id, []).append(ch_vec)
             reranked.append((adj_sc, ch))
 
         # Adaptive Intent-Aware Routing:
-        # - Multi-Doc Synthesis ONLY when explicitly comparing / summarizing multiple files
-        # - Single-Doc Precision Lock by default (zero cross-file contamination on specific questions!)
+        # - Multi-Doc Synthesis when comparing, summarizing multiple files, OR asking a shared concept across >=2 matching files
+        # - Single-Doc Precision Lock by default (margin-based under RRF scale!)
+        is_concept_q = detect_concept_query(query)["is_concept"]
         explicit_multidoc = (
             bool(qa_info["is_compare"])
             or len(mentioned_doc_ids) >= 2
@@ -1478,12 +1613,33 @@ class DocumentRAGEngine:
                 top1_did, top1_chs = doc_ranked[0]
                 s1 = top1_chs[0][0]
                 s2 = doc_ranked[1][1][0][0]
-                if s1 >= 1.25 * max(s2, 1e-6):
+                b1 = raw_bm25_map.get(top1_chs[0][1].chunk_id, 0.0)
+                b2 = raw_bm25_map.get(doc_ranked[1][1][0][1].chunk_id, 0.0)
+                margin = (s1 - s2) / max(s1, 1e-6)
+
+                # General concept question without a named file: allow top 2-3 genuinely matching docs!
+                if is_concept_q and len(mentioned_doc_ids) == 0 and s2 >= 0.78 * s1 and (b2 >= 1.5 or vec_score_map.get(doc_ranked[1][1][0][1].chunk_id, 0.0) >= 0.24):
+                    multi_concept_docs = [
+                        (did, chs)
+                        for did, chs in doc_ranked[:4]
+                        if chs[0][0] >= 0.76 * s1 and (raw_bm25_map.get(chs[0][1].chunk_id, 0.0) >= 1.2 or vec_score_map.get(chs[0][1].chunk_id, 0.0) >= 0.22)
+                    ]
+                    if len(multi_concept_docs) >= 2:
+                        eff_k = min(10, max(base_k, 2 * len(multi_concept_docs)))
+                        picked_c: List[Tuple[float, DocChunk]] = []
+                        for slot in range(2):
+                            for _, chs in multi_concept_docs:
+                                if slot < len(chs) and len(picked_c) < eff_k:
+                                    picked_c.append(chs[slot])
+                        picked_c.sort(key=lambda x: x[0], reverse=True)
+                        return picked_c[:eff_k]
+
+                if margin >= 0.12 or (b1 >= 1.30 * max(b2, 1e-6) and not is_concept_q):
                     # Clear winning document -> hard-lock 100% to that file (0 cross-file noise)
                     return top1_chs[:base_k]
-                # Genuine near-tie (s2 >= 0.80 * s1): keep ONLY top-2 docs with tight cutoff
+                # Genuine near-tie: keep ONLY top-2 docs with tight cutoff
                 allowed_top2 = {top1_did, doc_ranked[1][0]}
-                tight = [(sc, ch) for sc, ch in candidates if ch.doc_id in allowed_top2 and sc >= 0.72 * s1]
+                tight = [(sc, ch) for sc, ch in candidates if ch.doc_id in allowed_top2 and sc >= 0.80 * s1]
                 return (tight or top1_chs)[:base_k]
 
             # Explicit Multi-Doc Synthesis / Comparison / Overview
@@ -1491,7 +1647,7 @@ class DocumentRAGEngine:
             selected_docs = [
                 (did, chs)
                 for did, chs in doc_ranked[:8]
-                if chs[0][0] >= best_doc_score * 0.28
+                if chs[0][0] >= best_doc_score * 0.45
             ] or doc_ranked[:1]
             eff_k = min(15, max(base_k, 2 * len(selected_docs)))
             per_doc_quota = max(2, math.ceil(eff_k / max(1, len(selected_docs))))
@@ -1605,8 +1761,13 @@ class DocumentRAGEngine:
                             best_sec_score = sc
                             best_sec_key = (ch.doc_id, ch.section)
                             best_sec_id = ch.section_id
-                # Do NOT lock onto 1 single doc via Subtree Expansion when comparing/summarizing across multiple active docs
-                multi_doc_overview = len(allowed_ids) >= 2 and (explicit_multidoc or wants_all or qa_info["is_overview"]) and not chap_nums
+                # Do NOT lock onto 1 single doc via Subtree Expansion when comparing/summarizing OR asking a shared concept across >=2 active docs
+                multi_doc_overview = len(allowed_ids) >= 2 and (
+                    explicit_multidoc
+                    or wants_all
+                    or qa_info["is_overview"]
+                    or (is_concept_q and len(mentioned_doc_ids) == 0)
+                ) and not chap_nums
                 if (
                     not multi_doc_overview
                     and best_sec_key is not None
@@ -1640,11 +1801,12 @@ class DocumentRAGEngine:
                         top_sc, top_ch = top[0]
                         filtered_top: List[Tuple[float, DocChunk]] = [(top_sc, top_ch)]
                         seen_cids = {top_ch.chunk_id}
-                        # Pull immediate next chunk in same section/doc if it continues a list or section
+                        # Pull immediate next chunk in same section/doc (or overview slide after a short cover slide)
+                        is_title_slide = bool(top_ch.page_number == 1 and len(top_ch.text.strip()) < 180)
                         for ch in self.chunks:
                             if (
                                 ch.doc_id == top_ch.doc_id
-                                and ch.section == top_ch.section
+                                and (ch.section == top_ch.section or is_title_slide)
                                 and ch.order_index == top_ch.order_index + 1
                                 and ch.chunk_id not in seen_cids
                             ):
@@ -1652,16 +1814,16 @@ class DocumentRAGEngine:
                                 filtered_top.append((adj_sc, ch))
                                 seen_cids.add(ch.chunk_id)
                                 break
-                        # Keep remaining reranked chunks only if they are strongly relevant or in the same section
+                        # Keep remaining reranked chunks only if they are strongly relevant, in the same section, or multi-doc concept
                         for sc_val, ch in top[1:]:
                             if ch.chunk_id in seen_cids:
                                 continue
                             same_sec = (ch.doc_id == top_ch.doc_id and ch.section == top_ch.section)
-                            if same_sec or sc_val >= top_sc * 0.52:
+                            if same_sec or sc_val >= top_sc * 0.52 or (is_concept_q and ch.doc_id != top_ch.doc_id):
                                 filtered_top.append((sc_val, ch))
                                 seen_cids.add(ch.chunk_id)
                         top = filtered_top[:max(top_k, len(filtered_top) if len(filtered_top) <= top_k + 1 else top_k)]
-        max_s = top[0][0] if top else 1.0
+        max_s = max((sc for sc, _ in top), default=1.0)
 
         results = []
         for rank, (sc, ch) in enumerate(top, 1):
@@ -1700,14 +1862,24 @@ class DocumentRAGEngine:
     # -------------------------------------------------------------------------
     # Answer Synthesis (100% Internal Structured SA-CMS Synthesizer)
     # -------------------------------------------------------------------------
-    def _synthesize_cms_rag_answer(self, query: str, citations: List[Dict[str, Any]]) -> str:
-        q_tokens = set(self._fuzzy_expand_tokens(expand_query_tokens(query, include_ml_synonyms=any(c["doc_id"].startswith("builtin_") for c in citations))))
+    def _synthesize_cms_rag_answer(
+        self,
+        query: str,
+        citations: List[Dict[str, Any]],
+        alias_tokens: Optional[Sequence[str]] = None,
+    ) -> str:
+        has_builtin = any(c["doc_id"].startswith("builtin_") for c in citations)
+        q_tok_list = expand_query_tokens(query, include_ml_synonyms=has_builtin)
+        if alias_tokens:
+            q_tok_list = list(q_tok_list) + list(alias_tokens)
+        q_tokens = set(self._fuzzy_expand_tokens(q_tok_list))
         norm_q = strip_accents(query.lower())
         qa_info = QueryUnderstanding.analyze(query)
         is_chap_overview = bool(re.findall(r"(?:chuong|chapter|phan)\s*\d+", norm_q)) and any(
             kw in norm_q
             for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "overview", "summarize", "all")
         )
+        alias_q_str = f"{query} {' '.join(alias_tokens)}".strip() if alias_tokens else query
         res = self.synthesizer.synthesize(
             query=query,
             citations=citations,
@@ -1715,6 +1887,7 @@ class DocumentRAGEngine:
             extra={
                 "is_chapter_overview": is_chap_overview,
                 "is_compare": bool(qa_info["is_compare"]),
+                "sentence_scorer": lambda sents: self.vector_store.score_texts(alias_q_str, sents),
             },
         )
         return res.answer
@@ -2179,45 +2352,205 @@ class DocumentRAGEngine:
 
         # --- RQ3 Mode 3: Hybrid SA-CMS + RAG (Struct-HOPE Neural-Symbolic, 0% external LLM) ---
         t_ret0 = time.perf_counter()
-        citations = self.retrieve(query=retrieval_query, top_k=top_k, active_doc_ids=active_doc_ids)
+        retrieve_meta: Dict[str, Any] = {}
+        citations = self.retrieve(
+            query=retrieval_query,
+            top_k=top_k,
+            active_doc_ids=active_doc_ids,
+            out_meta=retrieve_meta,
+        )
         retrieve_ms = round((time.perf_counter() - t_ret0) * 1000.0, 2)
         context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, citations)
-        # Strict Refusal Guard for Hybrid SA-CMS + RAG when evidence is absent or too weak
-        base_q_list = tokenize(retrieval_query)
+
+        # Calibrated Dual-Path Refusal Guard (Path A: Hardened Lexical OR Path B: Calibrated Semantic + Alias/LSA)
+        # Always evaluate against raw user `query` unless an explicit pronoun follow-up was resolved
+        guard_query = retrieval_query if (was_contextualized and resolution.get("analysis", {}).get("has_pronoun_ref")) else query
+        guard_norm = strip_accents(guard_query.lower())
+        has_builtin_active = any(did.startswith("builtin_") for did in allowed_ids)
+        alias_tokens = list(retrieve_meta.get("alias_tokens") or [])
+        bilingual_tokens = list(retrieve_meta.get("bilingual_tokens") or [])
+        vec_stats = dict(retrieve_meta.get("vec_stats") or {})
+
+        base_q_list = tokenize(guard_query)
         base_q_toks = set(base_q_list)
-        q_tok_set = set(self._fuzzy_expand_tokens(expand_query_tokens(retrieval_query)))
+        # Strictly exclude fuzzy-expanded tokens from Refusal Guard!
+        q_tok_set = (
+            set(expand_query_tokens(guard_query, include_ml_synonyms=has_builtin_active))
+            | set(alias_tokens)
+            | set(bilingual_tokens)
+        )
+        _generic_temporal = {"nam", "ngay", "thang", "tuan", "gio", "phut"}
+        content_non_num = [t for t in base_q_list if not t.isdigit() and t not in _generic_temporal]
+        asks_boilerplate_q = any(
+            kw in guard_norm
+            for kw in ("muc luc", "loi cam on", "loi cam doan", "viet tat", "ky hieu", "tai lieu tham khao")
+        )
+
         min_tok_hits = 2 if len(q_tok_set) >= 2 else 1
         top_chunk_hits = 0
         base_chunk_hits = 0
+        non_num_hits = 0
         bigram_hit = False
+        alias_hit_in_top = False
+        idf_cov = 0.0
+        concept_overlap_top = False
+        top_is_boilerplate = False
+        top_ch = None
+
+        n_docs_idf = max(1, len(self.chunks))
+        idf_max = math.log(1.0 + (n_docs_idf + 0.5) / 0.5)
+
         if citations:
             top_cid = citations[0]["chunk_id"]
             top_ch = next((c for c in self.chunks if c.chunk_id == top_cid), None)
             if top_ch is not None:
+                top_is_boilerplate = bool(top_ch.is_boilerplate)
                 top_chunk_hits = sum(1 for t in q_tok_set if t in top_ch.token_counts)
                 base_chunk_hits = sum(1 for t in base_q_toks if t in top_ch.token_counts)
+                non_num_hits = sum(1 for t in content_non_num if t in top_ch.token_counts)
+                alias_hit_in_top = any(t in top_ch.token_counts for t in alias_tokens) if alias_tokens else False
+                bilingual_hit_in_top = sum(1 for t in bilingual_tokens if t in top_ch.token_counts) if bilingual_tokens else 0
+                if base_q_toks:
+                    num_idf = 0.0
+                    den_idf = 0.0
+                    for t in base_q_toks:
+                        df_t = self._df.get(t, 0)
+                        w_idf = math.log(1.0 + (n_docs_idf - df_t + 0.5) / (df_t + 0.5)) if df_t > 0 else idf_max
+                        den_idf += w_idf
+                        if t in top_ch.token_counts:
+                            num_idf += w_idf
+                    idf_cov = num_idf / max(den_idf, 1e-6)
                 if len(base_q_list) >= 2:
                     ch_norm = top_ch.norm_text
                     for idx_b in range(len(base_q_list) - 1):
-                        if f"{base_q_list[idx_b]} {base_q_list[idx_b + 1]}" in ch_norm:
+                        b0, b1 = base_q_list[idx_b], base_q_list[idx_b + 1]
+                        if (b0 in _generic_temporal and b1.isdigit()) or (b0.isdigit() and b1 in _generic_temporal):
+                            continue
+                        if f"{b0} {b1}" in ch_norm:
                             bigram_hit = True
                             break
+                q_ctags = set(extract_concept_tags(guard_query))
+                if q_ctags:
+                    ch_ctags = set(extract_concept_tags(f"{top_ch.section} {top_ch.text}"))
+                    concept_overlap_top = bool(q_ctags & ch_ctags)
 
         top_score = citations[0]["score"] if citations else 0.0
-        top_bm25 = citations[0].get("bm25_score", top_score) if citations else 0.0
+        top_bm25 = citations[0].get("bm25_score", 0.0) if citations else 0.0
         top_vec = citations[0].get("vector_score", 0.0) if citations else 0.0
-        base_coverage = (base_chunk_hits / max(1, len(base_q_toks))) if base_q_toks else 1.0
-        weak_lexical_coverage = (
-            (len(base_q_toks) >= 4 and base_coverage < 0.35 and top_vec < 0.30)
-            or (len(base_q_toks) >= 4 and not bigram_hit and base_coverage < 0.65 and top_vec < 0.20)
+
+        bilingual_hit_in_top = locals().get("bilingual_hit_in_top", 0)
+        # Path A: Hardened Lexical Gate (OOV-penalized IDF + Anti-Year/Numeric Hijack + VI Diacritic Guard)
+        tau_bm25 = 1.5 if len(base_q_toks) <= 1 else 2.0
+        anti_year_ok = (len(content_non_num) < 2) or (non_num_hits >= 1) or alias_hit_in_top or (bilingual_hit_in_top >= 2)
+        # Hard Explicit Year check on BOTH Path A and Path B (blocks "giáo dục năm 2012" matching "giáo dục năm 2024")
+        missing_explicit_year = False
+        if top_ch is not None:
+            q_years_all = re.findall(r"\b(?:19|20)\d{2}\b", guard_norm)
+            if q_years_all:
+                hay_y_norm = strip_accents(f"{top_ch.doc_name} {top_ch.section} {top_ch.text}".lower())
+                if not any(y in hay_y_norm for y in q_years_all):
+                    missing_explicit_year = True
+
+        # Vietnamese diacritic content coverage guard:
+        # Blocks accented VI OOD colliding on unaccented syllables (e.g. "giáo"->"giao", "bò"->"bộ", "gia"->"giá")
+        vi_diacritic_mismatch = False
+        _func_acc = {
+            "nào", "gồm", "những", "được", "không", "trong", "giữa", "theo", "này", "của", "với", "từ",
+            "năm", "ngày", "tháng", "tuần", "giờ", "phút", "như", "thế", "về", "đến", "tại", "khi", "một",
+        }
+        if top_ch is not None and not alias_hit_in_top and not bigram_hit:
+            q_acc = tokenize_accent(guard_query) - _func_acc
+            ch_acc = top_ch.accent_tokens - _func_acc
+            if len(q_acc) >= 2 and len(ch_acc) >= 3:
+                acc_cov = len(q_acc & ch_acc) / len(q_acc)
+                if acc_cov < 0.30:
+                    vi_diacritic_mismatch = True
+
+        cov_ok = (
+            idf_cov >= 0.35
+            or bigram_hit
+            or alias_hit_in_top
+            or (bilingual_hit_in_top >= 2 and top_vec >= 0.22)
+            or (len(base_q_toks) <= 2 and base_chunk_hits >= 1)
         )
-        if norm_mode == "hybrid_sa_cms" and (
-            not citations
-            or top_bm25 <= 0.0
-            or top_chunk_hits < min_tok_hits
-            or (top_bm25 < 2.0 and top_vec < 0.22)
-            or weak_lexical_coverage
+        path_a = bool(
+            citations
+            and top_bm25 >= tau_bm25
+            and top_chunk_hits >= min_tok_hits
+            and anti_year_ok
+            and cov_ok
+            and not missing_explicit_year
+            and not vi_diacritic_mismatch
+            and (not top_is_boilerplate or asks_boilerplate_q)
+        )
+
+        # Path B: Calibrated Semantic + Alias/LSA Gate (enables zero-keyword-overlap matches safely)
+        veto_reason = ""
+        alnum_only = re.sub(r"[^a-z0-9]", "", guard_norm)
+        if not base_q_toks or len(alnum_only) < 3:
+            veto_reason = "empty_or_too_short"
+        elif missing_explicit_year:
+            veto_reason = "missing_explicit_year"
+        elif vi_diacritic_mismatch:
+            veto_reason = "vi_diacritic_collision"
+        elif (
+            len(base_q_toks) == 1
+            and base_chunk_hits == 0
+            and not alias_hit_in_top
+            and len(alnum_only) >= 4
+            and alnum_only.isalpha()
+            and not any(v in alnum_only for v in "aeiouy")
         ):
+            veto_reason = "gibberish_no_vowels"
+        elif top_is_boilerplate and not asks_boilerplate_q:
+            veto_reason = "boilerplate_top"
+        elif top_ch is not None and base_chunk_hits == 0 and not alias_hit_in_top:
+            hay_norm = strip_accents(f"{top_ch.doc_name} {top_ch.section} {top_ch.text}".lower())
+            q_struct = re.findall(r"\b(?:table|bang|figure|fig|hinh|eq|equation|chuong|chapter)\s*(\d+)\b", guard_norm)
+            if q_struct and not any(num in hay_norm for num in q_struct):
+                veto_reason = f"missing_struct:{q_struct[0]}"
+
+        vec_n = int(vec_stats.get("n_active", 0))
+        vec_med = float(vec_stats.get("median", 0.0))
+        vec_mad = float(vec_stats.get("mad", 0.0))
+        vec_p75 = float(vec_stats.get("p75", 0.0))
+        sigma_bg = max(1.4826 * vec_mad, 0.02)
+        z_corpus = (top_vec - vec_med) / sigma_bg if top_vec > 0.0 else 0.0
+        margin_p75 = top_vec - vec_p75
+
+        path_b = False
+        if citations and not veto_reason:
+            if alias_hit_in_top and top_vec >= 0.16:
+                path_b = True
+            elif top_vec >= 0.26 and margin_p75 >= 0.06:
+                # Never let a weak 1-token lexical coincidence (rejected by Path A) pass Path B without real semantic concept overlap
+                weak_partial_lex = base_chunk_hits >= 1 and idf_cov < 0.25 and not concept_overlap_top
+                if not weak_partial_lex:
+                    if vec_n >= 8:
+                        z_req = min(2.0, 0.75 * math.sqrt(max(1, vec_n - 1)))
+                        if z_corpus >= z_req and concept_overlap_top:
+                            path_b = True
+                    else:
+                        if top_vec >= 0.32 and concept_overlap_top:
+                            path_b = True
+
+        refusal_debug = {
+            "path_a": path_a,
+            "path_b": path_b,
+            "bm25": round(top_bm25, 3),
+            "vec": round(top_vec, 4),
+            "idf_cov": round(idf_cov, 3),
+            "non_num_hits": non_num_hits,
+            "alias_hit": alias_hit_in_top,
+            "concept_overlap": concept_overlap_top,
+            "z_corpus": round(z_corpus, 3),
+            "margin_p75": round(margin_p75, 4),
+            "n_active": vec_n,
+            "lsa_active": bool(vec_stats.get("lsa_active", False)),
+            "veto_reason": veto_reason,
+        }
+
+        if norm_mode == "hybrid_sa_cms" and not (path_a or path_b):
             gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
             web_res = None
             if allow_online and len(q_tok_set) >= 2:
@@ -2233,6 +2566,7 @@ class DocumentRAGEngine:
                         "mode": "hybrid_sa_cms",
                         "source_type": "web",
                         "refused": False,
+                        "refusal_debug": refusal_debug,
                         "latency_sec": round(time.perf_counter() - t0, 3),
                     },
                     "gate_activations": gates,
@@ -2250,12 +2584,13 @@ class DocumentRAGEngine:
                     "engine": "Hybrid SA-CMS + RAG (Refusal Guard)",
                     "mode": "hybrid_sa_cms",
                     "refused": True,
+                    "refusal_debug": refusal_debug,
                     "latency_sec": round(time.perf_counter() - t0, 3),
                 },
                 "gate_activations": gates,
             }
 
-        answer = self._synthesize_cms_rag_answer(retrieval_query, citations)
+        answer = self._synthesize_cms_rag_answer(retrieval_query, citations, alias_tokens=list(dict.fromkeys(alias_tokens + bilingual_tokens)))
         ram_mb = 0.0
         try:
             import psutil  # type: ignore[import-not-found]
@@ -2286,6 +2621,8 @@ class DocumentRAGEngine:
             "cms_weights": citations[0].get("cms_weights") if citations else compute_dynamic_weights("detail"),
             "subtree_expanded": bool(citations and citations[0].get("is_section_exact")),
             "token_budget_fallback": bool(citations and citations[0].get("token_budget_fallback")),
+            "matched_aliases": retrieve_meta.get("matched_aliases", []),
+            "refusal_debug": refusal_debug,
             "peak_ram_mb": ram_mb,
             "memory_stats": self.cms_memory.get_stats(),
             "latency_sec": round(time.perf_counter() - t0, 3),

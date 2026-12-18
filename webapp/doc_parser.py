@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from html import unescape
 from pathlib import Path
-from typing import List, Tuple
+from typing import Dict, List, Optional, Tuple
 import json
 import os
 import re
@@ -178,7 +178,90 @@ def read_text_smart(fpath: Path) -> str:
     return raw_bytes.decode("utf-8", errors="replace")
 
 
-def _format_word_paragraph(txt: str, style_name: str = "") -> str:
+def extract_document_aliases(text: str) -> Dict[str, List[str]]:
+    """
+    Zero-LLM alias & acronym extractor run on raw document text BEFORE boilerplate filtering.
+    Harvests:
+      1. Abbreviation tables / glossary lines (`| ACR | Full Form |` or `ACR : Full Form`)
+      2. Schwartz-Hearst parenthetical definitions (`Full Form (ACR)` and `ACR (Full Form)`)
+      3. Vietnamese/English alias phrases (`X (còn gọi là / hay / viết tắt là / tức là / aka Y)`)
+    Returns bidirectional normalized mapping: norm_key -> list of normalized alias phrases.
+    """
+    aliases: Dict[str, List[str]] = {}
+    if not text:
+        return aliases
+
+    _CLASSIFIER_PREFIX_RE = re.compile(
+        r"^(?:tac\s+pham|co\s+che|he\s+thong|phuong\s+phap|mo\s+hinh|thuat\s+toan|giao\s+thuc|ky\s+thuat|cong\s+cu|nen\s+tang|kien\s+truc)\s+",
+        re.IGNORECASE,
+    )
+
+    def _add_pair(a: str, b: str) -> None:
+        na = re.sub(r"\s+", " ", _strip_accents(a).lower()).strip(" .,:;-–—|()[]\"'")
+        nb = re.sub(r"\s+", " ", _strip_accents(b).lower()).strip(" .,:;-–—|()[]\"'")
+        na = _CLASSIFIER_PREFIX_RE.sub("", na).strip()
+        nb = _CLASSIFIER_PREFIX_RE.sub("", nb).strip()
+        if not na or not nb or na == nb:
+            return
+        if len(na) < 2 or len(nb) < 2 or len(na) > 70 or len(nb) > 70:
+            return
+        if na.isdigit() or nb.isdigit():
+            return
+        if len(na) <= 2 and not a.strip().isupper():
+            return
+        if len(nb) <= 2 and not b.strip().isupper():
+            return
+        aliases.setdefault(na, [])
+        if nb not in aliases[na] and len(aliases[na]) < 6:
+            aliases[na].append(nb)
+        aliases.setdefault(nb, [])
+        if na not in aliases[nb] and len(aliases[nb]) < 6:
+            aliases[nb].append(na)
+
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("| :---") or len(s) > 160:
+            continue
+        m_tbl = re.match(r"^\|\s*([A-Z][A-Z0-9/\-]{1,12})\s*\|\s*([^|\n]{3,90})\s*\|", s)
+        if m_tbl:
+            _add_pair(m_tbl.group(1), m_tbl.group(2))
+            continue
+        m_ab = re.match(r"^([A-Z][A-Z0-9/\-]{1,12})\s*[:\-–=]\s*([^\n]{3,90})$", s)
+        if m_ab and not re.match(r"^(?:CHUONG|PHAN|MUC|HINH|BANG|TABLE|FIGURE)\b", _strip_accents(m_ab.group(1)).upper()):
+            _add_pair(m_ab.group(1), m_ab.group(2))
+
+    for m in re.finditer(r"([A-Za-zÀ-ỹ][A-Za-zÀ-ỹ0-9\- ]{3,65}?)\s*\(([A-Z][A-Z0-9/\-]{1,12})\)", text):
+        full_cand = m.group(1).strip()
+        acr = m.group(2).strip()
+        words = full_cand.split()
+        if len(words) > len(acr) + 3:
+            full_cand = " ".join(words[-(len(acr) + 2):])
+        if len(full_cand.split()) >= 2:
+            _add_pair(full_cand, acr)
+
+    for m in re.finditer(r"\b([A-Z][A-Z0-9/\-]{1,12})\s*\(([^()\n]{4,65})\)", text):
+        acr = m.group(1).strip()
+        inside = m.group(2).strip()
+        if len(inside.split()) >= 2 and not inside.isdigit():
+            _add_pair(acr, inside)
+
+    for m in re.finditer(
+        r"([A-ZÀ-Ỹa-zà-ỹ][A-Za-zÀ-ỹ0-9\- ]{2,55}?)\s*"
+        r"(?:\(\s*(?:còn\s+gọi\s+là|hay\s+còn\s+gọi\s+là|hay|tức\s+là|viết\s+tắt(?:\s+là)?|aka|also\s+known\s+as|or)\s+([^()\n]{2,55})\)|"
+        r"(?:còn\s+gọi\s+là|hay\s+còn\s+gọi\s+là|tức\s+là|viết\s+tắt\s+là|also\s+known\s+as)\s+([A-ZÀ-Ỹa-zà-ỹ\"'][^.,;\n]{2,55}))",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        left = m.group(1).strip()
+        right = (m.group(2) or m.group(3) or "").strip()
+        left = re.split(r"[,;:\n]", left)[-1].strip()
+        if left and right and len(left.split()) <= 8 and len(right.split()) <= 8:
+            _add_pair(left, right)
+
+    return aliases
+
+
+def _format_word_paragraph(txt: str, style_name: str = "", list_level: Optional[int] = None) -> str:
     txt = txt.strip()
     if not txt:
         return ""
@@ -196,8 +279,9 @@ def _format_word_paragraph(txt: str, style_name: str = "") -> str:
         return f"### {txt}"
     if len(txt) <= 110 and re.match(r"^\d+\.\d+\.?\s+[A-Za-z]", norm_line):
         return f"## {txt}"
-    if "list" in style_low and not txt.startswith(("-", "*", "•")):
-        return f"- {txt}"
+    if (list_level is not None or "list" in style_low) and not txt.startswith(("-", "*", "•")):
+        indent = "  " * min(3, max(0, list_level or 0))
+        return f"{indent}- {txt}"
     return txt
 
 
@@ -265,13 +349,21 @@ def _extract_docx_via_xml(fpath: Path) -> str:
         txt = _direct_p_text(p_el)
         if txt:
             style_id = ""
+            list_level: Optional[int] = None
             p_pr = p_el.find(f"{w_ns}pPr")
             if p_pr is not None:
                 p_style = p_pr.find(f"{w_ns}pStyle")
                 if p_style is not None:
                     style_id = p_style.attrib.get(f"{w_ns}val", "") or ""
+                num_pr = p_pr.find(f"{w_ns}numPr")
+                if num_pr is not None:
+                    ilvl_el = num_pr.find(f"{w_ns}ilvl")
+                    try:
+                        list_level = int(ilvl_el.attrib.get(f"{w_ns}val", "0")) if ilvl_el is not None else 0
+                    except ValueError:
+                        list_level = 0
             style_name = style_map.get(style_id, style_id)
-            formatted = _format_word_paragraph(txt, style_name)
+            formatted = _format_word_paragraph(txt, style_name, list_level=list_level)
             if formatted:
                 parts.append(formatted)
         # Also extract any embedded textboxes/shapes (`w:txbxContent`) inside this paragraph
