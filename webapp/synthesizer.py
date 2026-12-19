@@ -72,13 +72,17 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 continue
             buf_lines: List[str] = []
             for ln in lines:
+                if re.match(r"^\d{1,4}$", ln):
+                    continue
+                # Never split a mid-sentence quote like "Theo\nĂngghen: \"...\"" as a standalone Label heading
+                prev_unfinished = bool(buf_lines and not re.search(r"[.!?:;…\"”)]$", buf_lines[-1]))
+                is_quote_colon = bool(re.match(r"^[^:\n]{2,50}:\s*[\"“«]", ln))
                 is_struct = bool(
-                    ln.startswith("#")
+                    StructuredExtractiveSynthesizer._is_universal_heading(ln)
                     or re.match(r"^[-*•+]\s+", ln)
                     or re.match(r"^\d+[\.\)]\s+", ln)
                     or re.match(r"^[a-zA-Z]\)\s+", ln)
-                    or re.match(r"^[A-ZÀ-Ỹ][^:\n]{3,75}:\s+\S", ln)
-                    or re.match(r"^\d+(?:\.\d+)+\.?\s+[A-ZÀ-Ỹ]", ln)
+                    or (not prev_unfinished and not is_quote_colon and re.match(r"^[A-ZÀ-Ỹ][^:\n]{3,75}:\s+\S", ln))
                 )
                 if is_struct:
                     if buf_lines:
@@ -92,6 +96,33 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         return paras
 
     @staticmethod
+    def _is_universal_heading(s: str) -> bool:
+        st = s.strip()
+        if not st or len(st) > 130:
+            return False
+        if re.match(
+            r"^(?:#{1,4}\s+.+|(?:CH[UƯ]ƠNG|PH[AẦ]N|M[UỤ]C|B[AÀ]I|ĐI[EỀ]U|Chương|Phần|Mục|Bài|Điều|Chapter|Section)\s+(?:\d+|[IVXLCDM]+)\b[^\n]{0,90}|[IVXLCDM]+\.\s+[A-ZÀ-Ỹ][^\n]{2,90}|\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ][^\n]{3,90}|[a-zA-Z]\)\s+[A-ZÀ-Ỹ][^\n]{3,90})$",
+            st,
+        ):
+            return True
+        # Standalone ALL-CAPS heading (at least 2 words, no ending period)
+        if (
+            6 <= len(st) <= 85
+            and len(st.split()) >= 2
+            and not st.endswith(".")
+            and re.match(r"^[A-ZÀ-Ỹ0-9\s,\-–:()]+$", st)
+            and any(ch.isalpha() for ch in st)
+        ):
+            return True
+        return False
+        s = p.lstrip()
+        return bool(
+            re.match(r"^[-*•+]\s+", s)
+            or re.match(r"^\d+[\.\)]\s+", s)
+            or re.match(r"^[a-zA-Z]\)\s+", s)
+        )
+
+    @staticmethod
     def _is_list_or_continuation(p: str) -> bool:
         s = p.lstrip()
         return bool(
@@ -103,9 +134,12 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
     @staticmethod
     def _is_new_block_boundary(p: str) -> bool:
         s = p.strip()
-        if re.match(r"^#{1,4}\s+", s) or re.match(r"^\d+(?:\.\d+)+\.?\s+[A-ZÀ-Ỹ]", s):
+        if re.match(r"^_{3,}$", s) or re.match(r"^\d+\.\s+[A-ZÀ-Ỹ]\.", s):
+            # Footnote separator or footnote citation line (e.g. "1. V.I.Lênin: Toàn tập...")
             return True
-        if re.match(r"^[^:\n]{4,70}:\s+\S", s) and not StructuredExtractiveSynthesizer._is_list_or_continuation(s):
+        if StructuredExtractiveSynthesizer._is_universal_heading(s):
+            return True
+        if re.match(r"^[^:\n]{4,70}:\s+[^\"“«\s]", s) and not StructuredExtractiveSynthesizer._is_list_or_continuation(s):
             return True
         return False
 
@@ -116,6 +150,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         text: str,
         q_tokens: set,
         next_text: Optional[str] = None,
+        next_texts: Optional[List[str]] = None,
     ) -> Optional[str]:
         """
         Matches a specific named sub-section, heading, or 'Label: body' paragraph
@@ -132,34 +167,40 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         best_score = 0.0
 
         for idx, p in enumerate(paras):
-            if p.startswith("#") or p.startswith("|") or p.startswith("```"):
+            if p.startswith("|") or p.startswith("```"):
                 continue
             if re.match(r"^(?:Hình|Figure|Fig\.?|Bảng|Table)\s+\d+(?:\.\d+)?\s*:", p, re.IGNORECASE) and len(p) < 180:
                 continue
 
             label_score = 0.0
             label_match = re.match(r"^([^:\n]{4,90}):\s+", p)
-            if label_match:
+            if label_match and not re.match(r"^\d+\.\s+[A-ZÀ-Ỹ]\.", p):
                 label_norm = _strip_accents_lower(label_match.group(1))
                 label_toks = {t for t in _tok_norm(label_norm) if t not in _SYNTH_STOPWORDS} or _tok_norm(label_norm)
                 if label_toks and (label_norm in norm_q or len(label_toks & q_clean) / len(label_toks) >= 0.72):
                     label_score = 5.5
-            elif re.match(r"^(?:#{1,4}\s+|\d+(?:\.\d+)+\.?\s+)", p):
-                head_norm = _strip_accents_lower(re.sub(r"^(?:#{1,4}\s+|\d+(?:\.\d+)+\.?\s+)", "", p))
+            elif cls._is_universal_heading(p):
+                head_clean = re.sub(
+                    r"^(?:#{1,4}\s+|(?:CH[UƯ]ƠNG|PH[AẦ]N|M[UỤ]C|B[AÀ]I|ĐI[EỀ]U|Chương|Phần|Mục|Bài|Điều|Chapter|Section)\s+(?:\d+|[IVXLCDM]+)[:.\s]*|[IVXLCDM]+\.\s+|\d+(?:\.\d+)*\.?\s+|[a-zA-Z]\)\s+)",
+                    "",
+                    p,
+                )
+                head_norm = _strip_accents_lower(head_clean or p)
                 head_toks = {t for t in _tok_norm(head_norm) if t not in _SYNTH_STOPWORDS} or _tok_norm(head_norm)
-                if head_toks and (head_norm in norm_q or len(head_toks & q_clean) / len(head_toks) >= 0.72):
-                    label_score = 5.0
+                if head_toks and (head_norm in norm_q or len(head_toks & q_clean) / len(head_toks) >= 0.70):
+                    label_score = 6.0
 
             p_toks = _tok_norm(p)
             coverage = len(p_toks & q_clean) / max(1, len(q_clean))
             score = label_score + coverage * 3.0
-            if score > best_score and (label_score > 0 or coverage >= 0.70):
+            if score > best_score and (label_score > 0 or coverage >= 0.90):
                 best_score = score
                 best_idx = idx
 
         if best_idx < 0:
             return None
 
+        BLOCK_MAX_CHARS = 8000
         collected = [paras[best_idx]]
         total_chars = len(paras[best_idx])
         # Collect consecutive paragraphs & list items belonging to this topic until the next topic boundary
@@ -167,21 +208,36 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             nxt = paras[j]
             if re.match(r"^(?:Hình|Figure|Fig\.?|Bảng|Table)\s+\d+(?:\.\d+)?\s*:", nxt, re.IGNORECASE) and len(nxt) < 180:
                 continue
+            if re.match(r"^_{3,}$", nxt.strip()) or re.match(r"^\d+\.\s+[A-ZÀ-Ỹ]\.", nxt.strip()):
+                # Skip page-bottom footnotes without aborting cross-page continuation
+                break
             if cls._is_new_block_boundary(nxt):
-                break
-            if total_chars + len(nxt) > 2200:
-                break
+                return "\n\n".join(collected)
+            if total_chars + len(nxt) > BLOCK_MAX_CHARS:
+                return "\n\n".join(collected)
             collected.append(nxt)
             total_chars += len(nxt)
 
-        # Continue scanning into adjacent chunk until the next topic boundary
-        if next_text and total_chars < 2200:
-            next_paras = cls._split_paragraphs(next_text)
+        # Continue scanning across all consecutive continuation chunks/pages until the next topic boundary
+        cont_list = list(next_texts or [])
+        if next_text and not cont_list:
+            cont_list = [next_text]
+        for nt in cont_list:
+            if total_chars >= BLOCK_MAX_CHARS:
+                break
+            next_paras = cls._split_paragraphs(nt)
+            hit_hard_boundary = False
             for np in next_paras:
-                if cls._is_new_block_boundary(np) or total_chars + len(np) > 2200:
+                if re.match(r"^_{3,}$", np.strip()) or re.match(r"^\d+\.\s+[A-ZÀ-Ỹ]\.", np.strip()):
+                    # Skip page-bottom footnotes on this page and continue to next page if any
+                    break
+                if cls._is_new_block_boundary(np) or total_chars + len(np) > BLOCK_MAX_CHARS:
+                    hit_hard_boundary = True
                     break
                 collected.append(np)
                 total_chars += len(np)
+            if hit_hard_boundary:
+                break
 
         return "\n\n".join(collected)
 
@@ -198,12 +254,30 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         seen: set = set()
         for c in citations[:6]:
             for p in cls._split_paragraphs(c.get("text", "")):
-                m = re.match(r"^([^:\n]{5,65}):\s+\S", p)
+                m = re.match(r"^([^:\n]{5,65}):\s+(.+)", p)
                 if not m:
+                    continue
+                body_after = m.group(2).strip()
+                if body_after.startswith(('"', "“", "«")):
                     continue
                 lbl = m.group(1).strip().lstrip("#-*• ").strip()
                 lbl_norm = _strip_accents_lower(lbl)
-                if not lbl or lbl_norm in norm_q or (norm_ex and lbl_norm in norm_ex):
+                if (
+                    not lbl
+                    or len(lbl.split()) < 2
+                    or re.match(r"^\d+\.\s*[a-z]\.", lbl_norm)
+                    or any(w in _strip_accents_lower(body_after) for w in ("toan tap", "nxb.", "tr."))
+                    or any(
+                        w in lbl_norm
+                        for w in (
+                            "cho thay", "co the hieu", "khai quat", "tom lai",
+                            "noi cach khac", "nhu vay", "vi du", "tuy nhien",
+                            "cu the", "nghia la", "tuc la", "dieu tren",
+                        )
+                    )
+                ):
+                    continue
+                if lbl_norm in norm_q or (norm_ex and lbl_norm in norm_ex):
                     continue
                 if re.match(r"^(?:hinh|figure|fig|bang|table)\s+\d+", lbl_norm):
                     continue
@@ -214,7 +288,13 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                     return suggestions
             sec = str(c.get("section", "")).strip()
             sec_norm = _strip_accents_lower(sec)
-            if sec and sec_norm not in norm_q and sec_norm not in seen and "tong quan" not in sec_norm:
+            if (
+                sec
+                and sec_norm not in norm_q
+                and sec_norm not in seen
+                and "tong quan" not in sec_norm
+                and not re.match(r"^trang\s+\d+$", sec_norm)
+            ):
                 seen.add(sec_norm)
                 suggestions.append(f"- Chi tiết nội dung mục **{sec}** là gì?")
                 if len(suggestions) >= 3:
@@ -248,7 +328,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         q_clean = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
         scored_paras: List[Tuple[float, int, str]] = []
         for idx, p in enumerate(paras):
-            if p.startswith("#") or p.startswith("|") or p.startswith("```"):
+            if p.startswith("#") or p.startswith("|") or p.startswith("```") or cls._is_universal_heading(p):
                 continue
             p_toks = _tok_norm(p)
             overlap = _spec_weight(p_toks & q_clean)
@@ -269,7 +349,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", top_p) if len(s.strip()) > 15]
         if not sents:
             return [top_p]
-        if len(sents) <= max_items:
+        if (max_items >= 3 and len(top_p) <= 950) or len(sents) <= max_items:
             return sents
 
         scored_cands: List[Tuple[float, int, str]] = []
@@ -420,17 +500,20 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         exact_para = None
         exact_cit = primary
         if not (is_compare and len(matched_docs) >= 2):
-            for idx_c, cand_c in enumerate(citations[:2]):
-                nxt_txt = None
-                if idx_c + 1 < len(citations):
-                    nxt_c = citations[idx_c + 1]
+            for idx_c, cand_c in enumerate(citations[:3]):
+                cont_texts: List[str] = []
+                prev_ord = cand_c.get("order_index", -99)
+                for nxt_c in citations[idx_c + 1:]:
                     if (
                         nxt_c["doc_name"] == cand_c["doc_name"]
-                        and nxt_c["section"] == cand_c["section"]
-                        and nxt_c.get("order_index", -1) == cand_c.get("order_index", -99) + 1
+                        and (nxt_c["section"] == cand_c["section"] or cand_c["section"].startswith("Trang "))
+                        and nxt_c.get("order_index", -1) == prev_ord + 1
                     ):
-                        nxt_txt = nxt_c["text"]
-                found_blk = self.find_exact_block(query, cand_c["text"], q_tokens, next_text=nxt_txt)
+                        cont_texts.append(nxt_c["text"])
+                        prev_ord += 1
+                    else:
+                        break
+                found_blk = self.find_exact_block(query, cand_c["text"], q_tokens, next_texts=cont_texts)
                 if found_blk:
                     exact_para = found_blk
                     exact_cit = cand_c

@@ -220,6 +220,7 @@ class DocumentRAGEngine:
 
         self.documents: Dict[str, DocumentRecord] = {}
         self.chunks: List[DocChunk] = []
+        self._chunk_by_id: Dict[str, DocChunk] = {}
         self._df: Dict[str, int] = {}
         self._avg_dl: float = 1.0
         self._total_tokens_len: int = 0
@@ -405,14 +406,28 @@ class DocumentRAGEngine:
                 page_pairs.append((p_num, f"Trang {pages[i]}", pages[i + 1].strip()))
 
         cursor = 0
+        current_chap = ""
+        chap_line_re = re.compile(
+            r"(?im)^\s*((?:Ch[uươ]ơng|Ph[aầ]n|Chapter)\s+(?:\d+|[IVXLCDM]+)\b[^\n]{0,70})"
+        )
         for p_idx, (page_num, page_lbl, body) in enumerate(page_pairs):
             if not body:
                 continue
+            if "muc luc" not in strip_accents(body[:200].lower()) and body.count("....") < 3:
+                cm = chap_line_re.search(body)
+                if cm:
+                    current_chap = cm.group(1).strip()[:80]
             sec_match = re.search(
-                r"(?m)^((?:(?:Ch[uươ]ơng|Ph[aầ]n|M[uụ]c)\s+\d+[^\n]{0,60})|(?:\d+(?:\.\d+)?\s+[A-ZÀ-Ỹ][^\n]{3,70})|(?:Table\s+\d+:[^\n]{3,80})|(?:Figure\s+\d+:[^\n]{3,80})|(?:Appendix\s+[A-Z][^\n]{3,70}))",
+                r"(?m)^((?:(?:Ch[uươ]ơng|Ph[aầ]n|M[uụ]c|B[aà]i|[Đđ]i[eề]u|Chapter|Section)\s+(?:\d+|[IVXLCDM]+)[^\n]{0,65})|(?:[IVXLCDM]+\.\s+[A-ZÀ-Ỹ][^\n]{2,75})|(?:\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ][^\n]{3,75})|(?:[a-z]\)\s+[A-ZÀ-Ỹ][^\n]{3,75})|(?:Table\s+\d+:[^\n]{3,80})|(?:Figure\s+\d+:[^\n]{3,80})|(?:Appendix\s+[A-Z][^\n]{3,70}))",
                 body,
+                re.IGNORECASE,
             )
             sec_title = f"{page_lbl} — {sec_match.group(1).strip()[:70]}" if sec_match else page_lbl
+            sec_path = (
+                f"{current_chap} > {sec_title}"
+                if current_chap and current_chap.lower() not in sec_title.lower()
+                else sec_title
+            )
             sec_id = f"{doc_id}::page_{page_num or (p_idx + 1)}"
 
             start = 0
@@ -434,8 +449,10 @@ class DocumentRAGEngine:
                         doc_name=doc_name,
                         section=sec_title,
                         text=piece,
+                        section_path=sec_path,
                         section_id=sec_id,
                         parent_section_id=f"{doc_id}::root",
+                        order_index=idx,
                         page_number=page_num,
                         start_position=cursor + start,
                         end_position=cursor + end,
@@ -452,9 +469,9 @@ class DocumentRAGEngine:
         clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text).strip()
         if not clean:
             return []
-        # Detect structural headings in plain text so sections are preserved
+        # Detect structural headings in plain text (Markdown, Chương/Phần/Mục/Bài/Điều, Roman, Numbered, ALL-CAPS)
         heading_re = re.compile(
-            r"^(?:#{1,3}\s+.+|(?:CH[UƯ]ƠNG|PH[AẦ]N|M[UỤ]C|Chương|Phần|Mục)\s+\d+[^\n]*|[IVXLCDM]+\.\s+[A-ZÀ-Ỹ][^\n]{2,80}|\d+(?:\.\d+){0,2}\s+[A-ZÀ-Ỹ][^\n]{3,80})$"
+            r"^(?:#{1,4}\s+.+|(?:CH[UƯ]ƠNG|PH[AẦ]N|M[UỤ]C|B[AÀ]I|ĐI[EỀ]U|Chương|Phần|Mục|Bài|Điều|Chapter|Section)\s+(?:\d+|[IVXLCDM]+)[^\n]*|[IVXLCDM]+\.\s+[A-ZÀ-Ỹ][^\n]{2,85}|\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ][^\n]{3,85}|[a-zA-Z]\)\s+[A-ZÀ-Ỹ][^\n]{3,85}|[A-ZÀ-Ỹ0-9][A-ZÀ-Ỹ0-9\s,\-–:]{5,80})$"
         )
         chunks: List[DocChunk] = []
         idx = 0
@@ -1180,6 +1197,7 @@ class DocumentRAGEngine:
             for term in ch.token_counts.keys():
                 df[term] = df.get(term, 0) + 1
         self._df = df
+        self._chunk_by_id = {ch.chunk_id: ch for ch in self.chunks}
         self._total_tokens_len = total_len
         self._avg_dl = max(1.0, total_len / max(1, len(self.chunks)))
 
@@ -1188,6 +1206,7 @@ class DocumentRAGEngine:
         if not new_chunks:
             return
         for ch in new_chunks:
+            self._chunk_by_id[ch.chunk_id] = ch
             self._total_tokens_len += len(ch.tokens)
             for term in ch.token_counts.keys():
                 self._df[term] = self._df.get(term, 0) + 1
@@ -1285,12 +1304,43 @@ class DocumentRAGEngine:
             table_nums = re.findall(r"(?:table|bang)\s*(\d+)", norm_query)
             fig_nums = re.findall(r"(?:figure|fig|hinh)\s*(\d+)", norm_query)
             eq_nums = re.findall(r"(?:eq|equation|cong thuc|phuong trinh)\.?\s*\(?(\d+)\)?", norm_query)
-            chap_nums = re.findall(r"(?:chuong|chapter|phan)\s*(\d+)", norm_query)
+            def _int_to_roman(n: int) -> str:
+                vals = [(50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")]
+                out = ""
+                for v, sym in vals:
+                    while n >= v:
+                        out += sym
+                        n -= v
+                return out
+
+            def _roman_to_int(s: str) -> Optional[int]:
+                rmap = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100}
+                total, prev = 0, 0
+                for ch_r in reversed(s.lower()):
+                    if ch_r not in rmap:
+                        return None
+                    val = rmap[ch_r]
+                    total = total - val if val < prev else total + val
+                    prev = val
+                return total if total > 0 else None
+
+            chap_raw = re.findall(r"(?:chuong|chapter|phan)\s*(\d+|[ivxlcdm]+)\b", norm_query)
+            chap_variants: List[Tuple[str, str]] = []
+            for cr in chap_raw:
+                if cr.isdigit():
+                    num = int(cr)
+                    rom = _int_to_roman(num) if 1 <= num <= 50 else cr
+                    chap_variants.append((cr, rom))
+                else:
+                    num_val = _roman_to_int(cr)
+                    chap_variants.append((str(num_val) if num_val else cr, cr.lower()))
+            chap_nums = [a for a, _ in chap_variants]
             wants_all = any(
                 kw in norm_query
                 for kw in (
                     "tong quan", "tom tat", "tat ca", "toan bo", "noi dung",
                     "chi tiet", "day du", "tron bo", "overview", "summarize", "all",
+                    "muc con", "cac muc", "gom nhung", "phan nao",
                 )
             )
             asks_boilerplate = any(
@@ -1336,11 +1386,12 @@ class DocumentRAGEngine:
                 if ch.doc_id in mentioned_doc_ids:
                     score *= 3.0
 
-                # Strong heading/entity boost for Table N, Figure N, Equation N, Chapter N
-                for cn in chap_nums:
+                # Strong heading/entity boost for Table N, Figure N, Equation N, Chapter N (Arabic & Roman)
+                sec_path_norm = strip_accents((ch.section_path or ch.section).lower())
+                for cn_a, cn_r in chap_variants:
                     is_target_chap = bool(
-                        re.search(rf"(?:chuong|chapter|phan)\s*{cn}\b", sec_norm)
-                        or re.match(rf"^{cn}(?:\.\d+)*\b", sec_norm)
+                        re.search(rf"(?:chuong|chapter|phan)\s*(?:{re.escape(cn_a)}|{re.escape(cn_r)})\b", sec_path_norm)
+                        or re.match(rf"^(?:{re.escape(cn_a)}|{re.escape(cn_r)})(?:\.\d+)*\b", sec_norm)
                     )
                     if is_target_chap:
                         score *= 6.0
@@ -1372,6 +1423,21 @@ class DocumentRAGEngine:
 
                 if ch.doc_id.startswith("upload_"):
                     score *= 1.25
+
+                # Boost chunk that actually contains a matching sub-heading (not just in its 180-char overlap tail)
+                q_hdr_stop = {"cho", "toi", "hoi", "biet", "la", "gi", "cua", "ve", "phan", "muc", "trong", "nhu", "the", "nao"}
+                q_hdr_core = {t for t in q_base_tokens if t not in q_hdr_stop}
+                if len(q_hdr_core) >= 2:
+                    sub_hd_re = re.compile(
+                        r"(?m)^(?:#{1,4}\s+|(?:CH[UƯ]ƠNG|PH[AẦ]N|M[UỤ]C|B[AÀ]I|ĐI[EỀ]U|Chương|Phần|Mục|Bài|Điều)\s+(?:\d+|[IVXLCDM]+)\b[:.\s]*|[IVXLCDM]+\.\s+|\d+(?:\.\d+)*\.?\s+|[a-zA-Z]\)\s+)([^\n]{4,90})$"
+                    )
+                    for hm in sub_hd_re.finditer(ch.text):
+                        if hm.start() > max(200, len(ch.text) - 180):
+                            continue
+                        htoks = set(tokenize(hm.group(1)))
+                        if htoks and len(htoks & q_hdr_core) / len(htoks) >= 0.68:
+                            score *= 2.4
+                            break
                 elif not has_upload_active and ch.doc_id in ("builtin_report", "builtin_mapping", "builtin_handoff"):
                     is_vi_query = any(ord(c) > 127 for c in query) or any(
                         w in norm_query for w in ("la gi", "so sanh", "ket qua", "bang", "huan luyen")
@@ -1507,8 +1573,8 @@ class DocumentRAGEngine:
 
         matched_section_exact = False
         token_budget_fallback = False
-        TOKEN_BUDGET = 3500
-        CHAPTER_TOKEN_BUDGET = 12000
+        TOKEN_BUDGET = 6000
+        CHAPTER_TOKEN_BUDGET = 20000
 
         def _is_toc_chunk(ch: DocChunk) -> bool:
             sec_l = strip_accents((ch.section_path or ch.section).lower())
@@ -1532,9 +1598,9 @@ class DocumentRAGEngine:
                         continue
                     sec_norm = strip_accents((ch.section_path or ch.section).lower())
                     if any(
-                        re.search(rf"(?:chuong|chapter|phan)\s*{cn}\b", sec_norm)
-                        or re.match(rf"^{cn}(?:\.\d+)*\b", strip_accents(ch.section.lower()))
-                        for cn in chap_nums
+                        re.search(rf"(?:chuong|chapter|phan)\s*(?:{re.escape(cn_a)}|{re.escape(cn_r)})\b", sec_norm)
+                        or re.match(rf"^(?:{re.escape(cn_a)}|{re.escape(cn_r)})(?:\.\d+)*\b", strip_accents(ch.section.lower()))
+                        for cn_a, cn_r in chap_variants
                     ):
                         sc_val = bm25_map[ch.chunk_id][0] if ch.chunk_id in bm25_map else 1.0
                         target_chap_chunks.append((sc_val, ch))
@@ -1635,32 +1701,62 @@ class DocumentRAGEngine:
                         top = _select_multidoc_top(reranked, top_k)
                 else:
                     top = _select_multidoc_top(reranked, top_k)
-                    # Adjacent-chunk continuation & cross-section noise pruning for single-topic QA
+                    # Multi-page / adjacent-chunk continuation & cross-section noise pruning for single-topic QA
                     if top and not multi_doc_overview and not qa_info["is_compare"]:
                         top_sc, top_ch = top[0]
-                        filtered_top: List[Tuple[float, DocChunk]] = [(top_sc, top_ch)]
-                        seen_cids = {top_ch.chunk_id}
-                        # Pull immediate next chunk in same section/doc if it continues a list or section
-                        for ch in self.chunks:
-                            if (
-                                ch.doc_id == top_ch.doc_id
-                                and ch.section == top_ch.section
-                                and ch.order_index == top_ch.order_index + 1
-                                and ch.chunk_id not in seen_cids
-                            ):
-                                adj_sc = max(top_sc * 0.88, bm25_map[ch.chunk_id][0] if ch.chunk_id in bm25_map else top_sc * 0.85)
-                                filtered_top.append((adj_sc, ch))
-                                seen_cids.add(ch.chunk_id)
-                                break
-                        # Keep remaining reranked chunks only if they are strongly relevant or in the same section
+                        is_pdf_page = top_ch.section.startswith("Trang ")
+                        doc_ordered = sorted(
+                            (c for c in self.chunks if c.doc_id == top_ch.doc_id and not c.is_boilerplate),
+                            key=lambda c: c.order_index,
+                        )
+                        pos_in_doc = next((i for i, c in enumerate(doc_ordered) if c.chunk_id == top_ch.chunk_id), -1)
+
+                        filtered_top: List[Tuple[float, DocChunk]] = []
+                        seen_cids: Set[str] = set()
+                        new_head_start_re = re.compile(
+                            r"^\s*(?:#{1,4}\s+|(?:CH[UƯ]ƠNG|PH[AẦ]N|B[AÀ]I|ĐI[EỀ]U)\s+(?:\d+|[IVXLCDM]+)\b|\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ]|[IVXLCDM]+\.\s+[A-ZÀ-Ỹ])"
+                        )
+
+                        # Pull 1 preceding chunk if top_ch started mid-section across a page break
+                        if pos_in_doc > 0 and not new_head_start_re.match(top_ch.text.lstrip()):
+                            prev_ch = doc_ordered[pos_in_doc - 1]
+                            if (is_pdf_page or prev_ch.section == top_ch.section) and prev_ch.order_index == top_ch.order_index - 1:
+                                prev_sc = max(top_sc * 0.92, bm25_map[prev_ch.chunk_id][0] if prev_ch.chunk_id in bm25_map else top_sc * 0.90)
+                                filtered_top.append((prev_sc, prev_ch))
+                                seen_cids.add(prev_ch.chunk_id)
+
+                        filtered_top.append((top_sc, top_ch))
+                        seen_cids.add(top_ch.chunk_id)
+
+                        # Pull up to 5 consecutive continuation chunks across pages until next major heading or budget
+                        if pos_in_doc >= 0:
+                            running_tok = sum(max(1, len(c.text) // 4) for _, c in filtered_top)
+                            expected_ord = top_ch.order_index + 1
+                            for nxt_ch in doc_ordered[pos_in_doc + 1 : pos_in_doc + 6]:
+                                if nxt_ch.order_index != expected_ord:
+                                    break
+                                if not is_pdf_page and nxt_ch.section != top_ch.section:
+                                    break
+                                if is_pdf_page and new_head_start_re.match(nxt_ch.text.lstrip()):
+                                    break
+                                nxt_tok = max(1, len(nxt_ch.text) // 4)
+                                if running_tok + nxt_tok > TOKEN_BUDGET:
+                                    break
+                                adj_sc = max(top_sc * 0.85, bm25_map[nxt_ch.chunk_id][0] if nxt_ch.chunk_id in bm25_map else top_sc * 0.82)
+                                filtered_top.append((adj_sc, nxt_ch))
+                                seen_cids.add(nxt_ch.chunk_id)
+                                running_tok += nxt_tok
+                                expected_ord += 1
+
+                        # Keep remaining reranked chunks only if strongly relevant or in the same section
                         for sc_val, ch in top[1:]:
                             if ch.chunk_id in seen_cids:
                                 continue
                             same_sec = (ch.doc_id == top_ch.doc_id and ch.section == top_ch.section)
-                            if same_sec or sc_val >= top_sc * 0.52:
+                            if same_sec or sc_val >= top_sc * 0.58:
                                 filtered_top.append((sc_val, ch))
                                 seen_cids.add(ch.chunk_id)
-                        top = filtered_top[:max(top_k, len(filtered_top) if len(filtered_top) <= top_k + 1 else top_k)]
+                        top = filtered_top[:max(top_k, min(10, len(filtered_top)))]
         max_s = top[0][0] if top else 1.0
 
         results = []
@@ -2183,23 +2279,34 @@ class DocumentRAGEngine:
         retrieve_ms = round((time.perf_counter() - t_ret0) * 1000.0, 2)
         context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, citations)
         # Strict Refusal Guard for Hybrid SA-CMS + RAG when evidence is absent or too weak
+        # (Never refuse when Subtree/Chapter Expansion already locked onto an exact requested chapter/section!)
+        is_exact_locked = bool(citations and citations[0].get("is_section_exact"))
+        _guard_stop = {
+            "cho", "toi", "hoi", "biet", "giup", "giai", "thich", "ve", "cua",
+            "la", "gi", "nhu", "the", "nao", "hay", "neu", "trinh", "bay",
+            "noi", "dung", "tat", "ca", "toan", "bo", "phan", "muc", "trong",
+        }
         base_q_list = tokenize(retrieval_query)
-        base_q_toks = set(base_q_list)
+        base_q_content = [t for t in base_q_list if t not in _guard_stop] or base_q_list
+        base_q_toks = set(base_q_content)
         q_tok_set = set(self._fuzzy_expand_tokens(expand_query_tokens(retrieval_query)))
-        min_tok_hits = 2 if len(q_tok_set) >= 2 else 1
+        q_content_set = {t for t in q_tok_set if t not in _guard_stop} or q_tok_set
+        min_tok_hits = 2 if len(q_content_set) >= 2 else 1
         top_chunk_hits = 0
         base_chunk_hits = 0
         bigram_hit = False
         if citations:
             top_cid = citations[0]["chunk_id"]
-            top_ch = next((c for c in self.chunks if c.chunk_id == top_cid), None)
+            top_ch = self._chunk_by_id.get(top_cid) or next((c for c in self.chunks if c.chunk_id == top_cid), None)
             if top_ch is not None:
-                top_chunk_hits = sum(1 for t in q_tok_set if t in top_ch.token_counts)
-                base_chunk_hits = sum(1 for t in base_q_toks if t in top_ch.token_counts)
-                if len(base_q_list) >= 2:
-                    ch_norm = top_ch.norm_text
-                    for idx_b in range(len(base_q_list) - 1):
-                        if f"{base_q_list[idx_b]} {base_q_list[idx_b + 1]}" in ch_norm:
+                path_toks = set(tokenize(f"{top_ch.section_path or ''} {top_ch.section}"))
+                all_ch_toks = set(top_ch.token_counts.keys()) | path_toks
+                top_chunk_hits = sum(1 for t in q_content_set if t in all_ch_toks)
+                base_chunk_hits = sum(1 for t in base_q_toks if t in all_ch_toks)
+                if len(base_q_content) >= 2:
+                    ch_norm = f"{strip_accents((top_ch.section_path or '').lower())} {top_ch.norm_text}"
+                    for idx_b in range(len(base_q_content) - 1):
+                        if f"{base_q_content[idx_b]} {base_q_content[idx_b + 1]}" in ch_norm:
                             bigram_hit = True
                             break
 
@@ -2211,7 +2318,7 @@ class DocumentRAGEngine:
             (len(base_q_toks) >= 4 and base_coverage < 0.35 and top_vec < 0.30)
             or (len(base_q_toks) >= 4 and not bigram_hit and base_coverage < 0.65 and top_vec < 0.20)
         )
-        if norm_mode == "hybrid_sa_cms" and (
+        if norm_mode == "hybrid_sa_cms" and not is_exact_locked and (
             not citations
             or top_bm25 <= 0.0
             or top_chunk_hits < min_tok_hits
@@ -2263,8 +2370,12 @@ class DocumentRAGEngine:
         except Exception:
             pass
         gates = self._compute_gate_activations(query, citations, mode="hybrid_sa_cms")
-        # 1-Pass Struct-HOPE Surprisal Salience Score when multiple citations compete (read-only eta_scale=0.0)
-        surprisals = self.neural_bridge.score_passages_surprisal([c["text"][:240] for c in citations[:3]], max_len=48) if len(citations) >= 2 else []
+        # 1-Pass Struct-HOPE Surprisal Salience Score when multiple citations compete (skip on exact section lock to save latency)
+        surprisals = (
+            self.neural_bridge.score_passages_surprisal([c["text"][:240] for c in citations[:3]], max_len=48)
+            if (len(citations) >= 2 and not citations[0].get("is_section_exact"))
+            else []
+        )
         for idx_s, nll_val in enumerate(surprisals):
             citations[idx_s]["struct_hope_lss_nll"] = nll_val
 
