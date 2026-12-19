@@ -51,6 +51,50 @@ app.add_middleware(
 
 engine = DocumentRAGEngine(workspace_root=WORKSPACE_ROOT)
 storage_l0 = SQLiteStorageL0(WORKSPACE_ROOT / "webapp" / "data" / "storage_l0.sqlite3")
+
+QUICK_LOGIN_ACCOUNTS: List[Dict[str, str]] = [
+    {
+        "username": "admin@structhope.vn",
+        "password": "admin123",
+        "display_name": "Quản trị viên",
+        "role_label": "Admin",
+        "bio": "Tài khoản quản trị hệ thống Struct-HOPE DocChat",
+        "plan": "Quản trị (Toàn quyền)",
+    },
+    {
+        "username": "researcher@structhope.vn",
+        "password": "research123",
+        "display_name": "Nghiên cứu viên",
+        "role_label": "Researcher",
+        "bio": "Nghiên cứu kiến trúc Nested Learning & Semantic RAG",
+        "plan": "Nghiên cứu (Pro)",
+    },
+    {
+        "username": "student@structhope.vn",
+        "password": "student123",
+        "display_name": "Sinh viên",
+        "role_label": "Student",
+        "bio": "Học tập và hỏi đáp tài liệu chuyên ngành",
+        "plan": "Cơ bản (Miễn phí)",
+    },
+]
+_QUICK_LOGIN_BY_USERNAME: Dict[str, Dict[str, str]] = {
+    acc["username"].lower(): acc for acc in QUICK_LOGIN_ACCOUNTS
+}
+
+
+def _seed_quick_login_accounts() -> None:
+    for acc in QUICK_LOGIN_ACCOUNTS:
+        storage_l0.ensure_user(
+            username=acc["username"],
+            password=acc["password"],
+            display_name=acc["display_name"],
+            bio=acc["bio"],
+            plan=acc["plan"],
+        )
+
+
+_seed_quick_login_accounts()
 _HEAVY_SEM = asyncio.Semaphore(2)
 _HW_INFO_CACHE: Optional[Dict[str, Any]] = None
 _NET_CACHE_VAL: bool = True
@@ -104,6 +148,10 @@ def _resolve_user_id(authorization: Optional[str]) -> Optional[int]:
 class AuthRequest(BaseModel):
     username: str
     password: str
+
+
+class QuickLoginRequest(BaseModel):
+    username: str
 
 
 class GoogleAuthRequest(BaseModel):
@@ -425,7 +473,37 @@ def auth_logout(authorization: Optional[str] = Header(default=None)) -> Dict[str
 
 @app.get("/api/auth/config")
 def auth_config() -> Dict[str, Any]:
-    return {"google_client_id": GOOGLE_CLIENT_ID}
+    return {
+        "google_client_id": GOOGLE_CLIENT_ID,
+        "quick_accounts": [
+            {
+                "username": acc["username"],
+                "display_name": acc["display_name"],
+                "role_label": acc["role_label"],
+                "plan": acc["plan"],
+            }
+            for acc in QUICK_LOGIN_ACCOUNTS
+        ],
+    }
+
+
+@app.post("/api/auth/quick-login")
+def auth_quick_login(body: QuickLoginRequest) -> Dict[str, Any]:
+    uname = (body.username or "").strip().lower()
+    acc = _QUICK_LOGIN_BY_USERNAME.get(uname)
+    if acc is None:
+        raise HTTPException(status_code=404, detail="Tài khoản đăng nhập nhanh không tồn tại.")
+    storage_l0.ensure_user(
+        username=acc["username"],
+        password=acc["password"],
+        display_name=acc["display_name"],
+        bio=acc["bio"],
+        plan=acc["plan"],
+    )
+    session = storage_l0.authenticate(acc["username"], acc["password"])
+    if session is None:
+        raise HTTPException(status_code=401, detail="Không thể đăng nhập nhanh vào tài khoản này.")
+    return session
 
 
 @app.post("/api/auth/google")

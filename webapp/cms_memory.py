@@ -31,15 +31,27 @@ def _strip_accents(text: str) -> str:
     return s
 
 
+_CMS_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have", "has", "not",
+    "can", "will", "what", "which", "who", "when", "where", "why", "how", "into", "about",
+    "la", "cua", "va", "cac", "nhung", "trong", "cho", "voi", "mot", "duoc", "khong", "co", "hay",
+    "toi", "minh", "ban", "giup", "ve", "gi", "nhu", "nao", "nhieu", "sao", "de", "den", "khi",
+    "tai", "lieu", "bai", "nay", "kia", "tu",
+})
+
+
 def _tokenize_simple(text: str) -> List[str]:
     norm = _strip_accents(text.lower())
-    return [t for t in re.findall(r"[a-z0-9]+", norm) if len(t) >= 2]
+    return [t for t in re.findall(r"[a-z0-9]+", norm) if len(t) >= 2 and t not in _CMS_STOPWORDS]
 
 
 _STOP_ENTITIES = frozenset({
     "Chuong", "Phan", "Muc", "Bang", "Hinh", "Table", "Figure", "Section",
     "Chapter", "Tom", "Chi", "Noi", "Phuong", "Tai", "Lieu", "He", "Thong",
     "Trong", "Theo", "Giua", "Voi", "Cua", "Nhu", "The", "Nao", "La", "Gi",
+    "Khai", "Dinh", "Cach", "Hay", "Cho", "Giai", "Neu", "Trinh", "Bay",
+    "Khái", "Định", "Cách", "Hãy", "Giải", "Nêu", "Trình", "Bày", "Tại", "Sao",
+    "Chương", "Phần", "Mục", "Bảng", "Hình", "Tài", "Liệu", "Phương", "Pháp",
 })
 
 _PRONOUN_CUES_VI_EN = (
@@ -48,6 +60,11 @@ _PRONOUN_CUES_VI_EN = (
     "no ", "chung ", "chi tiet hon", "noi ro hon", "giai thich them", "con ",
     "uu diem", "nhuoc diem", "han che", "this method", "this model", "that section",
     "above", "its ", "it ", "they ", "explain more", "more detail",
+)
+
+_ELLIPTICAL_FOLLOWUP_CUES = (
+    "the con", "con gi", "vi du", "tai sao", "hoat dong the nao", "hoat dong nhu the nao",
+    "how about", "what about", "why ", "example", "chi tiet", "ro hon",
 )
 
 
@@ -97,9 +114,25 @@ class QueryUnderstanding:
         # Match acronyms / technical names (HOPE, Struct-HOPE, SA-CMS, BM25, Titans, React, Spring Boot)
         for m in re.finditer(r"\b(?:[A-Z][A-Za-z0-9\-]{1,24}|[A-Z]{2,}[0-9\-]*)\b", text):
             cand = m.group(0).strip(".,:;!?()")
-            if len(cand) >= 2 and cand not in _STOP_ENTITIES and not cand.isdigit():
+            if len(cand) >= 2 and cand not in _STOP_ENTITIES and _strip_accents(cand) not in _STOP_ENTITIES and not cand.isdigit():
                 if cand not in entities:
                     entities.append(cand)
+        # Match Unicode capitalized multi-word Vietnamese proper nouns safely via str.isupper()
+        words = re.findall(r"[^\W\d_]+", text)
+        run: List[str] = []
+        for w in words:
+            if len(w) >= 2 and w[0].isupper() and not w.isupper():
+                run.append(w)
+            else:
+                if len(run) >= 2:
+                    cand = " ".join(run[:4])
+                    if run[0] not in _STOP_ENTITIES and _strip_accents(run[0]) not in _STOP_ENTITIES and cand not in entities:
+                        entities.append(cand)
+                run = []
+        if len(run) >= 2:
+            cand = " ".join(run[:4])
+            if run[0] not in _STOP_ENTITIES and _strip_accents(run[0]) not in _STOP_ENTITIES and cand not in entities:
+                entities.append(cand)
         # Match explicit Vietnamese/English quoted terms
         for m in re.finditer(r"[\"']([^\"']{2,40})[\"']", text):
             q_term = m.group(1).strip()
@@ -142,7 +175,9 @@ class QueryUnderstanding:
             cms_weight_mode = "detail"
 
         has_pronoun_ref = any(cue in norm_q for cue in _PRONOUN_CUES_VI_EN)
-        is_short_followup = len(tokens) <= 5 or has_pronoun_ref
+        has_elliptical_cue = len(tokens) <= 5 and any(cue in norm_q for cue in _ELLIPTICAL_FOLLOWUP_CUES)
+        # Strict follow-up trigger: NEVER contextualize arbitrary short OOD/gibberish queries (fixes Turn-2+ poisoning!)
+        is_short_followup = has_pronoun_ref or has_elliptical_cue
 
         return {
             "raw_query": q,
@@ -363,6 +398,51 @@ class MultiTimescaleMemory:
         self._documents: Dict[str, DocumentMemoryNode] = {}
         # Keyed by doc_id -> latest version delta dict (Level-3 Version-Delta Memory)
         self._version_deltas: Dict[str, Dict[str, Any]] = {}
+        # Keyed by doc_id -> {norm_alias_key: [norm_target_phrases]} (Zero-LLM Document Alias Graph)
+        self._doc_aliases: Dict[str, Dict[str, List[str]]] = {}
+
+    def register_document_aliases(self, doc_id: str, aliases: Dict[str, List[str]]) -> None:
+        if not aliases:
+            return
+        with self._lock:
+            bucket = self._doc_aliases.setdefault(doc_id, {})
+            for k, vals in aliases.items():
+                cur = bucket.setdefault(k, [])
+                for v in vals:
+                    if v not in cur and len(cur) < 6:
+                        cur.append(v)
+
+    def expand_with_doc_aliases(self, query: str, allowed_doc_ids: Set[str]) -> Tuple[List[str], List[Tuple[str, str]]]:
+        """
+        Expands query using ONLY aliases harvested from `allowed_doc_ids` (zero cross-doc leakage).
+        Returns (extra_tokens, matched_pairs).
+        """
+        norm_q = re.sub(r"\s+", " ", _strip_accents((query or "").lower())).strip()
+        if not norm_q or not allowed_doc_ids:
+            return [], []
+        extra_tokens: List[str] = []
+        matched_pairs: List[Tuple[str, str]] = []
+        seen_tok: Set[str] = set()
+        seen_pair: Set[Tuple[str, str]] = set()
+        with self._lock:
+            for did in allowed_doc_ids:
+                amap = self._doc_aliases.get(did)
+                if not amap:
+                    continue
+                for k, targets in amap.items():
+                    if len(k) < 2:
+                        continue
+                    if re.search(rf"(?<![a-z0-9]){re.escape(k)}(?![a-z0-9])", norm_q):
+                        for tgt in targets:
+                            pair = (k, tgt)
+                            if pair not in seen_pair:
+                                seen_pair.add(pair)
+                                matched_pairs.append(pair)
+                            for tok in _tokenize_simple(tgt):
+                                if tok not in seen_tok:
+                                    seen_tok.add(tok)
+                                    extra_tokens.append(tok)
+        return extra_tokens, matched_pairs
 
     @property
     def lock(self) -> threading.RLock:
@@ -785,11 +865,13 @@ class MultiTimescaleMemory:
             for k in drop_keys:
                 self._sections.pop(k, None)
             self._documents.pop(doc_id, None)
+            self._doc_aliases.pop(doc_id, None)
 
     def clear(self) -> None:
         with self._lock:
             self._sections.clear()
             self._documents.clear()
+            self._doc_aliases.clear()
 
     def _evict_if_needed(self) -> None:
         if len(self._documents) <= self.max_cached_docs:
@@ -903,8 +985,10 @@ class MultiTimescaleMemory:
         Pure Level-2 (Section Fact-Cards & Summaries) + Level-3 (Document Objectives/Conclusions) recall
         without touching Level-0 raw chunks.
         """
-        q_vec = embed_text_local(query, dim=384)
-        q_toks = set(_tokenize_simple(query))
+        alias_toks, _ = self.expand_with_doc_aliases(query, allowed_doc_ids)
+        q_ext_str = f"{query} {' '.join(alias_toks)}".strip() if alias_toks else query
+        q_vec = embed_text_local(q_ext_str, dim=384)
+        q_toks = set(_tokenize_simple(query)) | set(alias_toks)
         if not q_toks:
             return []
         candidates: List[Tuple[float, Dict[str, Any]]] = []
@@ -917,8 +1001,8 @@ class MultiTimescaleMemory:
                 for fc in node.fact_cards:
                     ftoks = set(_tokenize_simple(f"{sec} {fc['text']}"))
                     ov = len(q_toks & ftoks) / max(1, len(q_toks))
-                    sc = 0.65 * ov + 0.35 * cos
-                    if ov >= 0.35 or sc >= 0.42:
+                    sc = 0.62 * ov + 0.38 * cos
+                    if ov >= 0.35 or sc >= 0.40 or (cos >= 0.38 and len(alias_toks) > 0):
                         candidates.append((
                             sc + 0.08,
                             {
@@ -931,8 +1015,8 @@ class MultiTimescaleMemory:
                 # Section consolidated summary
                 stoks = set(_tokenize_simple(f"{sec} {node.summary}"))
                 ov_s = len(q_toks & stoks) / max(1, len(q_toks))
-                sc_s = 0.60 * ov_s + 0.40 * cos
-                if ov_s >= 0.35 or sc_s >= 0.42:
+                sc_s = 0.58 * ov_s + 0.42 * cos
+                if ov_s >= 0.35 or sc_s >= 0.40 or (cos >= 0.40 and len(alias_toks) > 0):
                     candidates.append((
                         sc_s,
                         {
