@@ -164,10 +164,58 @@ class SQLiteStorageL0:
             raise ValueError(f"Username '{uname}' already exists.") from exc
         return {"id": uid, "username": uname, "created_at": now}
 
+    def ensure_user(
+        self,
+        username: str,
+        password: str,
+        display_name: str = "",
+        bio: str = "",
+        plan: str = "Cơ bản (Miễn phí)",
+    ) -> Dict[str, Any]:
+        """Creates a user with profile metadata if missing; leaves existing users untouched."""
+        uname = (username or "").strip().lower()
+        if len(uname) < 3 or len(password or "") < 4:
+            raise ValueError("Username must be >= 3 chars and password >= 4 chars.")
+        now = time.time()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, username, display_name, bio, plan, created_at FROM users WHERE username = ?",
+                (uname,),
+            ).fetchone()
+            if row is not None:
+                return {
+                    "id": int(row["id"]),
+                    "username": row["username"],
+                    "display_name": row["display_name"] or "",
+                    "bio": row["bio"] or "",
+                    "plan": row["plan"] or "Cơ bản (Miễn phí)",
+                    "created_at": float(row["created_at"]),
+                }
+            pw_hash = self._hash_password(password)
+            dname = (display_name or "").strip()[:60]
+            ubio = (bio or "").strip()[:200]
+            uplan = (plan or "").strip()[:60] or "Cơ bản (Miễn phí)"
+            cur = conn.execute(
+                "INSERT INTO users (username, password_hash, created_at, display_name, bio, plan) VALUES (?, ?, ?, ?, ?, ?)",
+                (uname, pw_hash, now, dname, ubio, uplan),
+            )
+            uid = int(cur.lastrowid)
+        return {
+            "id": uid,
+            "username": uname,
+            "display_name": dname,
+            "bio": ubio,
+            "plan": uplan,
+            "created_at": now,
+        }
+
     def authenticate(self, username: str, password: str, ttl_seconds: int = 7 * 86400) -> Optional[Dict[str, Any]]:
         uname = (username or "").strip().lower()
         with self._connect() as conn:
-            row = conn.execute("SELECT id, username, password_hash FROM users WHERE username = ?", (uname,)).fetchone()
+            row = conn.execute(
+                "SELECT id, username, password_hash, display_name, bio, plan, created_at FROM users WHERE username = ?",
+                (uname,),
+            ).fetchone()
             if row is None or not self._verify_password(password or "", row["password_hash"]):
                 return None
             token = secrets.token_urlsafe(32)
@@ -179,7 +227,14 @@ class SQLiteStorageL0:
             )
             return {
                 "token": token,
-                "user": {"id": int(row["id"]), "username": row["username"]},
+                "user": {
+                    "id": int(row["id"]),
+                    "username": row["username"],
+                    "display_name": row["display_name"] or "",
+                    "bio": row["bio"] or "",
+                    "plan": row["plan"] or "Cơ bản (Miễn phí)",
+                    "created_at": float(row["created_at"]),
+                },
                 "expires_at": expires_at,
             }
 

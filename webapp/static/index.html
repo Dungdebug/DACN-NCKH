@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=19" />
+  <link rel="stylesheet" href="/static/styles.css?v=20" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 
@@ -118,6 +118,27 @@
         </svg>
         <span>Đăng nhập bằng Google</span>
       </button>
+
+      <div id="authQuickSection" class="auth-quick-section" aria-label="Đăng nhập nhanh">
+        <div class="auth-quick-label">Đăng nhập nhanh (1 chạm)</div>
+        <div class="auth-quick-grid">
+          <button type="button" class="auth-quick-btn" data-quick-user="admin@structhope.vn" title="admin@structhope.vn">
+            <span class="auth-quick-avatar auth-quick-avatar--admin">Q</span>
+            <span class="auth-quick-name">Quản trị</span>
+            <span class="auth-quick-role">Admin</span>
+          </button>
+          <button type="button" class="auth-quick-btn" data-quick-user="researcher@structhope.vn" title="researcher@structhope.vn">
+            <span class="auth-quick-avatar auth-quick-avatar--researcher">N</span>
+            <span class="auth-quick-name">Nghiên cứu</span>
+            <span class="auth-quick-role">Pro</span>
+          </button>
+          <button type="button" class="auth-quick-btn" data-quick-user="student@structhope.vn" title="student@structhope.vn">
+            <span class="auth-quick-avatar auth-quick-avatar--student">S</span>
+            <span class="auth-quick-name">Sinh viên</span>
+            <span class="auth-quick-role">Cơ bản</span>
+          </button>
+        </div>
+      </div>
 
       <div class="auth-footer-switch">
         <span id="authSwitchPrefix">Chưa có tài khoản?</span>
@@ -706,7 +727,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=23"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 
 </html>

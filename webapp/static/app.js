@@ -2160,6 +2160,8 @@ async function initAuthUI() {
   const switchPrefix = document.getElementById("authSwitchPrefix");
   const switchBtn = document.getElementById("authSwitchBtn");
   const googleBtn = document.getElementById("googleLoginBtn");
+  const quickSection = document.getElementById("authQuickSection");
+  const quickBtns = Array.from(document.querySelectorAll(".auth-quick-btn[data-quick-user]"));
   const guestBtn = document.getElementById("authGuestBtn");
   const userBtn = document.getElementById("authUserBtn");
   const userAvatar = document.getElementById("authUserAvatar");
@@ -2209,6 +2211,7 @@ async function initAuthUI() {
       if (confirmGroup) confirmGroup.classList.add("hidden");
       if (confirmInput) confirmInput.required = false;
       if (forgotRow) forgotRow.classList.remove("hidden");
+      if (quickSection) quickSection.classList.remove("hidden");
       if (switchPrefix) switchPrefix.textContent = "Chưa có tài khoản?";
       if (switchBtn) switchBtn.textContent = "Đăng ký ngay";
     } else {
@@ -2218,6 +2221,7 @@ async function initAuthUI() {
       if (confirmGroup) confirmGroup.classList.remove("hidden");
       if (confirmInput) confirmInput.required = true;
       if (forgotRow) forgotRow.classList.add("hidden");
+      if (quickSection) quickSection.classList.add("hidden");
       if (switchPrefix) switchPrefix.textContent = "Đã có tài khoản?";
       if (switchBtn) switchBtn.textContent = "Đăng nhập ngay";
     }
@@ -2250,7 +2254,8 @@ async function initAuthUI() {
     updateUserPill(data.user);
     overlay.classList.add("hidden");
     showErr("");
-    showToast(`Xin chào, ${data.user.username}!`);
+    const shownName = (data.user.display_name || "").trim() || data.user.username;
+    showToast(`Xin chào, ${shownName}!`);
   }
 
   if (tabLogin) tabLogin.addEventListener("click", () => setAuthMode("login"));
@@ -2282,6 +2287,62 @@ async function initAuthUI() {
       updateUserPill(null);
     });
   }
+
+  const QUICK_LOGIN_FALLBACK = {
+    "admin@structhope.vn": "admin123",
+    "researcher@structhope.vn": "research123",
+    "student@structhope.vn": "student123",
+  };
+
+  async function runQuickLogin(username) {
+    if (!username) return;
+    showErr("");
+    quickBtns.forEach((b) => { b.disabled = true; });
+    try {
+      let res = await _nativeFetch("/api/auth/quick-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username }),
+      });
+      let data = await res.json();
+      if (res.status === 404 && QUICK_LOGIN_FALLBACK[username]) {
+        const pw = QUICK_LOGIN_FALLBACK[username];
+        res = await _nativeFetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password: pw }),
+        });
+        if (res.status === 401) {
+          await _nativeFetch("/api/auth/register", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username, password: pw }),
+          });
+          res = await _nativeFetch("/api/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username, password: pw }),
+          });
+        }
+        data = await res.json();
+      }
+      if (!res.ok) {
+        throw new Error(data.detail || "Đăng nhập nhanh thất bại.");
+      }
+      applyLoginSession(data);
+    } catch (err) {
+      showErr(err.message || "Không thể đăng nhập nhanh.");
+    } finally {
+      quickBtns.forEach((b) => { b.disabled = false; });
+    }
+  }
+
+  quickBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const uname = btn.getAttribute("data-quick-user") || "";
+      runQuickLogin(uname);
+    });
+  });
 
   let googleClientId = "";
   let googleTokenClient = null;
