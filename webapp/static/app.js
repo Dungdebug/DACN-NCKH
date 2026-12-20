@@ -100,22 +100,13 @@ const networkStatusBadge = $("networkStatusBadge");
 const networkStatusLabel = $("networkStatusLabel");
 const webSearchToggleBtn = $("webSearchToggleBtn");
 const webSearchToggleLabel = $("webSearchToggleLabel");
-const hybridRrfToggleBtn = $("hybridRrfToggleBtn");
-const hybridRrfToggleLabel = $("hybridRrfToggleLabel");
 
-// Internal Mode & Independent Hybrid Retrieval Toggle State (0% external AI/Web calls)
+// Internal Mode & Always-On Background Hybrid RRF State (0% external AI/Web calls)
 state.isOnline = false;
 state.allowOnline = false;
 state._prevWebPref = false;
 state._netInitialized = false;
 state.useHybridRetrieval = true;
-
-function syncHybridRrfToggleUI() {
-  if (!hybridRrfToggleBtn || !hybridRrfToggleLabel) return;
-  hybridRrfToggleBtn.classList.toggle("active", state.useHybridRetrieval);
-  hybridRrfToggleBtn.setAttribute("aria-pressed", String(state.useHybridRetrieval));
-  hybridRrfToggleLabel.textContent = state.useHybridRetrieval ? "Hybrid RRF: Bật" : "Hybrid RRF: Tắt (Legacy)";
-}
 
 function syncWebToggleUI() {
   if (!webSearchToggleBtn || !webSearchToggleLabel) return;
@@ -158,27 +149,6 @@ async function checkRealNetworkStatus() {
 
 function initNetworkMonitor() {
   syncWebToggleUI();
-  syncHybridRrfToggleUI();
-  if (hybridRrfToggleBtn) {
-    hybridRrfToggleBtn.addEventListener("click", async () => {
-      state.useHybridRetrieval = !state.useHybridRetrieval;
-      syncHybridRrfToggleUI();
-      try {
-        await fetch("/api/retrieval/config", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: state.useHybridRetrieval }),
-        });
-      } catch {
-        // Per-request flag still applies cleanly
-      }
-      showToast(
-        state.useHybridRetrieval
-          ? "Đã BẬT module Hybrid Retrieval (Keyword + BM25 + Vector + Metadata + RRF)"
-          : "Đã TẮT Hybrid Retrieval — chuyển sang cơ chế truy xuất cũ (Legacy) để so sánh"
-      );
-    });
-  }
   checkRealNetworkStatus();
 }
 
@@ -1133,7 +1103,7 @@ async function streamAnswer(query, sess) {
         top_k: 5,
         active_doc_ids: activeDocIds,
         allow_online: false,
-        use_hybrid_retrieval: Boolean(state.useHybridRetrieval),
+        use_hybrid_retrieval: true,
         conversation_id: sess.id,
         ui_context: {
           selected_text: (window.getSelection?.()?.toString() || "").trim().slice(0, 300),
@@ -2106,36 +2076,90 @@ if (exportAuditBtn) {
   exportAuditBtn.addEventListener("click", () => {
     const sess = getActiveSession();
     if (!sess || !sess.messages || sess.messages.length === 0) {
-      showToast("Chưa có hội thoại nào để xuất báo cáo.");
+      showToast("Chưa có hội thoại nào để xuất báo cáo Word.");
       return;
     }
-    const lines = [
-      `# Báo Cáo Kiểm Toán Tài Liệu — Struct-HOPE + SA-CMS (Air-Gapped)`,
-      `- **Thời gian xuất:** ${new Date().toLocaleString("vi-VN")}`,
-      `- **Tài liệu đang bật:** ${state.documents.filter((d) => d.enabled).map((d) => d.name).join(", ") || "Không có"}`,
-      "",
-      "---",
-      "",
-    ];
-    sess.messages.forEach((m, idx) => {
-      lines.push(`## ${m.role === "user" ? "Câu hỏi" : "Kết quả"} #${Math.floor(idx / 2) + 1}`);
-      lines.push(m.content || "");
-      if (m.gate_activations && m.gate_activations.source === "struct_hope_sft_tensors") {
-        const g = m.gate_activations;
-        lines.push(`> Telemetry Struct-HOPE 15.16M: g1=${g.g1_paragraph_pct}%, g2=${g.g2_section_pct}%, g3=${g.g3_document_pct}%, LSS=${g.lss_context}, ||M_slow||=${g.m_slow_norm}`);
-      }
-      lines.push("");
-    });
-    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const activeDocsStr =
+      state.documents
+        .filter((d) => d.enabled)
+        .map((d) => escapeHtml(d.name))
+        .join(", ") || "Không có";
+
+    const sectionsHtml = sess.messages
+      .map((m, idx) => {
+        const turnNo = Math.floor(idx / 2) + 1;
+        const roleHeading = m.role === "user" ? `Câu hỏi #${turnNo}` : `Kết quả #${turnNo}`;
+        const bodyHtml =
+          m.role === "user"
+            ? `<p>${escapeHtml(m.content || "").replace(/\n/g, "<br/>")}</p>`
+            : renderMarkdown(m.content || "");
+        let extraHtml = "";
+        if (m.gate_activations && m.gate_activations.source === "struct_hope_sft_tensors") {
+          const g = m.gate_activations;
+          extraHtml += `<p class="meta-note">Telemetry Struct-HOPE 15.16M: g1=${g.g1_paragraph_pct}%, g2=${g.g2_section_pct}%, g3=${g.g3_document_pct}%, LSS=${g.lss_context}, ||M_slow||=${g.m_slow_norm}</p>`;
+        }
+        if (Array.isArray(m.citations) && m.citations.length > 0) {
+          const citItems = m.citations
+            .slice(0, 10)
+            .map((c, i) => {
+              const pg =
+                c.page_start && c.page_end && c.page_start !== c.page_end
+                  ? `Trang ${c.page_start}–${c.page_end}`
+                  : c.page_number
+                    ? `Trang ${c.page_number}`
+                    : "";
+              return `<li>[${i + 1}] <b>${escapeHtml(c.doc_name || "")}</b> — ${escapeHtml(c.section_path || c.section || "")}${pg ? ` (${pg})` : ""}</li>`;
+            })
+            .join("");
+          extraHtml += `<div class="sources-box"><strong>Nguồn trích dẫn:</strong><ul>${citItems}</ul></div>`;
+        }
+        return `<div class="turn-block ${m.role === "user" ? "turn-user" : "turn-assistant"}"><h2>${roleHeading}</h2>${bodyHtml}${extraHtml}</div>`;
+      })
+      .join("\n");
+
+    const wordHtml = `<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40" lang="vi">
+<head>
+<meta charset="UTF-8" />
+<title>Báo Cáo Hỏi Đáp Tài Liệu — Struct-HOPE + SA-CMS</title>
+<style>
+  body { font-family: "Times New Roman", Times, serif; font-size: 13pt; line-height: 1.5; color: #111; margin: 2cm; }
+  h1 { font-size: 17pt; color: #1e3a8a; border-bottom: 1.5pt solid #1e3a8a; padding-bottom: 6pt; }
+  h2 { font-size: 14pt; color: #0f172a; margin-top: 14pt; margin-bottom: 6pt; }
+  h3 { font-size: 13pt; color: #1e293b; margin-top: 10pt; margin-bottom: 4pt; }
+  p { margin: 4pt 0 8pt 0; text-align: justify; }
+  ul, ol { margin: 4pt 0 8pt 18pt; }
+  li { margin-bottom: 4pt; }
+  blockquote { border-left: 3pt solid #3b82f6; padding: 4pt 10pt; margin: 8pt 0; color: #334155; background: #f8fafc; }
+  table { border-collapse: collapse; width: 100%; margin: 8pt 0; font-size: 12pt; }
+  th, td { border: 1pt solid #94a3b8; padding: 5pt 8pt; text-align: left; }
+  th { background: #e2e8f0; }
+  .meta-header { font-size: 11.5pt; color: #334155; margin-bottom: 12pt; }
+  .meta-note { font-size: 11pt; color: #475569; font-style: italic; }
+  .sources-box { font-size: 11.5pt; color: #1e293b; background: #f1f5f9; padding: 6pt 10pt; margin-top: 6pt; }
+  .turn-block { margin-bottom: 14pt; }
+</style>
+</head>
+<body>
+  <h1>Báo Cáo Hỏi Đáp Tài Liệu — Struct-HOPE + SA-CMS</h1>
+  <div class="meta-header">
+    <div><strong>Thời gian xuất:</strong> ${escapeHtml(new Date().toLocaleString("vi-VN"))}</div>
+    <div><strong>Tài liệu đang bật:</strong> ${activeDocsStr}</div>
+  </div>
+  ${sectionsHtml}
+</body>
+</html>`;
+
+    const blob = new Blob(["\ufeff", wordHtml], { type: "application/msword;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `struct_hope_audit_report_${Date.now()}.md`;
+    a.download = `struct_hope_report_${Date.now()}.doc`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast("Đã tải xuống Báo cáo Kiểm toán (.md).");
+    showToast("Đã xuất báo cáo phiên chat ra file Word (.doc).");
   });
 }
 
