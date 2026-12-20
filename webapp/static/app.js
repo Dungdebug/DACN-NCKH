@@ -100,95 +100,86 @@ const networkStatusBadge = $("networkStatusBadge");
 const networkStatusLabel = $("networkStatusLabel");
 const webSearchToggleBtn = $("webSearchToggleBtn");
 const webSearchToggleLabel = $("webSearchToggleLabel");
+const hybridRrfToggleBtn = $("hybridRrfToggleBtn");
+const hybridRrfToggleLabel = $("hybridRrfToggleLabel");
 
-// Network & Web Search State
-state.isOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
+// Internal Mode & Independent Hybrid Retrieval Toggle State (0% external AI/Web calls)
+state.isOnline = false;
 state.allowOnline = false;
 state._prevWebPref = false;
 state._netInitialized = false;
+state.useHybridRetrieval = true;
+
+function syncHybridRrfToggleUI() {
+  if (!hybridRrfToggleBtn || !hybridRrfToggleLabel) return;
+  hybridRrfToggleBtn.classList.toggle("active", state.useHybridRetrieval);
+  hybridRrfToggleBtn.setAttribute("aria-pressed", String(state.useHybridRetrieval));
+  hybridRrfToggleLabel.textContent = state.useHybridRetrieval ? "Hybrid RRF: Bật" : "Hybrid RRF: Tắt (Legacy)";
+}
 
 function syncWebToggleUI() {
   if (!webSearchToggleBtn || !webSearchToggleLabel) return;
-  if (!state.isOnline) {
-    webSearchToggleBtn.disabled = true;
-    webSearchToggleBtn.classList.remove("active");
-    webSearchToggleBtn.setAttribute("aria-pressed", "false");
-    webSearchToggleBtn.title = "Cần kết nối mạng";
-    webSearchToggleLabel.textContent = "Tra Web: Tắt (Offline)";
-    return;
-  }
-  webSearchToggleBtn.disabled = false;
-  webSearchToggleBtn.classList.toggle("active", state.allowOnline);
-  webSearchToggleBtn.setAttribute("aria-pressed", String(state.allowOnline));
-  webSearchToggleBtn.title = "Tra Web khi câu hỏi nằm ngoài tài liệu";
-  webSearchToggleLabel.textContent = state.allowOnline ? "Tra Web: Bật" : "Tra Web: Tắt (Air-Gap)";
+  state.allowOnline = false;
+  webSearchToggleBtn.disabled = true;
+  webSearchToggleBtn.classList.remove("active");
+  webSearchToggleBtn.setAttribute("aria-pressed", "false");
+  webSearchToggleBtn.title = "Hệ thống hỏi đáp tài liệu chạy 100% nội bộ theo SA-CMS + Hybrid Retrieval (0% AI ngoài).";
+  webSearchToggleLabel.textContent = "Nội bộ 100%";
 }
 
-function applyNetworkStatus(isOnline, notify = true) {
-  const prev = state.isOnline;
+function applyNetworkStatus(isOnline, notify = false, mode = "local_internal") {
   state.isOnline = Boolean(isOnline);
   if (networkStatusBadge && networkStatusLabel) {
-    networkStatusBadge.classList.toggle("online", state.isOnline);
-    networkStatusBadge.classList.toggle("offline", !state.isOnline);
-    networkStatusLabel.textContent = state.isOnline ? "Online" : "Offline";
-    networkStatusBadge.title = state.isOnline
-      ? "Đã kết nối Internet (hỗ trợ Tra Web khi ngoài tài liệu)"
-      : "Đang ở chế độ Offline (100% cục bộ: Qdrant/SQLite/SA-CMS)";
+    const isInternal = mode === "local_internal" || !state.isOnline;
+    networkStatusBadge.classList.toggle("online", !isInternal);
+    networkStatusBadge.classList.toggle("offline", isInternal);
+    networkStatusLabel.textContent = isInternal ? "Nội bộ 100%" : "Online";
+    networkStatusBadge.title = "Chế độ hỏi đáp tài liệu 100% nội bộ (SA-CMS + Hybrid Retrieval, 0% LLM bên ngoài)";
   }
-  if (!state.isOnline) {
-    if (prev || !state._netInitialized) {
-      state._prevWebPref = state.allowOnline;
-    }
-    state.allowOnline = false;
-    if (notify && prev && state._netInitialized) {
-      showToast("Mất kết nối Internet — tự động chuyển sang chế độ Offline (100% cục bộ).");
-    }
-  } else {
-    if (!prev && state._netInitialized) {
-      state.allowOnline = state._prevWebPref;
-      if (notify) showToast("Đã có mạng trở lại — mở khóa tính năng Tra Web.");
-    }
-  }
+  state.allowOnline = false;
   state._netInitialized = true;
   syncWebToggleUI();
 }
 
 async function checkRealNetworkStatus() {
-  if (typeof navigator !== "undefined" && !navigator.onLine) {
-    applyNetworkStatus(false, true);
-    return;
-  }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 3500);
   try {
     const res = await fetch("/api/network/status", { signal: ctrl.signal, cache: "no-store" });
     if (!res.ok) throw new Error("net_check_failed");
     const data = await res.json();
-    applyNetworkStatus(Boolean(data.online), true);
+    applyNetworkStatus(Boolean(data.online), false, data.mode || "local_internal");
   } catch {
-    applyNetworkStatus(false, true);
+    applyNetworkStatus(false, false, "local_internal");
   } finally {
     clearTimeout(timer);
   }
 }
 
 function initNetworkMonitor() {
-  if (webSearchToggleBtn) {
-    webSearchToggleBtn.addEventListener("click", () => {
-      if (!state.isOnline) {
-        showToast("Cần kết nối mạng để bật Tra Web.");
-        return;
+  syncWebToggleUI();
+  syncHybridRrfToggleUI();
+  if (hybridRrfToggleBtn) {
+    hybridRrfToggleBtn.addEventListener("click", async () => {
+      state.useHybridRetrieval = !state.useHybridRetrieval;
+      syncHybridRrfToggleUI();
+      try {
+        await fetch("/api/retrieval/config", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: state.useHybridRetrieval }),
+        });
+      } catch {
+        // Per-request flag still applies cleanly
       }
-      state.allowOnline = !state.allowOnline;
-      state._prevWebPref = state.allowOnline;
-      syncWebToggleUI();
-      showToast(state.allowOnline ? "Đã bật Tra Web khi ngoài tài liệu" : "Đã tắt Tra Web (chỉ tra tài liệu cục bộ)");
+      showToast(
+        state.useHybridRetrieval
+          ? "Đã BẬT module Hybrid Retrieval (Keyword + BM25 + Vector + Metadata + RRF)"
+          : "Đã TẮT Hybrid Retrieval — chuyển sang cơ chế truy xuất cũ (Legacy) để so sánh"
+      );
     });
   }
-  window.addEventListener("offline", () => applyNetworkStatus(false, true));
-  window.addEventListener("online", () => checkRealNetworkStatus());
   checkRealNetworkStatus();
-  setInterval(checkRealNetworkStatus, 20000);
 }
 
 // ==========================================================================
@@ -709,21 +700,49 @@ async function handleUploadFiles(filesOrItems) {
   const single = valid[0];
   const fd = new FormData();
   fd.append("file", single.file);
-  showToast(`Đang nạp tài liệu "${single.file.name}"...`);
+  showToast(`Đang đưa "${single.file.name}" vào hàng đợi xử lý nền...`);
   try {
-    const res = await fetch("/api/documents/upload", { method: "POST", body: fd });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(`Lỗi: ${data.detail || "Không thể tải lên"}`);
-    } else {
-      const warns = data.warnings || data.document?.warnings || [];
-      if (warns.length > 0) {
-        showToast(`Đã nạp "${data.document.name}" (${data.document.num_chunks} đoạn) — Cảnh báo: ${warns[0]}`);
+    const startRes = await fetch("/api/documents/upload-async", { method: "POST", body: fd });
+    const startData = await startRes.json();
+    if (!startRes.ok) {
+      showToast(`Lỗi: ${startData.detail || "Không thể tải lên"}`);
+      return;
+    }
+    const jobId = startData.job?.job_id;
+    if (!jobId) {
+      await fetchHealthAndDocs();
+      return;
+    }
+    for (let attempt = 0; attempt < 300; attempt++) {
+      await new Promise((r) => setTimeout(r, 400));
+      const pollRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+      if (!pollRes.ok) break;
+      const pollData = await pollRes.json();
+      const job = pollData.job || {};
+      const st = job.status || "running";
+      if (st === "queued" || st === "running") {
+        const pgInfo = job.total_pages > 1 ? ` (${job.processed_pages}/${job.total_pages} trang)` : "";
+        showToast(`Đang nạp "${single.file.name}" — ${job.progress_pct || 0}%${pgInfo}...`);
+        continue;
+      }
+      if (st === "failed" || st === "cancelled") {
+        showToast(`Nạp "${single.file.name}" thất bại: ${job.error || st}`);
+        return;
+      }
+      const doc = pollData.document;
+      const warns = job.warnings || doc?.warnings || [];
+      const failedPgs = job.failed_pages || [];
+      if (st === "partial" || failedPgs.length > 0 || warns.length > 0) {
+        showToast(
+          `Đã nạp một phần "${doc?.name || single.file.name}" (${doc?.num_chunks || 0} đoạn) — Cảnh báo: ${warns[0] || `trang lỗi: ${failedPgs.join(", ")}`}`
+        );
       } else {
-        showToast(`Đã nạp "${data.document.name}" (${data.document.num_chunks} đoạn)`);
+        showToast(`Đã nạp hoàn chỉnh "${doc?.name || single.file.name}" (${doc?.num_chunks || 0} đoạn)`);
       }
       await fetchHealthAndDocs();
+      return;
     }
+    showToast(`Tác vụ nạp "${single.file.name}" vẫn đang chạy nền — tải lại danh sách sau giây lát.`);
   } catch {
     showToast(`Lỗi mạng khi tải "${single.file.name}"`);
   }
@@ -1113,7 +1132,8 @@ async function streamAnswer(query, sess) {
         mode: state.activeMode,
         top_k: 5,
         active_doc_ids: activeDocIds,
-        allow_online: Boolean(state.isOnline && state.allowOnline),
+        allow_online: false,
+        use_hybrid_retrieval: Boolean(state.useHybridRetrieval),
         conversation_id: sess.id,
         ui_context: {
           selected_text: (window.getSelection?.()?.toString() || "").trim().slice(0, 300),

@@ -119,6 +119,24 @@ class SQLiteStorageL0:
                 );
                 CREATE INDEX IF NOT EXISTS idx_l3_deltas_doc
                     ON cms_l3_deltas(doc_id, to_version DESC);
+                CREATE TABLE IF NOT EXISTS ingestion_jobs (
+                    job_id TEXT PRIMARY KEY,
+                    filename TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    stage TEXT NOT NULL DEFAULT 'queued',
+                    progress_pct INTEGER NOT NULL DEFAULT 0,
+                    total_pages INTEGER NOT NULL DEFAULT 0,
+                    processed_pages INTEGER NOT NULL DEFAULT 0,
+                    failed_pages_json TEXT NOT NULL DEFAULT '[]',
+                    ocr_pages_json TEXT NOT NULL DEFAULT '[]',
+                    warnings_json TEXT NOT NULL DEFAULT '[]',
+                    error TEXT NOT NULL DEFAULT '',
+                    doc_id TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_created
+                    ON ingestion_jobs(created_at DESC);
                 """
             )
             # Safe migration for existing databases lacking profile columns
@@ -129,6 +147,22 @@ class SQLiteStorageL0:
                 conn.execute("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
             if "plan" not in existing_cols:
                 conn.execute("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'Cơ bản (Miễn phí)'")
+
+            job_cols = {r[1] for r in conn.execute("PRAGMA table_info(ingestion_jobs)").fetchall()}
+            if "processed_pages" not in job_cols:
+                conn.execute("ALTER TABLE ingestion_jobs ADD COLUMN processed_pages INTEGER NOT NULL DEFAULT 0")
+            if "total_pages" not in job_cols:
+                conn.execute("ALTER TABLE ingestion_jobs ADD COLUMN total_pages INTEGER NOT NULL DEFAULT 0")
+            if "failed_pages_json" not in job_cols:
+                conn.execute("ALTER TABLE ingestion_jobs ADD COLUMN failed_pages_json TEXT NOT NULL DEFAULT '[]'")
+            if "ocr_pages_json" not in job_cols:
+                conn.execute("ALTER TABLE ingestion_jobs ADD COLUMN ocr_pages_json TEXT NOT NULL DEFAULT '[]'")
+            if "warnings_json" not in job_cols:
+                conn.execute("ALTER TABLE ingestion_jobs ADD COLUMN warnings_json TEXT NOT NULL DEFAULT '[]'")
+            if "error" not in job_cols:
+                conn.execute("ALTER TABLE ingestion_jobs ADD COLUMN error TEXT NOT NULL DEFAULT ''")
+            if "doc_id" not in job_cols:
+                conn.execute("ALTER TABLE ingestion_jobs ADD COLUMN doc_id TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _hash_password(password: str, salt_hex: Optional[str] = None) -> str:
@@ -642,6 +676,111 @@ class SQLiteStorageL0:
             out.append(d)
         return out
 
+    def create_ingestion_job(
+        self,
+        job_id: str,
+        filename: str,
+        status: str = "queued",
+        stage: str = "queued",
+        progress_pct: int = 0,
+    ) -> Dict[str, Any]:
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ingestion_jobs
+                    (job_id, filename, status, stage, progress_pct, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (job_id, filename, status, stage, int(progress_pct), now, now),
+            )
+        return self.get_ingestion_job(job_id) or {"job_id": job_id, "filename": filename, "status": status}
+
+    def update_ingestion_job(
+        self,
+        job_id: str,
+        *,
+        status: Optional[str] = None,
+        stage: Optional[str] = None,
+        progress_pct: Optional[int] = None,
+        total_pages: Optional[int] = None,
+        processed_pages: Optional[int] = None,
+        failed_pages: Optional[List[int]] = None,
+        ocr_pages: Optional[List[int]] = None,
+        warnings: Optional[List[str]] = None,
+        error: Optional[str] = None,
+        doc_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        updates: List[str] = ["updated_at = ?"]
+        params: List[Any] = [time.time()]
+        if status is not None:
+            updates.append("status = ?")
+            params.append(status)
+        if stage is not None:
+            updates.append("stage = ?")
+            params.append(stage)
+        if progress_pct is not None:
+            updates.append("progress_pct = ?")
+            params.append(max(0, min(100, int(progress_pct))))
+        if total_pages is not None:
+            updates.append("total_pages = ?")
+            params.append(int(total_pages))
+        if processed_pages is not None:
+            updates.append("processed_pages = ?")
+            params.append(int(processed_pages))
+        if failed_pages is not None:
+            updates.append("failed_pages_json = ?")
+            params.append(json.dumps(list(failed_pages), ensure_ascii=False))
+        if ocr_pages is not None:
+            updates.append("ocr_pages_json = ?")
+            params.append(json.dumps(list(ocr_pages), ensure_ascii=False))
+        if warnings is not None:
+            updates.append("warnings_json = ?")
+            params.append(json.dumps(list(warnings), ensure_ascii=False))
+        if error is not None:
+            updates.append("error = ?")
+            params.append(str(error))
+        if doc_id is not None:
+            updates.append("doc_id = ?")
+            params.append(str(doc_id))
+        params.append(job_id)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE ingestion_jobs SET {', '.join(updates)} WHERE job_id = ?", params)
+        return self.get_ingestion_job(job_id)
+
+    @staticmethod
+    def _row_to_job(r: sqlite3.Row) -> Dict[str, Any]:
+        keys = set(r.keys())
+        return {
+            "job_id": r["job_id"],
+            "filename": r["filename"],
+            "status": r["status"],
+            "stage": r["stage"],
+            "progress_pct": int(r["progress_pct"]) if "progress_pct" in keys else 0,
+            "total_pages": int(r["total_pages"]) if "total_pages" in keys else 0,
+            "processed_pages": int(r["processed_pages"]) if "processed_pages" in keys else 0,
+            "failed_pages": json.loads((r["failed_pages_json"] if "failed_pages_json" in keys else "[]") or "[]"),
+            "ocr_pages": json.loads((r["ocr_pages_json"] if "ocr_pages_json" in keys else "[]") or "[]"),
+            "warnings": json.loads((r["warnings_json"] if "warnings_json" in keys else "[]") or "[]"),
+            "error": (r["error"] if "error" in keys else "") or "",
+            "doc_id": (r["doc_id"] if "doc_id" in keys else "") or "",
+            "created_at": float(r["created_at"]) if "created_at" in keys else 0.0,
+            "updated_at": float(r["updated_at"]) if "updated_at" in keys else 0.0,
+        }
+
+    def get_ingestion_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM ingestion_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return self._row_to_job(row) if row is not None else None
+
+    def list_ingestion_jobs(self, limit: int = 20) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM ingestion_jobs ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
+
     def get_stats(self) -> Dict[str, Any]:
         with self._connect() as conn:
             users = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
@@ -649,6 +788,7 @@ class SQLiteStorageL0:
             snaps = int(conn.execute("SELECT COUNT(*) FROM memory_snapshots").fetchone()[0])
             deltas = int(conn.execute("SELECT COUNT(*) FROM cms_l3_deltas").fetchone()[0])
             episodic = int(conn.execute("SELECT COUNT(*) FROM episodic_memory").fetchone()[0])
+            jobs = int(conn.execute("SELECT COUNT(*) FROM ingestion_jobs").fetchone()[0])
         return {
             "db_path": str(self.db_path),
             "users": users,
@@ -656,4 +796,5 @@ class SQLiteStorageL0:
             "snapshots": snaps,
             "version_deltas": deltas,
             "episodic_entries": episodic,
+            "ingestion_jobs": jobs,
         }

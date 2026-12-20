@@ -14,9 +14,10 @@ Design goals:
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
-from typing import List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import json
 import os
 import re
@@ -178,24 +179,58 @@ def read_text_smart(fpath: Path) -> str:
     return raw_bytes.decode("utf-8", errors="replace")
 
 
-def _format_word_paragraph(txt: str, style_name: str = "") -> str:
-    txt = txt.strip()
+def _format_word_paragraph(
+    txt: str,
+    style_name: str = "",
+    *,
+    is_all_bold: bool = False,
+    outline_lvl: Optional[int] = None,
+    num_ilvl: Optional[int] = None,
+) -> str:
+    txt = unicodedata.normalize("NFC", txt or "").strip()
     if not txt:
         return ""
     norm_line = _strip_accents(txt).strip()
     style_low = (style_name or "").lower()
-    if style_low.startswith("heading 1") or style_low in ("heading1", "title"):
+
+    # Never promote Table-of-Contents lines (dotted leaders or trailing stuck page numbers like "CHƯƠNG 2...13")
+    is_toc_line = bool(
+        "toc" in style_low
+        or txt.count("....") >= 1
+        or re.search(r"[A-Za-zÀ-ỹ]\d{1,3}$", txt)
+    )
+    if is_toc_line:
+        return txt
+
+    is_caption = bool(re.match(r"^(?:hinh|bang|figure|fig\.?|table)\s+\d+", norm_line, re.I))
+
+    if outline_lvl == 0 or style_low.startswith("heading 1") or style_low in ("heading1", "title"):
         return f"# {txt}"
-    if style_low.startswith("heading 2") or style_low == "heading2":
+    if outline_lvl == 1 or style_low.startswith("heading 2") or style_low == "heading2":
         return f"## {txt}"
-    if style_low.startswith("heading 3") or style_low == "heading3":
+    if (outline_lvl is not None and outline_lvl >= 2) or style_low.startswith("heading 3") or style_low == "heading3":
         return f"### {txt}"
-    if len(txt) <= 110 and re.match(r"^(?:CHUONG|PHAN|Chuong|Phan)\s+\d+\b", norm_line, re.I):
+    if len(txt) <= 110 and re.match(r"^(?:CHUONG|PHAN|CHAPTER)\s+(?:\d+|[IVXLCDM]+)\b", norm_line, re.I):
         return f"# {txt}"
-    if len(txt) <= 110 and re.match(r"^\d+\.\d+\.\d+\.?\s+[A-Za-z]", norm_line):
+    if len(txt) <= 110 and re.match(r"^\d+\.\d+\.\d+\.?\s*[A-Za-z]", norm_line):
         return f"### {txt}"
-    if len(txt) <= 110 and re.match(r"^\d+\.\d+\.?\s+[A-Za-z]", norm_line):
+    if len(txt) <= 110 and re.match(r"^\d+\.\d+\.?\s*[A-Za-z]", norm_line):
         return f"## {txt}"
+
+    # Universal Word heading promotion: short all-bold standalone title (even inside ListParagraph/numPr)
+    # without trailing sentence punctuation or inline ": body explanation"
+    if (
+        is_all_bold
+        and not is_caption
+        and 3 <= len(txt) <= 105
+        and not txt.endswith((".", "!", "?", ";", ","))
+        and not re.search(r":\s+\S", txt)
+        and sum(ch.isalpha() for ch in txt) >= 3
+    ):
+        if num_ilvl is not None and num_ilvl >= 2:
+            return f"### {txt}"
+        return f"## {txt}"
+
     if "list" in style_low and not txt.startswith(("-", "*", "•")):
         return f"- {txt}"
     return txt
@@ -261,17 +296,71 @@ def _extract_docx_via_xml(fpath: Path) -> str:
         _walk_r(p_el)
         return "".join(buf).strip()
 
+    r_tag = f"{w_ns}r"
+    rpr_tag = f"{w_ns}rPr"
+    b_tag = f"{w_ns}b"
+
+    def _is_paragraph_all_bold(p_el: ET.Element, p_pr: Optional[ET.Element]) -> bool:
+        p_rpr_bold = False
+        if p_pr is not None:
+            pr_rpr = p_pr.find(rpr_tag)
+            if pr_rpr is not None:
+                pb = pr_rpr.find(b_tag)
+                if pb is not None and pb.attrib.get(f"{w_ns}val", "1").lower() not in ("0", "false"):
+                    p_rpr_bold = True
+        text_runs = 0
+        bold_runs = 0
+        for child in list(p_el):
+            if child.tag == txbx_tag:
+                continue
+            if child.tag == r_tag:
+                r_txt = "".join((t.text or "") for t in child.findall(t_tag)).strip()
+                if not r_txt:
+                    continue
+                text_runs += 1
+                rpr = child.find(rpr_tag)
+                rb = rpr.find(b_tag) if rpr is not None else None
+                if rb is not None:
+                    if rb.attrib.get(f"{w_ns}val", "1").lower() not in ("0", "false"):
+                        bold_runs += 1
+                elif p_rpr_bold:
+                    bold_runs += 1
+        return text_runs > 0 and bold_runs == text_runs
+
     def _emit_paragraph(p_el: ET.Element) -> None:
         txt = _direct_p_text(p_el)
         if txt:
             style_id = ""
+            outline_lvl: Optional[int] = None
+            num_ilvl: Optional[int] = None
             p_pr = p_el.find(f"{w_ns}pPr")
             if p_pr is not None:
                 p_style = p_pr.find(f"{w_ns}pStyle")
                 if p_style is not None:
                     style_id = p_style.attrib.get(f"{w_ns}val", "") or ""
+                ol_el = p_pr.find(f"{w_ns}outlineLvl")
+                if ol_el is not None:
+                    try:
+                        outline_lvl = int(ol_el.attrib.get(f"{w_ns}val", ""))
+                    except ValueError:
+                        outline_lvl = None
+                num_pr = p_pr.find(f"{w_ns}numPr")
+                if num_pr is not None:
+                    ilvl_el = num_pr.find(f"{w_ns}ilvl")
+                    if ilvl_el is not None:
+                        try:
+                            num_ilvl = int(ilvl_el.attrib.get(f"{w_ns}val", "0"))
+                        except ValueError:
+                            num_ilvl = 0
             style_name = style_map.get(style_id, style_id)
-            formatted = _format_word_paragraph(txt, style_name)
+            all_bold = _is_paragraph_all_bold(p_el, p_pr)
+            formatted = _format_word_paragraph(
+                txt,
+                style_name,
+                is_all_bold=all_bold,
+                outline_lvl=outline_lvl,
+                num_ilvl=num_ilvl,
+            )
             if formatted:
                 parts.append(formatted)
         # Also extract any embedded textboxes/shapes (`w:txbxContent`) inside this paragraph
@@ -341,7 +430,7 @@ def _extract_docx_via_xml(fpath: Path) -> str:
         if fn_lines:
             parts.append("### Ghi chú (Footnotes)\n" + "\n".join(fn_lines))
 
-    return "\n\n".join(parts)
+    return unicodedata.normalize("NFC", "\n\n".join(parts))
 
 
 def extract_docx_text(fpath: Path) -> Tuple[str, List[str]]:
@@ -493,12 +582,62 @@ def extract_doc_text(fpath: Path) -> Tuple[str, List[str]]:
     )
 
 
-def extract_pdf_text(fpath: Path) -> Tuple[str, List[str]]:
-    """Extracts page-marked text from `.pdf` using `pypdf` with optional `pymupdf`/OCR fallback."""
+@dataclass
+class ExtractionReport:
+    """Completeness & audit report for local document extraction."""
+
+    text: str
+    warnings: List[str] = field(default_factory=list)
+    total_pages: int = 1
+    processed_pages: int = 1
+    ocr_pages: List[int] = field(default_factory=list)
+    failed_pages: List[int] = field(default_factory=list)
+    status: str = "ready"  # "ready" | "partial" | "failed"
+    extractor: str = "text"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "total_pages": int(self.total_pages),
+            "processed_pages": int(self.processed_pages),
+            "ocr_pages": list(self.ocr_pages),
+            "failed_pages": list(self.failed_pages),
+            "warnings": list(self.warnings),
+            "status": str(self.status),
+            "extractor": str(self.extractor),
+            "char_count": len(self.text or ""),
+        }
+
+
+def _run_local_ocr_page(fitz_page: Any) -> str:
+    """Runs strictly local Tesseract OCR on a PyMuPDF page image (zero network)."""
+    try:
+        import io
+        import pytesseract  # type: ignore[import-not-found]
+        from PIL import Image  # type: ignore[import-not-found]
+
+        pix = fitz_page.get_pixmap(dpi=180)
+        img = Image.open(io.BytesIO(pix.tobytes("png")))
+        try:
+            return (pytesseract.image_to_string(img, lang="vie+eng") or "").strip()
+        except Exception:
+            return (pytesseract.image_to_string(img) or "").strip()
+    except Exception:
+        return ""
+
+
+def extract_pdf_report(
+    fpath: Path,
+    cancel_event: Any = None,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> ExtractionReport:
+    """Extracts all pages from `.pdf` using local `pypdf` + `pymupdf` + local OCR fallback,
+    producing an explicit completeness report without silently dropping unreadable pages."""
     warnings: List[str] = []
     parts: List[str] = []
-    empty_pages: List[int] = []
+    ocr_pages: List[int] = []
+    failed_pages: List[int] = []
     total_pages = 0
+    extractor = "pypdf"
     fitz_doc = None
     try:
         import pymupdf  # type: ignore[import-not-found]
@@ -507,40 +646,62 @@ def extract_pdf_text(fpath: Path) -> Tuple[str, List[str]]:
         fitz_doc = None
 
     try:
-        from pypdf import PdfReader
+        from pypdf import PdfReader  # type: ignore[import-not-found]
         reader = PdfReader(str(fpath))
         total_pages = len(reader.pages)
         for idx, page in enumerate(reader.pages, 1):
-            txt = (page.extract_text() or "").strip()
-            if len(txt) < 15 and fitz_doc is not None and idx - 1 < len(fitz_doc):
-                txt_fitz = (fitz_doc[idx - 1].get_text("text") or "").strip()
-                if len(txt_fitz) > len(txt):
-                    txt = txt_fitz
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Tác vụ đọc tài liệu đã bị hủy.")
+            txt = ""
+            try:
+                txt = (page.extract_text() or "").strip()
+            except Exception:
+                txt = ""
             if len(txt) < 15 and fitz_doc is not None and idx - 1 < len(fitz_doc):
                 try:
-                    import io
-                    import pytesseract  # type: ignore[import-not-found]
-                    from PIL import Image  # type: ignore[import-not-found]
-                    pix = fitz_doc[idx - 1].get_pixmap(dpi=180)
-                    img = Image.open(io.BytesIO(pix.tobytes("png")))
-                    ocr_txt = (pytesseract.image_to_string(img, lang="vie+eng") or "").strip()
-                    if len(ocr_txt) > len(txt):
-                        txt = ocr_txt
+                    txt_fitz = (fitz_doc[idx - 1].get_text("text") or "").strip()
+                    if len(txt_fitz) > len(txt):
+                        txt = txt_fitz
+                        extractor = "pypdf+pymupdf"
                 except Exception:
                     pass
+            if len(txt) < 15 and fitz_doc is not None and idx - 1 < len(fitz_doc):
+                ocr_txt = _run_local_ocr_page(fitz_doc[idx - 1])
+                if len(ocr_txt) > len(txt):
+                    txt = ocr_txt
+                    ocr_pages.append(idx)
+                    extractor = "pypdf+local_ocr"
             if txt:
                 parts.append(f"=== PAGE {idx} ===\n{txt}")
             else:
-                empty_pages.append(idx)
+                failed_pages.append(idx)
+            if progress_cb is not None and (idx == 1 or idx == total_pages or idx % 5 == 0):
+                progress_cb(idx, max(1, total_pages))
+    except InterruptedError:
+        raise
     except Exception:
         if fitz_doc is not None:
+            extractor = "pymupdf"
             total_pages = len(fitz_doc)
+            parts.clear()
+            ocr_pages.clear()
+            failed_pages.clear()
             for idx, page in enumerate(fitz_doc, 1):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Tác vụ đọc tài liệu đã bị hủy.")
                 txt = (page.get_text("text") or "").strip()
+                if len(txt) < 15:
+                    ocr_txt = _run_local_ocr_page(page)
+                    if len(ocr_txt) > len(txt):
+                        txt = ocr_txt
+                        ocr_pages.append(idx)
+                        extractor = "pymupdf+local_ocr"
                 if txt:
                     parts.append(f"=== PAGE {idx} ===\n{txt}")
                 else:
-                    empty_pages.append(idx)
+                    failed_pages.append(idx)
+                if progress_cb is not None and (idx == 1 or idx == total_pages or idx % 5 == 0):
+                    progress_cb(idx, max(1, total_pages))
         else:
             raise
     finally:
@@ -550,30 +711,108 @@ def extract_pdf_text(fpath: Path) -> Tuple[str, List[str]]:
             except Exception:
                 pass
 
-    if empty_pages:
-        preview = ", ".join(str(p) for p in empty_pages[:8])
-        suffix = "..." if len(empty_pages) > 8 else ""
+    processed_pages = len(parts)
+    if failed_pages:
+        preview = ", ".join(str(p) for p in failed_pages[:10])
+        suffix = "..." if len(failed_pages) > 10 else ""
         warnings.append(
-            f"Phát hiện {len(empty_pages)}/{max(1, total_pages)} trang PDF không trích xuất được văn bản "
-            f"(trang {preview}{suffix} — có thể là ảnh scan chưa có OCR)."
+            f"Phát hiện {len(failed_pages)}/{max(1, total_pages)} trang PDF không trích xuất được văn bản "
+            f"(trang {preview}{suffix} — có thể là trang trắng hoặc ảnh scan chưa cài OCR nội bộ)."
         )
-    return "\n\n".join(parts), warnings
+    if ocr_pages:
+        warnings.append(f"Đã dùng OCR nội bộ cho {len(ocr_pages)} trang PDF dạng ảnh.")
+
+    if processed_pages == 0:
+        status = "failed"
+    elif failed_pages:
+        status = "partial"
+    else:
+        status = "ready"
+
+    return ExtractionReport(
+        text=unicodedata.normalize("NFC", "\n\n".join(parts)),
+        warnings=warnings,
+        total_pages=max(1, total_pages),
+        processed_pages=processed_pages,
+        ocr_pages=ocr_pages,
+        failed_pages=failed_pages,
+        status=status,
+        extractor=extractor,
+    )
 
 
-def extract_file_text_with_warnings(fpath: Path) -> Tuple[str, List[str]]:
-    """Extracts text + warnings from `.pdf`, `.docx`, `.doc`, `.txt`, `.md`, `.json`, `.csv`."""
+def extract_pdf_text(fpath: Path) -> Tuple[str, List[str]]:
+    """Extracts page-marked text from `.pdf` using `pypdf` with optional `pymupdf`/OCR fallback."""
+    rep = extract_pdf_report(fpath)
+    return rep.text, rep.warnings
+
+
+def extract_file_report(
+    fpath: Path,
+    cancel_event: Any = None,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> ExtractionReport:
+    """Extracts text + completeness report from `.pdf`, `.docx`, `.doc`, `.txt`, `.md`, `.json`, `.csv`."""
     ext = fpath.suffix.lower()
     if ext == ".pdf":
-        return extract_pdf_text(fpath)
+        return extract_pdf_report(fpath, cancel_event=cancel_event, progress_cb=progress_cb)
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Tác vụ đọc tài liệu đã bị hủy.")
     if ext == ".docx":
-        return extract_docx_text(fpath)
+        txt, warns = extract_docx_text(fpath)
+        if progress_cb is not None:
+            progress_cb(1, 1)
+        return ExtractionReport(
+            text=txt,
+            warnings=warns,
+            total_pages=1,
+            processed_pages=1 if txt.strip() else 0,
+            status="ready" if txt.strip() else "failed",
+            extractor="docx",
+        )
     if ext == ".doc":
-        return extract_doc_text(fpath)
+        txt, warns = extract_doc_text(fpath)
+        if progress_cb is not None:
+            progress_cb(1, 1)
+        return ExtractionReport(
+            text=txt,
+            warnings=warns,
+            total_pages=1,
+            processed_pages=1 if txt.strip() else 0,
+            status="ready" if txt.strip() else "failed",
+            extractor="doc",
+        )
     if ext == ".json":
         raw = read_text_smart(fpath)
         try:
             obj = json.loads(raw)
-            return json.dumps(obj, indent=2, ensure_ascii=False), []
+            txt = json.dumps(obj, indent=2, ensure_ascii=False)
         except Exception:
-            return raw, []
-    return read_text_smart(fpath), []
+            txt = raw
+        if progress_cb is not None:
+            progress_cb(1, 1)
+        return ExtractionReport(
+            text=txt,
+            warnings=[],
+            total_pages=1,
+            processed_pages=1 if txt.strip() else 0,
+            status="ready" if txt.strip() else "failed",
+            extractor="json",
+        )
+    txt = read_text_smart(fpath)
+    if progress_cb is not None:
+        progress_cb(1, 1)
+    return ExtractionReport(
+        text=txt,
+        warnings=[],
+        total_pages=1,
+        processed_pages=1 if txt.strip() else 0,
+        status="ready" if txt.strip() else "failed",
+        extractor=ext.lstrip(".") or "text",
+    )
+
+
+def extract_file_text_with_warnings(fpath: Path) -> Tuple[str, List[str]]:
+    """Extracts text + warnings from `.pdf`, `.docx`, `.doc`, `.txt`, `.md`, `.json`, `.csv`."""
+    rep = extract_file_report(fpath)
+    return rep.text, rep.warnings

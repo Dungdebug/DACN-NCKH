@@ -115,12 +115,6 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         ):
             return True
         return False
-        s = p.lstrip()
-        return bool(
-            re.match(r"^[-*•+]\s+", s)
-            or re.match(r"^\d+[\.\)]\s+", s)
-            or re.match(r"^[a-zA-Z]\)\s+", s)
-        )
 
     @staticmethod
     def _is_list_or_continuation(p: str) -> bool:
@@ -212,8 +206,12 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 # Skip page-bottom footnotes without aborting cross-page continuation
                 break
             if cls._is_new_block_boundary(nxt):
+                if len(collected) == 1 and len(collected[0].strip()) < 90 and ":" not in collected[0]:
+                    return None
                 return "\n\n".join(collected)
             if total_chars + len(nxt) > BLOCK_MAX_CHARS:
+                if len(collected) == 1 and len(collected[0].strip()) < 90 and ":" not in collected[0]:
+                    return None
                 return "\n\n".join(collected)
             collected.append(nxt)
             total_chars += len(nxt)
@@ -239,6 +237,8 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             if hit_hard_boundary:
                 break
 
+        if len(collected) == 1 and len(collected[0].strip()) < 90 and ":" not in collected[0]:
+            return None
         return "\n\n".join(collected)
 
     @classmethod
@@ -447,8 +447,21 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             )
 
         is_chapter_overview = bool((extra or {}).get("is_chapter_overview")) or bool(primary.get("is_section_exact"))
+        detail_level = str((extra or {}).get("detail_level") or "detailed").strip().lower()
+        is_concise = detail_level == "concise"
+        contradictions = list((extra or {}).get("contradictions") or [])
+
+        def _append_contradiction_block() -> None:
+            if not contradictions:
+                return
+            warn_lines = []
+            for item in contradictions[:3]:
+                warn_lines.append(
+                    f"- **{item.get('detail', 'Mâu thuẫn thông tin')}**: `{item.get('source_a', '')}` ↔ `{item.get('source_b', '')}`"
+                )
+            parts.append("### Cảnh báo mâu thuẫn giữa các nguồn tài liệu\n" + "\n".join(warn_lines))
+
         if is_chapter_overview:
-            # Group chunks by (doc_name, section) so identical section headers are never repeated
             grouped: List[Tuple[str, str, List[Dict[str, Any]]]] = []
             group_idx: Dict[Tuple[str, str], int] = {}
             for c in citations:
@@ -462,23 +475,31 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             for doc_name, sec_title, sec_cits in grouped:
                 sec_bullets: List[str] = []
                 for c in sec_cits:
-                    # Extract ALL non-caption, non-heading paragraphs in original order for complete section coverage
                     paras = [p for p in self._split_paragraphs(c["text"]) if not p.startswith("#")]
                     unique_paras = _filter_unique(paras)
+                    if is_concise:
+                        unique_paras = unique_paras[:2]
                     for up in unique_paras:
                         cleaned_p = re.sub(r"^[-*•]\s+", "", up).strip()
                         sec_bullets.append(f"- {cleaned_p} `[{c['index']}]`")
                 if sec_bullets:
                     short_doc = doc_name.split(" (")[0]
                     sec_label = sec_cits[0].get("section_path") or sec_title
-                    pg = sec_cits[0].get("page_number")
-                    pg_tag = f" • Trang {pg}" if pg else ""
+                    p_starts = [p for c in sec_cits for p in (c.get("page_start"), c.get("page_number")) if p]
+                    p_ends = [p for c in sec_cits for p in (c.get("page_end"), c.get("page_number")) if p]
+                    if p_starts and p_ends and min(p_starts) != max(p_ends):
+                        pg_tag = f" • Trang {min(p_starts)}–{max(p_ends)}"
+                    elif p_starts:
+                        pg_tag = f" • Trang {min(p_starts)}"
+                    else:
+                        pg_tag = ""
                     parts.append(f"### {sec_label} (*{short_doc}{pg_tag}*)")
                     parts.append("\n".join(sec_bullets))
 
             if len(parts) <= 1:
                 return _empty_section_result()
 
+            _append_contradiction_block()
             if primary.get("token_budget_fallback"):
                 parts.append(
                     f"> *Ghi chú: Chương/mục vượt quá ngân sách token, hệ thống tự động tổng hợp từ **tóm tắt Mức 2 (Section Memory)** của **{len(citations)} mục**. Bấm vào thẻ nguồn bên dưới để xem nguyên văn.*"
@@ -495,8 +516,6 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         matched_docs = list(dict.fromkeys(c["doc_name"] for c in citations))
         is_compare = bool((extra or {}).get("is_compare"))
 
-        # Check if primary (or secondary) citation contains an exact named block matching the query
-        # (Skip single-doc early return when comparing across >= 2 documents!)
         exact_para = None
         exact_cit = primary
         if not (is_compare and len(matched_docs) >= 2):
@@ -525,9 +544,11 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             pg_tag = f" • Trang {pg}" if pg else ""
             parts.append(f"### {exact_cit['section']} (*{exact_cit['doc_name'].split(' (')[0]}{pg_tag}*) `[{exact_cit['index']}]`")
             parts.append(exact_para)
-            followups = self._generate_followup_questions(query, citations, exclude_text=exact_para)
-            if followups:
-                parts.append("### Gợi ý câu hỏi tiếp theo\n" + "\n".join(followups))
+            _append_contradiction_block()
+            if not is_concise:
+                followups = self._generate_followup_questions(query, citations, exclude_text=exact_para)
+                if followups:
+                    parts.append("### Gợi ý câu hỏi tiếp theo\n" + "\n".join(followups))
             parts.append(
                 f"> *Ghi chú: Trích xuất chính xác và đầy đủ nội dung phù hợp nhất từ tài liệu (độ khớp **{exact_cit['relevance_pct']}%**). Bấm vào thẻ nguồn bên dưới để xem nguyên văn.*"
             )
@@ -536,12 +557,12 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 engine_name="Structured Extractive Synthesizer",
             )
 
-        lead_sents = _filter_unique(self.extract_best_sentences(primary["text"], q_tokens, max_items=3))
+        lead_sents = _filter_unique(self.extract_best_sentences(primary["text"], q_tokens, max_items=2 if is_concise else 3))
         if lead_sents:
             parts.append(f"### Tóm tắt chính `[{primary['index']}]`")
             parts.append(" ".join(lead_sents))
 
-        max_cits = min(15, max(5, 2 * len(matched_docs)))
+        max_cits = 3 if is_concise else min(15, max(5, 2 * len(matched_docs)))
         detail_bullets: List[str] = []
         seen_sections: set = set()
         if is_compare and len(matched_docs) >= 2:
@@ -605,9 +626,11 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         if len(parts) <= 1:
             return _empty_section_result()
 
-        followups = self._generate_followup_questions(query, citations, exclude_text=" ".join(lead_sents))
-        if followups:
-            parts.append("### Gợi ý câu hỏi tiếp theo\n" + "\n".join(followups))
+        _append_contradiction_block()
+        if not is_concise:
+            followups = self._generate_followup_questions(query, citations, exclude_text=" ".join(lead_sents))
+            if followups:
+                parts.append("### Gợi ý câu hỏi tiếp theo\n" + "\n".join(followups))
         parts.append(
             f"> *Ghi chú: Câu trả lời được tổng hợp hoàn toàn từ **{len(citations)} đoạn trích** trong kho tài liệu "
             f"(độ khớp cao nhất: **{primary['relevance_pct']}%**). Bấm vào các thẻ nguồn bên dưới để xem nguyên văn.*"

@@ -44,11 +44,54 @@ _STOP_ENTITIES = frozenset({
 
 _PRONOUN_CUES_VI_EN = (
     "phuong phap nay", "cach nay", "mo hinh nay", "thuat toan nay", "he thong nay",
+    "khai niem nay", "van de nay", "doi tuong nay", "hoc thuyet nay", "quy luat nay",
     "phan nay", "phan do", "phan tren", "muc do", "muc nay", "cai do", "cai nay",
-    "no ", "chung ", "chi tiet hon", "noi ro hon", "giai thich them", "con ",
-    "uu diem", "nhuoc diem", "han che", "this method", "this model", "that section",
-    "above", "its ", "it ", "they ", "explain more", "more detail",
+    "vua neu", "vua roi", "ke tren", "o tren", "nhu tren",
+    " no ", " chung ", "uu diem cua no", "nhuoc diem cua no", "han che cua no",
+    "this method", "this model", "that section", "this concept",
+    "above", " its ", " it ", " they ",
 )
+
+_PREV_ANSWER_CUES_VI_EN = (
+    "cau tra loi tren", "y tren", "y vua roi", "phan vua tra loi",
+    "chi tiet hon", "noi ro hon", "giai thich them", "giai thich ro hon",
+    "phan tich sau hon", "cho vi du", "vi du cu the", "tom tat lai",
+    "con uu diem", "con nhuoc diem", "con han che", "con mat thu hai",
+    "explain more", "more detail", "elaborate", "give an example",
+)
+
+_DOC_SPAN_CUES_VI_EN = (
+    "doan nay", "phan nay", "muc nay", "chuong nay", "trang nay",
+    "doan dang chon", "doan boi den", "this section", "this paragraph", "highlighted",
+)
+
+_TOPIC_SHIFT_CUES_VI_EN = (
+    "chuyen sang", "sang chu de", "bo qua phan tren", "mot cau hoi khac",
+    "cau hoi khac", "hoi ve chu de khac", "switch to", "another question", "new topic",
+)
+
+_SUBJECT_PREFIX_RE = re.compile(
+    r"^\s*(?:hãy\s+|hay\s+|vui\s+lòng\s+|xin\s+|cho\s+(?:tôi|mình|em|ta)\s+(?:hỏi|biết)\s+|"
+    r"trình\s+bày\s+(?:về\s+)?|nêu\s+(?:rõ\s+)?|giải\s+thích\s+(?:về\s+)?|phân\s+tích\s+(?:về\s+)?|"
+    r"tóm\s+tắt\s+(?:về\s+)?|cho\s+biết\s+(?:về\s+)?|hỏi\s+(?:về\s+)?)+",
+    flags=re.IGNORECASE,
+)
+
+_SUBJECT_SUFFIX_RE = re.compile(
+    r"\s*(?:là\s+gì|la\s+gi|là\s+như\s+thế\s+nào|như\s+thế\s+nào|nhu\s+the\s+nao|"
+    r"gồm\s+những\s+(?:gì|mặt\s+nào|phần\s+nào|nội\s+dung\s+nào|yếu\s+tố\s+nào)|"
+    r"bao\s+gồm\s+những\s+gì|có\s+(?:những\s+)?(?:đặc\s+điểm|ưu\s+điểm|nhược\s+điểm|vai\s+trò|tác\s+dụng|ý\s+nghĩa|chức\s+năng)\s+(?:gì|nào)|"
+    r"được\s+(?:hiểu|định\s+nghĩa|chia|phân\s+loại)\s+như\s+thế\s+nào|có\s+nghĩa\s+là\s+gì|"
+    r"ra\s+đời\s+(?:khi\s+nào|trong\s+điều\s+kiện\s+nào)|ở\s+đâu|khi\s+nào|tại\s+sao|vì\s+sao|"
+    r"what\s+is|how\s+does|why\s+is)\b.*$",
+    flags=re.IGNORECASE,
+)
+
+_FILLER_SUBJECT_WORDS = frozenset({
+    "no", "chung", "cai", "nay", "do", "kia", "tren", "duoi", "day", "gi", "nao",
+    "sao", "dau", "them", "nua", "tiep", "het", "tat", "ca", "it", "they", "this", "that",
+    "uu", "diem", "nhuoc", "han", "che", "chi", "tiet", "hon", "ro", "vi", "du",
+})
 
 
 @dataclass
@@ -87,31 +130,55 @@ class DocumentMemoryNode:
 
 
 class QueryUnderstanding:
-    """Lightweight NLP query analyzer: intent, entities, keywords, pronoun/follow-up detection."""
+    """Lightweight NLP query analyzer: intent, Vietnamese subject, entities, keywords, context class."""
+
+    @staticmethod
+    def extract_vietnamese_subject(text: str) -> str:
+        """Extracts a clean Vietnamese/English subject phrase even when lowercase."""
+        q = re.sub(r"\s+", " ", (text or "").strip()).strip(" ?!.,;:")
+        if not q:
+            return ""
+        cleaned = _SUBJECT_PREFIX_RE.sub("", q).strip(" ?!.,;:")
+        cleaned = _SUBJECT_SUFFIX_RE.sub("", cleaned).strip(" ?!.,;:")
+        if not cleaned or len(cleaned) < 2:
+            return ""
+        toks = _tokenize_simple(cleaned)
+        meaningful = [t for t in toks if t not in _FILLER_SUBJECT_WORDS]
+        if not meaningful or len(toks) > 12:
+            return ""
+        return cleaned
 
     @staticmethod
     def extract_entities(text: str) -> List[str]:
         if not text:
             return []
         entities: List[str] = []
-        # Match acronyms / technical names (HOPE, Struct-HOPE, SA-CMS, BM25, Titans, React, Spring Boot)
         for m in re.finditer(r"\b(?:[A-Z][A-Za-z0-9\-]{1,24}|[A-Z]{2,}[0-9\-]*)\b", text):
             cand = m.group(0).strip(".,:;!?()")
             if len(cand) >= 2 and cand not in _STOP_ENTITIES and not cand.isdigit():
                 if cand not in entities:
                     entities.append(cand)
-        # Match explicit Vietnamese/English quoted terms
         for m in re.finditer(r"[\"']([^\"']{2,40})[\"']", text):
             q_term = m.group(1).strip()
             if q_term and q_term not in entities:
                 entities.append(q_term)
+        subj = QueryUnderstanding.extract_vietnamese_subject(text)
+        if subj:
+            subj_norm = _strip_accents(subj.lower())
+            if not any(_strip_accents(e.lower()) == subj_norm for e in entities):
+                if entities and subj_norm.startswith(_strip_accents(entities[0].lower()) + " "):
+                    entities[0] = subj
+                else:
+                    entities.append(subj)
         return entities[:10]
 
     @classmethod
     def analyze(cls, query: str) -> Dict[str, Any]:
         q = (query or "").strip()
         norm_q = _strip_accents(q.lower())
+        padded_norm = f" {norm_q} "
         tokens = _tokenize_simple(q)
+        subject = cls.extract_vietnamese_subject(q)
         entities = cls.extract_entities(q)
 
         is_compare = any(kw in norm_q for kw in ("so sanh", "khac nhau", "giong nhau", "compare", "vs", "versus", "hon gi"))
@@ -141,8 +208,23 @@ class QueryUnderstanding:
             intent = "lookup"
             cms_weight_mode = "detail"
 
-        has_pronoun_ref = any(cue in norm_q for cue in _PRONOUN_CUES_VI_EN)
-        is_short_followup = len(tokens) <= 5 or has_pronoun_ref
+        has_pronoun_ref = any(cue in padded_norm for cue in _PRONOUN_CUES_VI_EN)
+        has_prev_answer_ref = any(cue in norm_q for cue in _PREV_ANSWER_CUES_VI_EN)
+        has_doc_span_ref = any(cue in norm_q for cue in _DOC_SPAN_CUES_VI_EN)
+        has_topic_shift_cue = any(cue in norm_q for cue in _TOPIC_SHIFT_CUES_VI_EN)
+        has_explicit_section = bool(re.search(r"\b(?:chuong|muc|phan|chapter|section|trang|page)\s+[0-9ivx]+", norm_q))
+
+        subj_meaningful = [t for t in _tokenize_simple(subject) if t not in _FILLER_SUBJECT_WORDS] if subject else []
+        has_standalone_subject = bool(
+            (len(subj_meaningful) >= 2 and not has_pronoun_ref)
+            or (len(subj_meaningful) == 1 and len(subj_meaningful[0]) >= 4 and not has_pronoun_ref and not has_prev_answer_ref)
+            or has_explicit_section
+        )
+
+        is_followup = bool(
+            (has_pronoun_ref or has_prev_answer_ref or (not has_standalone_subject and len(tokens) <= 4))
+            and not has_topic_shift_cue
+        )
 
         return {
             "raw_query": q,
@@ -150,9 +232,14 @@ class QueryUnderstanding:
             "intent": intent,
             "cms_weight_mode": cms_weight_mode,
             "tokens": tokens,
+            "subject": subject,
             "entities": entities,
             "has_pronoun_ref": has_pronoun_ref,
-            "is_followup": is_short_followup,
+            "has_prev_answer_ref": has_prev_answer_ref,
+            "has_doc_span_ref": has_doc_span_ref,
+            "has_topic_shift_cue": has_topic_shift_cue,
+            "has_standalone_subject": has_standalone_subject,
+            "is_followup": is_followup,
             "is_compare": is_compare,
             "is_overview": is_overview,
             "is_section_list": is_section_list,
@@ -175,10 +262,32 @@ def compute_dynamic_weights(cms_weight_mode: str) -> Dict[str, float]:
 
 class ContextResolver:
     """
-    Resolves pronouns and implicit references using ConversationMemory + UserContextMemory.
-    If reference is genuinely ambiguous (e.g. >= 2 competing entities in previous turn),
-    flags `clarification_needed` instead of guessing.
+    Classifies conversation context into 5 explicit types and resolves pronouns/implicit references
+    using ConversationMemory + UserContextMemory + UI Context:
+      1. `doc_span_ref`     : refers to highlighted text / active section in UI
+      2. `topic_shift`      : user switches to a new unrelated topic (strictly no old context bleed)
+      3. `new_topic`        : standalone question with its own subject
+      4. `prev_answer_ref`  : asks to elaborate/clarify the previous answer
+      5. `pronoun_followup` : uses pronouns/demonstratives referring to a prior entity/subject
     """
+
+    @staticmethod
+    def _extract_compare_targets(prev_query: str) -> List[str]:
+        norm = _strip_accents(prev_query.lower())
+        if not any(kw in norm for kw in ("so sanh", "khac nhau", "giong nhau", " vs ", "versus", "compare")):
+            return []
+        m = re.search(
+            r"(?:so\s+sánh|so\s+sanh|khác\s+nhau\s+giữa|giống\s+nhau\s+giữa|compare)\s+(.+?)\s+(?:và|với|vs\.?|versus|and)\s+(.+?)(?:[?!.,]|$)",
+            prev_query,
+            flags=re.IGNORECASE,
+        )
+        if m:
+            a = _SUBJECT_SUFFIX_RE.sub("", m.group(1)).strip(" ?!.,;:")
+            b = _SUBJECT_SUFFIX_RE.sub("", m.group(2)).strip(" ?!.,;:")
+            if len(a) >= 2 and len(b) >= 2:
+                return [a, b]
+        ents = QueryUnderstanding.extract_entities(prev_query)
+        return ents[:3] if len(ents) >= 2 else []
 
     @classmethod
     def resolve(
@@ -192,35 +301,61 @@ class ContextResolver:
         qa = QueryUnderstanding.analyze(query)
         q = qa["raw_query"]
 
-        # UI Context awareness: if user highlighted text or is viewing a specific section
         ui_selected = str((ui_context or {}).get("selected_text") or "").strip()
         ui_section = str((ui_context or {}).get("active_section") or "").strip()
-        if qa["has_pronoun_ref"] and (ui_selected or ui_section):
+        if (qa["has_doc_span_ref"] or qa["has_pronoun_ref"]) and (ui_selected or ui_section):
             ui_anchor = ui_selected[:120] if ui_selected else ui_section
             return {
                 "resolved_query": f"{q} ({ui_anchor})",
+                "context_type": "doc_span_ref",
                 "was_contextualized": True,
                 "clarification_needed": False,
                 "clarification_question": "",
                 "resolved_entity": ui_section or ui_selected[:40],
-                "analysis": qa,
-            }
-        if not qa["is_followup"] or (qa["entities"] and not qa["has_pronoun_ref"]):
-            return {
-                "resolved_query": q,
-                "was_contextualized": False,
-                "clarification_needed": False,
-                "clarification_question": "",
-                "resolved_entity": qa["entities"][0] if qa["entities"] else "",
+                "subject": qa["subject"],
                 "analysis": qa,
             }
 
-        # Collect recent entities from conv_state and recent history (user + assistant)
+        prev_topic = str((conv_state or {}).get("active_topic") or "").strip()
+        prev_topic_toks = set(_tokenize_simple(prev_topic))
+        curr_toks = set(qa["tokens"])
+
+        if qa["has_topic_shift_cue"]:
+            return {
+                "resolved_query": q,
+                "context_type": "topic_shift",
+                "was_contextualized": False,
+                "clarification_needed": False,
+                "clarification_question": "",
+                "resolved_entity": qa["subject"] or (qa["entities"][0] if qa["entities"] else ""),
+                "subject": qa["subject"],
+                "analysis": qa,
+            }
+
+        if not qa["is_followup"]:
+            is_shift = bool(
+                prev_topic_toks
+                and curr_toks
+                and len(prev_topic_toks & curr_toks) == 0
+                and qa["has_standalone_subject"]
+            )
+            return {
+                "resolved_query": q,
+                "context_type": "topic_shift" if is_shift else "new_topic",
+                "was_contextualized": False,
+                "clarification_needed": False,
+                "clarification_question": "",
+                "resolved_entity": qa["subject"] or (qa["entities"][0] if qa["entities"] else ""),
+                "subject": qa["subject"],
+                "analysis": qa,
+            }
+
         candidates: List[str] = []
         if conv_state:
             for e in conv_state.get("entities") or []:
-                if e not in candidates:
-                    candidates.append(e)
+                es = str(e).strip()
+                if es and es not in candidates:
+                    candidates.append(es)
 
         prev_user_queries: List[str] = []
         if history:
@@ -230,41 +365,47 @@ class ContextResolver:
                     continue
                 if m.get("role") == "user":
                     prev_user_queries.append(content)
+                    subj = QueryUnderstanding.extract_vietnamese_subject(content)
+                    if subj and subj not in candidates:
+                        candidates.insert(0, subj)
                 for e in QueryUnderstanding.extract_entities(content):
                     if e not in candidates:
                         candidates.append(e)
 
-        # Ambiguity check: user uses singular demonstrative ("phương pháp này", "cái này", "nó")
-        # right after a turn comparing >= 2 distinct entities (and hasn't named one yet)
         singular_demo = any(
             cue in qa["norm_query"]
-            for cue in ("phuong phap nay", "mo hinh nay", "thuat toan nay", "cach nay", "cai nay", "this method", "this model")
+            for cue in (
+                "phuong phap nay", "mo hinh nay", "thuat toan nay", "cach nay",
+                "cai nay", "cai do", "khai niem nay", "doi tuong nay",
+                "this method", "this model", "this concept",
+            )
         )
-        if singular_demo and not qa["entities"] and prev_user_queries:
-            last_u_ents = QueryUnderstanding.extract_entities(prev_user_queries[0])
-            last_u_norm = _strip_accents(prev_user_queries[0].lower())
-            if len(last_u_ents) >= 2 and ("so sanh" in last_u_norm or "vs" in last_u_norm or "compare" in last_u_norm):
-                opts = ", ".join(f"**{e}**" for e in last_u_ents[:3])
+        if singular_demo and not qa["has_standalone_subject"] and prev_user_queries:
+            comp_targets = cls._extract_compare_targets(prev_user_queries[0])
+            if len(comp_targets) >= 2:
+                opts = ", ".join(f"**{e}**" for e in comp_targets[:3])
                 return {
                     "resolved_query": q,
+                    "context_type": "pronoun_followup",
                     "was_contextualized": False,
                     "clarification_needed": True,
                     "clarification_question": (
                         f"Trong lượt trước bạn có nhắc đến {opts}. "
-                        f"Bạn muốn hỏi về đối tượng nào trong số đó để mình tra cứu chính xác?"
+                        f"Bạn muốn hỏi về đối tượng nào trong số đó để hệ thống tra cứu chính xác?"
                     ),
                     "resolved_entity": "",
+                    "subject": qa["subject"],
                     "analysis": qa,
                 }
 
-        # Resolve using top candidate entity or active topic / previous user query keywords
         anchor_parts: List[str] = []
         resolved_entity = ""
-        if candidates and not qa["entities"]:
+        if candidates and not qa["has_standalone_subject"]:
             resolved_entity = candidates[0]
             anchor_parts.append(resolved_entity)
-        elif conv_state and conv_state.get("active_topic"):
-            anchor_parts.append(str(conv_state["active_topic"]))
+        elif prev_topic:
+            resolved_entity = prev_topic
+            anchor_parts.append(prev_topic)
 
         if not anchor_parts and prev_user_queries:
             q_tok_set = set(qa["tokens"])
@@ -275,23 +416,29 @@ class ContextResolver:
         if not anchor_parts and user_ctx and user_ctx.get("working_terms"):
             anchor_parts.append(" ".join(user_ctx["working_terms"][:4]))
 
+        context_type = "prev_answer_ref" if qa["has_prev_answer_ref"] else "pronoun_followup"
+
         if not anchor_parts:
             return {
                 "resolved_query": q,
+                "context_type": "new_topic",
                 "was_contextualized": False,
                 "clarification_needed": False,
                 "clarification_question": "",
                 "resolved_entity": "",
+                "subject": qa["subject"],
                 "analysis": qa,
             }
 
         anchor = " ".join(anchor_parts).strip()
         return {
             "resolved_query": f"{q} ({anchor})",
+            "context_type": context_type,
             "was_contextualized": True,
             "clarification_needed": False,
             "clarification_question": "",
             "resolved_entity": resolved_entity,
+            "subject": qa["subject"] or resolved_entity,
             "analysis": qa,
         }
 

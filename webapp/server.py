@@ -14,14 +14,18 @@ Endpoints:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import asyncio
 import json
 import os
+import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,7 +41,6 @@ from webapp.storage import SQLiteStorageL0
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 GOOGLE_CLIENT_ID = os.environ.get(
-    
 ).strip()
 
 app = FastAPI(title="Nested Learning Document Q&A Chatbot", version="1.0.0")
@@ -51,9 +54,24 @@ app.add_middleware(
 engine = DocumentRAGEngine(workspace_root=WORKSPACE_ROOT)
 storage_l0 = SQLiteStorageL0(WORKSPACE_ROOT / "webapp" / "data" / "storage_l0.sqlite3")
 _HEAVY_SEM = asyncio.Semaphore(2)
+_INGEST_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sa_cms_ingest")
+_INGEST_CANCEL_EVENTS: Dict[str, threading.Event] = {}
+_INGEST_LOCK = threading.Lock()
 _HW_INFO_CACHE: Optional[Dict[str, Any]] = None
-_NET_CACHE_VAL: bool = True
+_NET_CACHE_VAL: bool = False
 _NET_CACHE_TS: float = 0.0
+
+
+@app.on_event("shutdown")
+def _on_shutdown() -> None:
+    try:
+        _INGEST_POOL.shutdown(wait=False, cancel_futures=True)
+    except Exception:
+        pass
+    try:
+        engine.vector_store.close()
+    except Exception:
+        pass
 
 
 def _get_hw_info() -> Dict[str, Any]:
@@ -135,10 +153,28 @@ class ChatRequest(BaseModel):
     mode: str = "hybrid_sa_cms"  # "pure_sa_cms" | "hybrid_sa_cms"
     top_k: int = 5
     active_doc_ids: Optional[List[str]] = None
-    allow_online: bool = False  # Air-Gap Privacy default (NĐ 13/2023/NĐ-CP)
+    allow_online: bool = False  # Ignored for document Q&A (100% internal)
+    detail_level: str = "detailed"  # "concise" | "detailed"
+    use_hybrid_retrieval: Optional[bool] = None  # Toggle Hybrid Retrieval module ON/OFF for A/B comparison
+    retrieval_config: Optional[Dict[str, Any]] = None
     conversation_id: str = "default"
     snapshot_id: Optional[str] = None
     ui_context: Optional[Dict[str, Any]] = None
+
+
+class RetrievalConfigUpdateRequest(BaseModel):
+    enabled: Optional[bool] = None
+    enable_keyword: Optional[bool] = None
+    enable_bm25: Optional[bool] = None
+    enable_vector: Optional[bool] = None
+    enable_metadata: Optional[bool] = None
+    weight_keyword: Optional[float] = None
+    weight_bm25: Optional[float] = None
+    weight_vector: Optional[float] = None
+    weight_metadata: Optional[float] = None
+    rrf_k: Optional[int] = None
+    enable_reranker: Optional[bool] = None
+    enable_evidence_gate: Optional[bool] = None
 
 
 class ToggleDocRequest(BaseModel):
@@ -156,10 +192,36 @@ def serve_index():
 
 
 @app.get("/api/network/status")
-def network_status() -> Dict[str, Any]:
-    """Verifies real Internet connectivity with short cache to avoid stalling the UI."""
-    online = _check_internet_connectivity(force=False)
-    return {"online": online, "mode": "online" if online else "offline", "checked_at": round(time.time(), 2)}
+def network_status(probe: bool = False) -> Dict[str, Any]:
+    """Defaults to 100% local internal mode (zero outbound TCP sockets unless explicitly requested with ?probe=true)."""
+    if not probe:
+        return {
+            "online": False,
+            "mode": "local_internal",
+            "air_gap": True,
+            "checked_at": round(time.time(), 2),
+        }
+    online = _check_internet_connectivity(force=True)
+    return {
+        "online": online,
+        "mode": "online" if online else "local_internal",
+        "air_gap": not online,
+        "checked_at": round(time.time(), 2),
+    }
+
+
+@app.get("/api/retrieval/config")
+def get_retrieval_config() -> Dict[str, Any]:
+    """Returns current independent Hybrid Retrieval module toggles and RRF weights."""
+    return {"config": engine.hybrid_retriever.get_config()}
+
+
+@app.patch("/api/retrieval/config")
+def update_retrieval_config(body: RetrievalConfigUpdateRequest) -> Dict[str, Any]:
+    """Enables/disables Hybrid Retrieval or individual channels/weights live for A/B comparison."""
+    updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    cfg = engine.hybrid_retriever.update_config(updates)
+    return {"config": cfg.to_dict()}
 
 
 def _check_internet_connectivity(timeout_sec: float = 0.8, force: bool = False) -> bool:
@@ -197,6 +259,7 @@ def health() -> Dict[str, Any]:
         },
         "neural_bridge": engine.neural_bridge.info(),
         "memory_stats": engine.cms_memory.get_stats(),
+        "hybrid_retrieval": engine.hybrid_retriever.get_config(),
         "modes": [
             {
                 "id": "hybrid_sa_cms",
@@ -249,6 +312,123 @@ async def upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Không thể đọc tệp: {exc}")
     return {"document": rec.to_dict(), "warnings": rec.warnings, "total_chunks": len(engine.chunks)}
+
+
+def _run_ingestion_job(job_id: str, filename: str, content: bytes, cancel_event: threading.Event) -> None:
+    try:
+        if cancel_event.is_set():
+            storage_l0.update_ingestion_job(
+                job_id, status="cancelled", stage="cancelled", progress_pct=0, error="Người dùng đã hủy tác vụ."
+            )
+            return
+        storage_l0.update_ingestion_job(job_id, status="running", stage="parsing", progress_pct=15)
+
+        def _on_progress(done_pages: int, total_pages: int) -> None:
+            pct = 15 + int(65 * (done_pages / max(1, total_pages)))
+            storage_l0.update_ingestion_job(
+                job_id,
+                status="running",
+                stage="parsing",
+                progress_pct=min(80, pct),
+                total_pages=total_pages,
+                processed_pages=done_pages,
+            )
+
+        rec = engine.upload_document(
+            filename,
+            content,
+            cancel_event=cancel_event,
+            progress_cb=_on_progress,
+        )
+        final_status = rec.ingestion_status if rec.ingestion_status in ("ready", "partial", "failed") else "ready"
+        storage_l0.update_ingestion_job(
+            job_id,
+            status=final_status,
+            stage="done",
+            progress_pct=100,
+            total_pages=rec.total_pages,
+            processed_pages=rec.processed_pages,
+            failed_pages=rec.failed_pages,
+            ocr_pages=rec.ocr_pages,
+            warnings=rec.warnings,
+            doc_id=rec.doc_id,
+        )
+    except InterruptedError as exc:
+        storage_l0.update_ingestion_job(
+            job_id,
+            status="cancelled",
+            stage="cancelled",
+            error=str(exc) or "Người dùng đã hủy tác vụ.",
+        )
+    except Exception as exc:
+        storage_l0.update_ingestion_job(
+            job_id,
+            status="failed",
+            stage="failed",
+            error=str(exc),
+        )
+    finally:
+        with _INGEST_LOCK:
+            _INGEST_CANCEL_EVENTS.pop(job_id, None)
+
+
+@app.post("/api/documents/upload-async")
+async def upload_document_async(file: UploadFile = File(...)) -> Dict[str, Any]:
+    """Starts non-blocking background document parsing, chunking, and SA-CMS/Vector indexing."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Tên tệp không hợp lệ.")
+    ext = Path(file.filename).suffix.lower()
+    if ext not in SUPPORTED_UPLOAD_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Định dạng '{ext}' chưa hỗ trợ. Vui lòng chọn .pdf, .docx, .doc, .txt, .md, .json hoặc .csv.",
+        )
+    content = await file.read()
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Tệp vượt quá giới hạn 25 MB.")
+
+    job_id = f"job_{uuid.uuid4().hex[:10]}"
+    job = storage_l0.create_ingestion_job(job_id=job_id, filename=file.filename, status="queued", stage="queued", progress_pct=5)
+    cancel_ev = threading.Event()
+    with _INGEST_LOCK:
+        _INGEST_CANCEL_EVENTS[job_id] = cancel_ev
+    _INGEST_POOL.submit(_run_ingestion_job, job_id, file.filename, content, cancel_ev)
+    return {"job": job}
+
+
+@app.get("/api/jobs")
+def list_ingestion_jobs(limit: int = 20) -> Dict[str, Any]:
+    return {"jobs": storage_l0.list_ingestion_jobs(limit=max(1, min(100, limit)))}
+
+
+@app.get("/api/jobs/{job_id}")
+def get_ingestion_job(job_id: str) -> Dict[str, Any]:
+    job = storage_l0.get_ingestion_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ xử lý tài liệu.")
+    doc_dict = None
+    if job.get("doc_id") and job["doc_id"] in engine.documents:
+        doc_dict = engine.documents[job["doc_id"]].to_dict()
+    return {"job": job, "document": doc_dict, "total_chunks": len(engine.chunks)}
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_ingestion_job(job_id: str) -> Dict[str, Any]:
+    job = storage_l0.get_ingestion_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ cần hủy.")
+    with _INGEST_LOCK:
+        ev = _INGEST_CANCEL_EVENTS.get(job_id)
+        if ev is not None:
+            ev.set()
+    if job["status"] in ("queued", "running"):
+        job = storage_l0.update_ingestion_job(
+            job_id,
+            status="cancelled",
+            stage="cancelled",
+            error="Người dùng đã yêu cầu hủy tác vụ.",
+        ) or job
+    return {"job": job, "cancelled": True}
 
 
 @app.post("/api/documents/upload-batch")
@@ -698,12 +878,14 @@ def _persist_context_memory(
     from webapp.cms_memory import QueryUnderstanding
 
     qa = QueryUnderstanding.analyze(query)
+    if (res.get("telemetry") or {}).get("refused"):
+        return
     ents = list(qa.get("entities") or [])
     for e in QueryUnderstanding.extract_entities(str(res.get("answer", ""))[:600]):
         if e not in ents:
             ents.append(e)
     cits = res.get("citations") or []
-    topic = (cits[0].get("section") if cits else "") or qa.get("raw_query", "")[:80]
+    topic = (cits[0].get("section") if cits else "") or qa.get("subject") or qa.get("raw_query", "")[:80]
     if cits and cits[0].get("doc_id") and cits[0].get("section_id"):
         storage_l0.record_episodic_hit(
             doc_id=str(cits[0]["doc_id"]),
@@ -748,25 +930,30 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
         hist = storage_l0.list_chat_history(user_id=uid_local, conversation_id=req.conversation_id, limit=8)
         c_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid_local)
         u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=req.conversation_id)
+        ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=req.conversation_id)
         storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
-        # Never block local Q&A on a live TCP probe; use cached connectivity state (updated by /api/network/status)
-        eff_online = bool(req.allow_online) and (_NET_CACHE_VAL if _NET_CACHE_TS > 0.0 else True)
-        return uid_local, hist, c_state, u_ctx, eff_online
+        return uid_local, hist, c_state, u_ctx, ep_boosts
 
-    uid, history, conv_state, user_ctx, effective_online = await asyncio.to_thread(_prepare_chat)
+    uid, history, conv_state, user_ctx, ep_boosts = await asyncio.to_thread(_prepare_chat)
     async with _HEAVY_SEM:
         res = await asyncio.wait_for(
             asyncio.to_thread(
-                engine.answer_question,
-                q,
-                req.mode,
-                req.top_k,
-                req.active_doc_ids,
-                effective_online,
-                history,
-                conv_state,
-                user_ctx,
-                req.ui_context,
+                partial(
+                    engine.answer_question,
+                    query=q,
+                    mode=req.mode,
+                    top_k=req.top_k,
+                    active_doc_ids=req.active_doc_ids,
+                    allow_online=False,
+                    history=history,
+                    conv_state=conv_state,
+                    user_ctx=user_ctx,
+                    ui_context=req.ui_context,
+                    episodic_boosts=ep_boosts,
+                    detail_level=req.detail_level,
+                    use_hybrid_retrieval=req.use_hybrid_retrieval,
+                    retrieval_config=req.retrieval_config,
+                )
             ),
             timeout=120.0,
         )
@@ -798,28 +985,33 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
         hist = storage_l0.list_chat_history(user_id=uid_local, conversation_id=req.conversation_id, limit=8)
         c_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid_local)
         u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=req.conversation_id)
+        ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=req.conversation_id)
         storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
-        return uid_local, hist, c_state, u_ctx
+        return uid_local, hist, c_state, u_ctx, ep_boosts
 
-    uid, history, conv_state, user_ctx = await asyncio.to_thread(_prepare_stream)
+    uid, history, conv_state, user_ctx, ep_boosts = await asyncio.to_thread(_prepare_stream)
 
     async def event_generator():
         try:
-            # Never stall local document Q&A on a synchronous TCP probe
-            effective_online = bool(req.allow_online) and (_NET_CACHE_VAL if _NET_CACHE_TS > 0.0 else True)
             async with _HEAVY_SEM:
                 result = await asyncio.wait_for(
                     asyncio.to_thread(
-                        engine.answer_question,
-                        q,
-                        req.mode,
-                        req.top_k,
-                        req.active_doc_ids,
-                        effective_online,
-                        history,
-                        conv_state,
-                        user_ctx,
-                        req.ui_context,
+                        partial(
+                            engine.answer_question,
+                            query=q,
+                            mode=req.mode,
+                            top_k=req.top_k,
+                            active_doc_ids=req.active_doc_ids,
+                            allow_online=False,
+                            history=history,
+                            conv_state=conv_state,
+                            user_ctx=user_ctx,
+                            ui_context=req.ui_context,
+                            episodic_boosts=ep_boosts,
+                            detail_level=req.detail_level,
+                            use_hybrid_retrieval=req.use_hybrid_retrieval,
+                            retrieval_config=req.retrieval_config,
+                        )
                     ),
                     timeout=120.0,
                 )
@@ -841,7 +1033,6 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
             yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
             return
 
-        # First emit metadata (citations, gate activations, context fusion & telemetry)
         meta_payload = json.dumps(
             {
                 "type": "meta",
@@ -849,6 +1040,8 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
                 "telemetry": result["telemetry"],
                 "gate_activations": result.get("gate_activations"),
                 "context_fusion": result.get("context_fusion"),
+                "evidence_verification": result.get("evidence_verification"),
+                "resolution": result.get("resolution"),
             },
             ensure_ascii=False,
         )

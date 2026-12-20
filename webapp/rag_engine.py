@@ -28,10 +28,27 @@ import uuid
 from webapp.cms_memory import ContextFusion, ContextResolver, MultiTimescaleMemory, QueryUnderstanding, compute_dynamic_weights
 from webapp.doc_parser import (
     SUPPORTED_UPLOAD_EXTENSIONS,
+    ExtractionReport,
+    extract_file_report,
     extract_file_text_with_warnings,
     is_boilerplate_paragraph,
 )
+from webapp.evidence_verifier import EvidenceVerifier, STANDARD_REFUSAL_MESSAGE
+from webapp.hybrid_retrieval import (
+    CorpusView,
+    HybridRetrievalConfig,
+    HybridRetrievalEngine,
+    HybridRetrievalResult,
+    RetrievalRequest,
+)
 from webapp.neural_bridge import StructHopeNeuralBridge
+from webapp.section_pipeline import (
+    OutOfScopeGuard,
+    SectionPipelineConfig,
+    SectionRoutingAdapter,
+    chunk_pdf_by_headings,
+    word_safe_split,
+)
 from webapp.synthesizer import StructuredExtractiveSynthesizer
 from webapp.vector_store import LocalVectorStore
 
@@ -151,6 +168,11 @@ class DocChunk:
     start_position: int = 0
     end_position: int = 0
     embedding_id: str = ""
+    document_version: int = 1
+    section_uid: str = ""
+    title: str = ""
+    page_start: Optional[int] = None
+    page_end: Optional[int] = None
     norm_text: str = ""
     norm_section: str = ""
     section_tokens: Set[str] = field(default_factory=set)
@@ -165,6 +187,14 @@ class DocChunk:
             self.node_id = self.chunk_id
         if not self.section_id:
             self.section_id = f"{self.doc_id}::sec_{abs(hash(self.section)) % 100000}"
+        if not self.section_uid:
+            self.section_uid = self.section_id
+        if not self.title:
+            self.title = self.section
+        if self.page_start is None:
+            self.page_start = self.page_number
+        if self.page_end is None:
+            self.page_end = self.page_start
         if not self.parent_id:
             self.parent_id = self.parent_section_id or self.section_id
         if not self.section_path:
@@ -200,6 +230,11 @@ class DocumentRecord:
     updated_at: str = ""
     self_study_consolidated: bool = False
     self_study_qa_count: int = 0
+    ingestion_status: str = "ready"
+    total_pages: int = 1
+    processed_pages: int = 1
+    ocr_pages: List[int] = field(default_factory=list)
+    failed_pages: List[int] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -211,8 +246,13 @@ class DocumentRAGEngine:
     plus any user-uploaded documents (.pdf, .txt, .md, .json, .csv).
     """
 
-    def __init__(self, workspace_root: Path):
+    def __init__(
+        self,
+        workspace_root: Path,
+        section_pipeline_config: Optional[SectionPipelineConfig] = None,
+    ):
         self.root = workspace_root
+        self.section_pipeline_config = section_pipeline_config or SectionPipelineConfig()
         self.uploads_dir = self.root / "webapp" / "uploads"
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
         self._hidden_builtins_path = self.uploads_dir / ".hidden_builtins.json"
@@ -226,6 +266,10 @@ class DocumentRAGEngine:
         self._total_tokens_len: int = 0
         self.vector_store = LocalVectorStore(self.root / "webapp" / "data", dim=384)
         self.cms_memory = MultiTimescaleMemory(max_cached_docs=64)
+        self.hybrid_retriever = HybridRetrievalEngine(
+            default_config=HybridRetrievalConfig(),
+            expand_tokens_fn=lambda q, inc_ml: expand_query_tokens(q, include_ml_synonyms=inc_ml),
+        )
         self.synthesizer = StructuredExtractiveSynthesizer()
         self.neural_bridge = StructHopeNeuralBridge(self.root)
 
@@ -465,7 +509,13 @@ class DocumentRAGEngine:
         return chunks
 
     @staticmethod
-    def _chunk_plain_text(text: str, doc_id: str, doc_name: str, max_chars: int = 1200) -> List[DocChunk]:
+    def _chunk_plain_text(
+        text: str,
+        doc_id: str,
+        doc_name: str,
+        max_chars: int = 1200,
+        use_word_safe: bool = True,
+    ) -> List[DocChunk]:
         clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text).strip()
         if not clean:
             return []
@@ -479,11 +529,24 @@ class DocumentRAGEngine:
         current_sec = "Tổng quan"
         current_level = 1
         buf = ""
+        search_cursor = 0
 
         def _make_sec_path(chap: str, sec: str) -> str:
             if chap and sec and chap != sec:
                 return f"{chap} > {sec}"
             return sec or chap or "Tổng quan"
+
+        def _locate_span(piece_text: str) -> Tuple[int, int]:
+            nonlocal search_cursor
+            probe = piece_text[:48]
+            pos = clean.find(probe, search_cursor)
+            if pos == -1:
+                pos = clean.find(probe)
+            if pos == -1:
+                pos = search_cursor
+            end_pos = min(len(clean), pos + len(piece_text))
+            search_cursor = max(search_cursor, end_pos)
+            return pos, end_pos
 
         def _flush(section_title: str, content: str, chap_title: str, lvl: int) -> None:
             nonlocal idx
@@ -493,6 +556,7 @@ class DocumentRAGEngine:
             sec_path = _make_sec_path(chap_title, section_title)
             parent_sec_id = f"{doc_id}::sec_{abs(hash(chap_title)) % 100000}" if chap_title else ""
             if len(s) <= max_chars:
+                s_pos, e_pos = _locate_span(s)
                 chunks.append(DocChunk(
                     chunk_id=f"{doc_id}_{idx}",
                     doc_id=doc_id,
@@ -503,8 +567,28 @@ class DocumentRAGEngine:
                     parent_section_id=parent_sec_id,
                     level=lvl,
                     order_index=idx,
+                    start_position=s_pos,
+                    end_position=e_pos,
                 ))
                 idx += 1
+                return
+            if use_word_safe:
+                for s_off, e_off, piece in word_safe_split(s, max_chars=max_chars, overlap_chars=150):
+                    s_pos, e_pos = _locate_span(piece)
+                    chunks.append(DocChunk(
+                        chunk_id=f"{doc_id}_{idx}",
+                        doc_id=doc_id,
+                        doc_name=doc_name,
+                        section=section_title,
+                        text=piece,
+                        section_path=sec_path,
+                        parent_section_id=parent_sec_id,
+                        level=lvl,
+                        order_index=idx,
+                        start_position=s_pos,
+                        end_position=e_pos,
+                    ))
+                    idx += 1
                 return
             start = 0
             while start < len(s):
@@ -519,6 +603,7 @@ class DocumentRAGEngine:
                         end = cut
                 piece = s[start:end].strip()
                 if piece:
+                    s_pos, e_pos = _locate_span(piece)
                     chunks.append(DocChunk(
                         chunk_id=f"{doc_id}_{idx}",
                         doc_id=doc_id,
@@ -529,6 +614,8 @@ class DocumentRAGEngine:
                         parent_section_id=parent_sec_id,
                         level=lvl,
                         order_index=idx,
+                        start_position=s_pos,
+                        end_position=e_pos,
                     ))
                     idx += 1
                 if end >= len(s):
@@ -574,18 +661,29 @@ class DocumentRAGEngine:
         is_markdown: bool = False,
         is_paper_pages: bool = False,
         warnings: Optional[List[str]] = None,
+        document_version: int = 1,
+        extraction_report: Optional[ExtractionReport] = None,
     ) -> DocumentRecord:
         if is_paper_pages:
-            new_chunks = self._chunk_paper_pages(text, doc_id, name)
+            if self.section_pipeline_config.enable_heading_chunking:
+                new_chunks = chunk_pdf_by_headings(text, doc_id, name, DocChunk)
+            else:
+                new_chunks = self._chunk_paper_pages(text, doc_id, name)
         elif is_markdown:
             new_chunks = self._chunk_markdown(text, doc_id, name)
         else:
-            new_chunks = self._chunk_plain_text(text, doc_id, name)
+            new_chunks = self._chunk_plain_text(
+                text,
+                doc_id,
+                name,
+                use_word_safe=self.section_pipeline_config.enable_heading_chunking,
+            )
 
         if doc_id in self.documents:
             self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
 
         for ch in new_chunks:
+            ch.document_version = int(document_version)
             ch.tokens = tokenize(ch.section + " " + ch.text)
             counts: Dict[str, int] = {}
             for t in ch.tokens:
@@ -595,6 +693,11 @@ class DocumentRAGEngine:
 
         self.chunks.extend(new_chunks)
         self.cms_memory.index_document(doc_id, name, new_chunks, warnings=warnings)
+        rep_status = extraction_report.status if extraction_report is not None else ("ready" if new_chunks else "failed")
+        rep_total_pages = extraction_report.total_pages if extraction_report is not None else 1
+        rep_proc_pages = extraction_report.processed_pages if extraction_report is not None else (1 if new_chunks else 0)
+        rep_ocr = list(extraction_report.ocr_pages) if extraction_report is not None else []
+        rep_failed = list(extraction_report.failed_pages) if extraction_report is not None else []
         rec = DocumentRecord(
             doc_id=doc_id,
             name=name,
@@ -605,6 +708,12 @@ class DocumentRAGEngine:
             added_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
             enabled=True,
             warnings=list(warnings or []),
+            version=int(document_version),
+            ingestion_status=rep_status,
+            total_pages=rep_total_pages,
+            processed_pages=rep_proc_pages,
+            ocr_pages=rep_ocr,
+            failed_pages=rep_failed,
         )
         self.documents[doc_id] = rec
         return rec
@@ -636,21 +745,22 @@ class DocumentRAGEngine:
         for fpath in sorted(self.uploads_dir.iterdir()):
             if fpath.is_file() and fpath.suffix.lower() in SUPPORTED_UPLOAD_EXTENSIONS:
                 try:
-                    text, warnings = self._extract_file_text_with_warnings(fpath)
-                    if not text.strip():
+                    rep = extract_file_report(fpath)
+                    if not rep.text.strip():
                         continue
                     doc_id = f"upload_{fpath.stem}"
                     ext = fpath.suffix.lower()
-                    is_md = ext == ".md" or (ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", text)))
+                    is_md = ext == ".md" or (ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", rep.text)))
                     self._add_document_from_text(
                         doc_id=doc_id,
                         name=fpath.name,
                         source_path=f"webapp/uploads/{fpath.name}",
-                        text=text,
+                        text=rep.text,
                         category="uploaded",
                         is_markdown=is_md,
                         is_paper_pages=(ext == ".pdf"),
-                        warnings=warnings,
+                        warnings=rep.warnings,
+                        extraction_report=rep,
                     )
                 except Exception:
                     continue
@@ -712,14 +822,14 @@ class DocumentRAGEngine:
         def _parse_job(job: Tuple[str, str, str, str, Path, str]):
             raw_rel_name, display_name, doc_id, stored_name, dest, ext = job
             try:
-                text, warnings = self._extract_file_text_with_warnings(dest)
+                rep = extract_file_report(dest)
             except Exception as exc:
                 dest.unlink(missing_ok=True)
                 return ("skip", raw_rel_name, f"Lỗi đọc tệp: {exc}")
-            if not text.strip():
+            if not rep.text.strip():
                 dest.unlink(missing_ok=True)
                 return ("skip", raw_rel_name, "Không trích xuất được văn bản")
-            return ("ok", raw_rel_name, display_name, doc_id, stored_name, ext, text, warnings)
+            return ("ok", raw_rel_name, display_name, doc_id, stored_name, ext, rep)
 
         parsed_results = []
         if len(jobs) > 1:
@@ -734,20 +844,21 @@ class DocumentRAGEngine:
                 if res[0] == "skip":
                     skipped.append({"file": res[1], "reason": res[2]})
                     continue
-                _, _raw_rel, display_name, doc_id, stored_name, ext, text, warnings = res
+                _, _raw_rel, display_name, doc_id, stored_name, ext, rep = res
                 has_md_headings = ext == ".md" or (
-                    ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", text))
+                    ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", rep.text))
                 )
                 before_count = len(self.chunks)
                 rec = self._add_document_from_text(
                     doc_id=doc_id,
                     name=display_name,
                     source_path=f"webapp/uploads/{stored_name}",
-                    text=text,
+                    text=rep.text,
                     category="uploaded",
                     is_markdown=has_md_headings,
                     is_paper_pages=(ext == ".pdf"),
-                    warnings=warnings,
+                    warnings=rep.warnings,
+                    extraction_report=rep,
                 )
                 all_new_chunks.extend(self.chunks[before_count:])
                 uploaded.append(rec.to_dict())
@@ -769,21 +880,35 @@ class DocumentRAGEngine:
             "total_chunks": len(self.chunks),
         }
 
-    def upload_document(self, filename: str, content_bytes: bytes) -> DocumentRecord:
+    def upload_document(
+        self,
+        filename: str,
+        content_bytes: bytes,
+        cancel_event: Any = None,
+        progress_cb: Optional[Any] = None,
+    ) -> DocumentRecord:
         safe_name = re.sub(r"[^a-zA-Z0-9._\-\u00C0-\u024F\u1E00-\u1EFF ]+", "_", filename).strip()
         if not safe_name:
             safe_name = f"document_{uuid.uuid4().hex[:6]}.txt"
         dest = self.uploads_dir / safe_name
         dest.write_bytes(content_bytes)
 
-        text, warnings = self._extract_file_text_with_warnings(dest)
-        if not text.strip():
+        try:
+            rep = extract_file_report(dest, cancel_event=cancel_event, progress_cb=progress_cb)
+        except InterruptedError:
             dest.unlink(missing_ok=True)
-            raise ValueError("Tệp không chứa văn bản có thể trích xuất được (nếu là PDF scan, cần cài OCR).")
+            raise
+        if not rep.text.strip():
+            dest.unlink(missing_ok=True)
+            raise ValueError("Tệp không chứa văn bản có thể trích xuất được (nếu là PDF scan, cần cài OCR nội bộ).")
+
+        if cancel_event is not None and cancel_event.is_set():
+            dest.unlink(missing_ok=True)
+            raise InterruptedError("Tác vụ nạp tài liệu đã bị hủy.")
 
         doc_id = f"upload_{dest.stem}_{uuid.uuid4().hex[:4]}"
         has_md_headings = dest.suffix.lower() == ".md" or (
-            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", text))
+            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", rep.text))
         )
         with self.cms_memory.lock:
             before_count = len(self.chunks)
@@ -791,11 +916,12 @@ class DocumentRAGEngine:
                 doc_id=doc_id,
                 name=safe_name,
                 source_path=f"webapp/uploads/{safe_name}",
-                text=text,
+                text=rep.text,
                 category="uploaded",
                 is_markdown=has_md_headings,
                 is_paper_pages=(dest.suffix.lower() == ".pdf"),
-                warnings=warnings,
+                warnings=rep.warnings,
+                extraction_report=rep,
             )
             new_chunks = self.chunks[before_count:]
             self._index_incremental_chunks(new_chunks)
@@ -813,13 +939,13 @@ class DocumentRAGEngine:
         dest = self.uploads_dir / safe_name
         dest.write_bytes(content_bytes)
 
-        text, warnings = self._extract_file_text_with_warnings(dest)
-        if not text.strip():
+        rep = extract_file_report(dest)
+        if not rep.text.strip():
             dest.unlink(missing_ok=True)
             raise ValueError("Tệp phiên bản mới không chứa văn bản có thể trích xuất được.")
 
         has_md_headings = dest.suffix.lower() == ".md" or (
-            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", text))
+            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", rep.text))
         )
         next_version = int(old_rec.version) + 1
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -836,11 +962,13 @@ class DocumentRAGEngine:
                 doc_id=doc_id,
                 name=safe_name,
                 source_path=f"webapp/uploads/{safe_name}",
-                text=text,
+                text=rep.text,
                 category="uploaded",
                 is_markdown=has_md_headings,
                 is_paper_pages=(dest.suffix.lower() == ".pdf"),
-                warnings=warnings,
+                warnings=rep.warnings,
+                document_version=next_version,
+                extraction_report=rep,
             )
             rec.version = next_version
             rec.added_at = old_rec.added_at
@@ -1219,6 +1347,11 @@ class DocumentRAGEngine:
                 "doc_name": ch.doc_name,
                 "section": ch.section_path or ch.section,
                 "text": ch.text,
+                "page_number": ch.page_number,
+                "heading_path": ch.section_path or ch.section,
+                "section_id": ch.section_id,
+                "parent_section_id": ch.parent_section_id,
+                "document_version": ch.document_version,
             }
             for ch in new_chunks
         ])
@@ -1241,6 +1374,11 @@ class DocumentRAGEngine:
                         "doc_name": ch.doc_name,
                         "section": ch.section_path or ch.section,
                         "text": ch.text,
+                        "page_number": ch.page_number,
+                        "heading_path": ch.section_path or ch.section,
+                        "section_id": ch.section_id,
+                        "parent_section_id": ch.parent_section_id,
+                        "document_version": ch.document_version,
                     }
                     for ch in self.chunks
                 ])
@@ -1260,11 +1398,79 @@ class DocumentRAGEngine:
                     out.append(matches[0])
         return out
 
+    def _make_corpus_view(self) -> CorpusView:
+        return CorpusView(
+            chunks=self.chunks,
+            chunk_by_id=self._chunk_by_id,
+            documents=self.documents,
+            df=self._df,
+            avg_dl=self._avg_dl,
+            vector_store=self.vector_store,
+            section_summary_fn=self.cms_memory.get_section_summaries,
+        )
+
+    def retrieve_hybrid(
+        self,
+        *,
+        raw_query: str,
+        resolved_query: str,
+        resolution: Dict[str, Any],
+        top_k: int = 5,
+        active_doc_ids: Optional[List[str]] = None,
+        episodic_boosts: Optional[Dict[Any, float]] = None,
+        config: Optional[HybridRetrievalConfig] = None,
+    ) -> HybridRetrievalResult:
+        """
+        Executes the independent Hybrid Retrieval Module (Keyword + BM25 + Vector + Metadata + RRF)
+        coordinated with SA-CMS Core bottom-up alignment (L1 -> L2 -> L3 + Episodic EMA) via callback.
+        """
+        qa_a = resolution.get("analysis") or QueryUnderstanding.analyze(resolved_query)
+        dyn_weights = compute_dynamic_weights(str(qa_a.get("cms_weight_mode") or "detail"))
+        cfg = config or self.hybrid_retriever.default_config
+
+        with self.cms_memory.lock:
+            allowed_ids = (
+                set(active_doc_ids)
+                if active_doc_ids is not None
+                else {d.doc_id for d in self.documents.values() if d.enabled}
+            )
+
+            def _sa_cms_align(q: str, l1_pairs: List[Tuple[float, Any]], doc_ids: Set[str]) -> Dict[str, Any]:
+                routing = self.cms_memory.route_bottom_up(
+                    q,
+                    l1_pairs,
+                    doc_ids,
+                    weights=dyn_weights,
+                    episodic_boosts=episodic_boosts,
+                )
+                return {
+                    "section_boost": routing["section_boost"],
+                    "document_boost": routing["document_boost"],
+                    "weights": dyn_weights,
+                }
+
+            req = RetrievalRequest(
+                raw_query=raw_query,
+                resolved_query=resolved_query,
+                allowed_doc_ids=allowed_ids,
+                top_k=top_k,
+                subject=str(resolution.get("subject") or qa_a.get("subject") or ""),
+                intent=str(qa_a.get("intent") or "lookup"),
+                context_type=str(resolution.get("context_type") or "new_topic"),
+                is_compare=bool(qa_a.get("is_compare")),
+                is_overview=bool(qa_a.get("is_overview")),
+                is_section_list=bool(qa_a.get("is_section_list")),
+                config=cfg,
+                sa_cms_alignment_fn=_sa_cms_align,
+            )
+            return self.hybrid_retriever.search(req, self._make_corpus_view())
+
     def retrieve(
         self,
         query: str,
         top_k: int = 5,
         active_doc_ids: Optional[List[str]] = None,
+        episodic_boosts: Optional[Dict[Any, float]] = None,
     ) -> List[Dict[str, Any]]:
         norm_query = strip_accents(query.lower())
         with self.cms_memory.lock:
@@ -1465,10 +1671,16 @@ class DocumentRAGEngine:
                 if cid not in seen_l1 and cid in chunk_by_id and v_sc >= 0.34:
                     l1_candidates.append((v_sc * 2.0, chunk_by_id[cid]))
 
-            # Step 2 & 3 (Đoạn -> Mục -> Tài liệu): bottom-up consolidation with Dynamic Weights
+            # Step 2 & 3 (Đoạn -> Mục -> Tài liệu): bottom-up consolidation with Dynamic Weights + Episodic EMA
             qa_info = QueryUnderstanding.analyze(query)
             dyn_weights = compute_dynamic_weights(qa_info["cms_weight_mode"])
-            routing = self.cms_memory.route_bottom_up(query, l1_candidates, allowed_ids, weights=dyn_weights)
+            routing = self.cms_memory.route_bottom_up(
+                query,
+                l1_candidates,
+                allowed_ids,
+                weights=dyn_weights,
+                episodic_boosts=episodic_boosts,
+            )
             sec_boost = routing["section_boost"]
             doc_boost = routing["document_boost"]
             w1, w2, w3 = dyn_weights["w1"], dyn_weights["w2"], dyn_weights["w3"]
@@ -1762,24 +1974,36 @@ class DocumentRAGEngine:
         results = []
         for rank, (sc, ch) in enumerate(top, 1):
             rel_pct = min(99, max(15, int(round(100.0 * sc / max(max_s, 1e-6)))))
+            doc_rec = self.documents.get(ch.doc_id)
+            doc_ver = int(doc_rec.version) if doc_rec is not None else int(ch.document_version)
             results.append({
                 "index": rank,
+                "document_id": ch.doc_id,
+                "document_version": doc_ver,
+                "page_number": ch.page_number,
+                "section_id": ch.section_id,
+                "parent_section_id": ch.parent_section_id,
+                "heading": ch.section,
+                "heading_path": ch.section_path or ch.section,
+                "segment_id": ch.chunk_id,
+                "chunk_index": ch.order_index,
+                "start_offset": ch.start_position,
+                "end_offset": ch.end_position,
+                "original_content": ch.text,
+                "embedding_id": ch.embedding_id,
                 "chunk_id": ch.chunk_id,
                 "node_id": ch.node_id,
                 "parent_id": ch.parent_id,
                 "doc_id": ch.doc_id,
                 "doc_name": ch.doc_name,
                 "section": ch.section,
-                "section_path": ch.section_path,
+                "section_path": ch.section_path or ch.section,
                 "level": ch.level,
                 "order_index": ch.order_index,
-                "section_id": ch.section_id,
-                "parent_section_id": ch.parent_section_id,
-                "page_number": ch.page_number,
                 "start_position": ch.start_position,
                 "end_position": ch.end_position,
-                "embedding_id": ch.embedding_id,
                 "source_type": "local",
+                "retrieval_engine": "legacy_sa_cms_rag",
                 "is_section_exact": matched_section_exact,
                 "token_budget_fallback": token_budget_fallback,
                 "cms_weights": dyn_weights,
@@ -1796,7 +2020,13 @@ class DocumentRAGEngine:
     # -------------------------------------------------------------------------
     # Answer Synthesis (100% Internal Structured SA-CMS Synthesizer)
     # -------------------------------------------------------------------------
-    def _synthesize_cms_rag_answer(self, query: str, citations: List[Dict[str, Any]]) -> str:
+    def _synthesize_cms_rag_answer(
+        self,
+        query: str,
+        citations: List[Dict[str, Any]],
+        detail_level: str = "detailed",
+        contradictions: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
         q_tokens = set(self._fuzzy_expand_tokens(expand_query_tokens(query, include_ml_synonyms=any(c["doc_id"].startswith("builtin_") for c in citations))))
         norm_q = strip_accents(query.lower())
         qa_info = QueryUnderstanding.analyze(query)
@@ -1811,6 +2041,8 @@ class DocumentRAGEngine:
             extra={
                 "is_chapter_overview": is_chap_overview,
                 "is_compare": bool(qa_info["is_compare"]),
+                "detail_level": detail_level,
+                "contradictions": list(contradictions or []),
             },
         )
         return res.answer
@@ -2025,25 +2257,6 @@ class DocumentRAGEngine:
         self._self_study_cache[doc_id] = payload
         return payload
 
-    @staticmethod
-    def _build_web_citation(web_res: Dict[str, Any]) -> Dict[str, Any]:
-        title = str(web_res.get("title") or "Wikipedia")
-        url = str(web_res.get("url") or "")
-        ans = str(web_res.get("answer") or "")
-        return {
-            "index": 1,
-            "chunk_id": "web_wiki_1",
-            "doc_id": "web_wikipedia",
-            "doc_name": "Tra cứu Web (Wikipedia)",
-            "section": title,
-            "section_path": f"Web > Wikipedia > {title}",
-            "source_type": "web",
-            "url": url,
-            "relevance_pct": 85,
-            "text": ans,
-            "snippet": ans[:320].replace("\n", " ").strip(),
-        }
-
     def answer_question(
         self,
         query: str,
@@ -2055,7 +2268,12 @@ class DocumentRAGEngine:
         conv_state: Optional[Dict[str, Any]] = None,
         user_ctx: Optional[Dict[str, Any]] = None,
         ui_context: Optional[Dict[str, Any]] = None,
+        episodic_boosts: Optional[Dict[Any, float]] = None,
+        detail_level: str = "detailed",
+        use_hybrid_retrieval: Optional[bool] = None,
+        retrieval_config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        _ = allow_online  # Strictly 100% internal document-grounded processing (zero external LLM/Web calls)
         t0 = time.perf_counter()
         resolution = ContextResolver.resolve(
             query=query,
@@ -2120,10 +2338,7 @@ class DocumentRAGEngine:
                 refused_fc = True
             elif not has_content_match:
                 refused_fc = True
-                answer = (
-                    "### Từ chối trả lời (Không tìm thấy nội dung liên quan trong tài liệu)\n\n"
-                    "Không có đoạn nào trong các tài liệu đang bật khớp đủ ngữ cảnh cho câu hỏi này."
-                )
+                answer = STANDARD_REFUSAL_MESSAGE
             else:
                 extracted = self.synthesizer.extract_best_sentences(full_text, q_tokens, max_items=5)
                 bullets = "\n".join(f"- {s}" for s in extracted) if extracted else full_text[:600]
@@ -2210,11 +2425,7 @@ class DocumentRAGEngine:
                     f"> *Chế độ Pure SA-CMS: đã tắt hoàn toàn truy hồi đoạn gốc Mức 0 (RAG = OFF, không trích dẫn đoạn thô), chỉ hồi tưởng từ Fact-Cards Mức 2 & Tóm tắt Mức 3 nội bộ.*"
                 )
             else:
-                answer = (
-                    "### [Pure SA-CMS Memory] Không tìm thấy ký ức khớp trong bộ nhớ củng cố Mức 2–3\n\n"
-                    "Tài liệu được cung cấp không có tri thức củng cố phù hợp trong bộ nhớ SA-CMS cho câu hỏi này "
-                    "(chuyển sang chế độ **Hybrid SA-CMS + RAG** để tra cứu chứng cứ Mức 0)."
-                )
+                answer = STANDARD_REFUSAL_MESSAGE
 
             telemetry = {
                 "engine": "Pure SA-CMS Memory (Internal L2 Fact-Cards + L3 Memory, No M0 RAG)",
@@ -2273,96 +2484,196 @@ class DocumentRAGEngine:
                     "gate_activations": gates,
                 }
 
-        # --- RQ3 Mode 3: Hybrid SA-CMS + RAG (Struct-HOPE Neural-Symbolic, 0% external LLM) ---
-        t_ret0 = time.perf_counter()
-        citations = self.retrieve(query=retrieval_query, top_k=top_k, active_doc_ids=active_doc_ids)
-        retrieve_ms = round((time.perf_counter() - t_ret0) * 1000.0, 2)
-        context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, citations)
-        # Strict Refusal Guard for Hybrid SA-CMS + RAG when evidence is absent or too weak
-        # (Never refuse when Subtree/Chapter Expansion already locked onto an exact requested chapter/section!)
-        is_exact_locked = bool(citations and citations[0].get("is_section_exact"))
-        _guard_stop = {
-            "cho", "toi", "hoi", "biet", "giup", "giai", "thich", "ve", "cua",
-            "la", "gi", "nhu", "the", "nao", "hay", "neu", "trinh", "bay",
-            "noi", "dung", "tat", "ca", "toan", "bo", "phan", "muc", "trong",
-        }
-        base_q_list = tokenize(retrieval_query)
-        base_q_content = [t for t in base_q_list if t not in _guard_stop] or base_q_list
-        base_q_toks = set(base_q_content)
-        q_tok_set = set(self._fuzzy_expand_tokens(expand_query_tokens(retrieval_query)))
-        q_content_set = {t for t in q_tok_set if t not in _guard_stop} or q_tok_set
-        min_tok_hits = 2 if len(q_content_set) >= 2 else 1
-        top_chunk_hits = 0
-        base_chunk_hits = 0
-        bigram_hit = False
-        if citations:
-            top_cid = citations[0]["chunk_id"]
-            top_ch = self._chunk_by_id.get(top_cid) or next((c for c in self.chunks if c.chunk_id == top_cid), None)
-            if top_ch is not None:
-                path_toks = set(tokenize(f"{top_ch.section_path or ''} {top_ch.section}"))
-                all_ch_toks = set(top_ch.token_counts.keys()) | path_toks
-                top_chunk_hits = sum(1 for t in q_content_set if t in all_ch_toks)
-                base_chunk_hits = sum(1 for t in base_q_toks if t in all_ch_toks)
-                if len(base_q_content) >= 2:
-                    ch_norm = f"{strip_accents((top_ch.section_path or '').lower())} {top_ch.norm_text}"
-                    for idx_b in range(len(base_q_content) - 1):
-                        if f"{base_q_content[idx_b]} {base_q_content[idx_b + 1]}" in ch_norm:
-                            bigram_hit = True
-                            break
+        # --- Mode 3: Optional Section Routing Adapter (Non-Frozen) -> Fallback to FROZEN SA-CMS + Hybrid Retrieval ---
+        eff_cfg = HybridRetrievalConfig.from_dict(retrieval_config, base=self.hybrid_retriever.default_config)
+        if use_hybrid_retrieval is not None:
+            eff_cfg.enabled = bool(use_hybrid_retrieval)
 
-        top_score = citations[0]["score"] if citations else 0.0
-        top_bm25 = citations[0].get("bm25_score", top_score) if citations else 0.0
-        top_vec = citations[0].get("vector_score", 0.0) if citations else 0.0
-        base_coverage = (base_chunk_hits / max(1, len(base_q_toks))) if base_q_toks else 1.0
-        weak_lexical_coverage = (
-            (len(base_q_toks) >= 4 and base_coverage < 0.35 and top_vec < 0.30)
-            or (len(base_q_toks) >= 4 and not bigram_hit and base_coverage < 0.65 and top_vec < 0.20)
-        )
-        if norm_mode == "hybrid_sa_cms" and not is_exact_locked and (
-            not citations
-            or top_bm25 <= 0.0
-            or top_chunk_hits < min_tok_hits
-            or (top_bm25 < 2.0 and top_vec < 0.22)
-            or weak_lexical_coverage
-        ):
-            gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
-            web_res = None
-            if allow_online and len(q_tok_set) >= 2:
-                from src.struct_hope.docx_inference import fetch_online_wikipedia_summary
+        qa_a = resolution.get("analysis") or {}
+        contradictions: List[Dict[str, Any]] = []
+        evidence_verification: Dict[str, Any] = {}
+        channel_counts: Dict[str, int] = {}
+        retrieval_timings: Dict[str, float] = {}
+        retrieval_mode_label = "hybrid_retrieval_rrf" if eff_cfg.enabled else "legacy_sa_cms_rag"
 
-                web_res = fetch_online_wikipedia_summary(query, max_sentences=5)
-            if web_res is not None:
+        # Step 3a: Non-frozen SectionRoutingAdapter (only fires for explicit full-section title queries;
+        # detail queries or non-matching queries return None and fall through 100% unchanged to FROZEN core)
+        section_routed = None
+        if self.section_pipeline_config.enable_section_routing:
+            with self.cms_memory.lock:
+                section_routed = SectionRoutingAdapter.try_route(
+                    query=retrieval_query,
+                    chunks=self.chunks,
+                    documents=self.documents,
+                    allowed_doc_ids=allowed_ids,
+                    config=self.section_pipeline_config,
+                    vector_backend=self.vector_store.backend,
+                )
+
+        if section_routed is not None:
+            citations = section_routed["citations"]
+            retrieve_ms = float(section_routed["route_ms"])
+            verify_ms = 0.0
+            retrieval_mode_label = "section_routing_adapter"
+            retrieval_timings = {"section_route_ms": retrieve_ms, "total_ms": retrieve_ms}
+            evidence_verification = {
+                "should_answer": True,
+                "confidence": section_routed["matched_H"],
+                "counts": {"direct_answer": len(citations), "supporting": 0, "weak": 0, "irrelevant": 0, "contradictory": 0},
+                "contradictions": [],
+                "verify_ms": 0.0,
+            }
+        elif eff_cfg.enabled:
+            hr_res = self.retrieve_hybrid(
+                raw_query=query,
+                resolved_query=retrieval_query,
+                resolution=resolution,
+                top_k=top_k,
+                active_doc_ids=active_doc_ids,
+                episodic_boosts=episodic_boosts,
+                config=eff_cfg,
+            )
+            citations = hr_res.evidences
+            contradictions = hr_res.contradictions
+            evidence_verification = hr_res.evidence_verification
+            channel_counts = hr_res.channel_counts
+            retrieval_timings = hr_res.timings_ms
+            retrieve_ms = float(retrieval_timings.get("total_ms", 0.0))
+            verify_ms = float(retrieval_timings.get("verify_ms", 0.0))
+
+            if not hr_res.should_answer:
+                gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
+                context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, [])
                 return {
-                    "answer": web_res["answer"],
-                    "citations": [self._build_web_citation(web_res)],
+                    "answer": hr_res.refusal_message or STANDARD_REFUSAL_MESSAGE,
+                    "citations": [],
+                    "resolution": resolution,
+                    "context_fusion": context_fusion,
+                    "evidence_verification": evidence_verification,
                     "telemetry": {
-                        "engine": "Hybrid SA-CMS + RAG (Online Web Fallback)",
+                        "engine": "SA-CMS Core + Hybrid Retrieval Module (Refusal Gate)",
                         "mode": "hybrid_sa_cms",
-                        "source_type": "web",
-                        "refused": False,
+                        "retrieval_mode": retrieval_mode_label,
+                        "hybrid_retrieval_enabled": True,
+                        "channel_counts": channel_counts,
+                        "timings_ms": retrieval_timings,
+                        "active_retrieval_config": hr_res.active_config,
+                        "refused": True,
+                        "retrieve_ms": retrieve_ms,
+                        "verify_ms": verify_ms,
+                        "synth_ms": 0.0,
+                        "context_type": resolution.get("context_type", "new_topic"),
+                        "episodic_boosts_count": len(episodic_boosts or {}),
+                        "confidence": hr_res.confidence,
                         "latency_sec": round(time.perf_counter() - t0, 3),
                     },
                     "gate_activations": gates,
                 }
-            refusal = (
-                "### Từ chối trả lời (Không đủ chứng cứ trong tài liệu)\n\n"
-                "Không tìm thấy đoạn chứng cứ có độ tin cậy đủ cao trong các tài liệu đang bật để trả lời câu hỏi này "
-                f"(điểm khớp cao nhất: BM25=`{top_bm25}`, Vector=`{top_vec}`).\n\n"
-                "> *Cơ chế chống bịa đặt (Refusal Guard) của chế độ **Hybrid SA-CMS + RAG** đã kích hoạt.*"
+        else:
+            # Legacy retrieval path preserved for direct A/B comparison when Hybrid Retrieval is toggled OFF
+            t_ret0 = time.perf_counter()
+            citations = self.retrieve(
+                query=retrieval_query,
+                top_k=top_k,
+                active_doc_ids=active_doc_ids,
+                episodic_boosts=episodic_boosts,
             )
+            retrieve_ms = round((time.perf_counter() - t_ret0) * 1000.0, 2)
+            exact_structural_hit = bool(citations and citations[0].get("is_section_exact"))
+            is_doc_overview_only = bool(qa_a.get("is_overview") and not resolution.get("subject"))
+            verification = EvidenceVerifier.verify(
+                query=retrieval_query,
+                hits=[(c, float(c.get("score", 0.0))) for c in citations],
+                allowed_doc_ids=allowed_ids,
+                subject=str(resolution.get("subject") or ""),
+                intent=str(qa_a.get("intent") or "lookup"),
+                section_scoped=exact_structural_hit,
+                overview_mode=is_doc_overview_only,
+            )
+            verify_ms = round(float(verification.verify_ms), 2)
+            evidence_verification = verification.to_metadata()
+            contradictions = verification.contradictions
+            retrieval_timings = {"legacy_retrieve_ms": retrieve_ms, "verify_ms": verify_ms, "total_ms": round(retrieve_ms + verify_ms, 2)}
+
+            if not verification.should_answer:
+                gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
+                context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, [])
+                return {
+                    "answer": verification.refusal_message or STANDARD_REFUSAL_MESSAGE,
+                    "citations": [],
+                    "resolution": resolution,
+                    "context_fusion": context_fusion,
+                    "evidence_verification": evidence_verification,
+                    "telemetry": {
+                        "engine": "Legacy SA-CMS Retrieval (Refusal Gate)",
+                        "mode": "hybrid_sa_cms",
+                        "retrieval_mode": retrieval_mode_label,
+                        "hybrid_retrieval_enabled": False,
+                        "refused": True,
+                        "retrieve_ms": retrieve_ms,
+                        "verify_ms": verify_ms,
+                        "synth_ms": 0.0,
+                        "context_type": resolution.get("context_type", "new_topic"),
+                        "episodic_boosts_count": len(episodic_boosts or {}),
+                        "confidence": round(float(verification.confidence), 4),
+                        "latency_sec": round(time.perf_counter() - t0, 3),
+                    },
+                    "gate_activations": gates,
+                }
+
+            ass_by_cid = {a.chunk_id: a for a in verification.assessments}
+            verified_citations: List[Dict[str, Any]] = []
+            for new_idx, (cit_obj, _) in enumerate(verification.selected_hits, 1):
+                c_copy = dict(cit_obj)
+                c_copy["index"] = new_idx
+                ass = ass_by_cid.get(str(c_copy.get("chunk_id") or ""))
+                if ass is not None:
+                    c_copy["evidence_label"] = ass.label
+                    c_copy["evidence_score"] = round(float(ass.evidence_score), 4)
+                    c_copy["evidence_reason"] = ass.reason
+                verified_citations.append(c_copy)
+            citations = verified_citations
+
+        # Non-frozen Out-of-Scope Guard (rejects clearly unrelated queries without modifying FROZEN core scores)
+        if (
+            self.section_pipeline_config.enable_out_of_scope_guard
+            and section_routed is None
+            and OutOfScopeGuard.should_refuse(retrieval_query, citations)
+        ):
+            gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
+            context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, [])
             return {
-                "answer": refusal,
+                "answer": STANDARD_REFUSAL_MESSAGE,
                 "citations": [],
+                "resolution": resolution,
+                "context_fusion": context_fusion,
+                "evidence_verification": {**evidence_verification, "should_answer": False, "out_of_scope_refused": True},
                 "telemetry": {
-                    "engine": "Hybrid SA-CMS + RAG (Refusal Guard)",
+                    "engine": "SA-CMS Core + Hybrid Retrieval (Out-of-Scope Refusal Guard)",
                     "mode": "hybrid_sa_cms",
+                    "retrieval_mode": retrieval_mode_label,
+                    "hybrid_retrieval_enabled": eff_cfg.enabled,
+                    "channel_counts": channel_counts,
+                    "timings_ms": retrieval_timings,
                     "refused": True,
+                    "retrieve_ms": retrieve_ms,
+                    "verify_ms": verify_ms,
+                    "synth_ms": 0.0,
+                    "context_type": resolution.get("context_type", "new_topic"),
                     "latency_sec": round(time.perf_counter() - t0, 3),
                 },
                 "gate_activations": gates,
             }
 
-        answer = self._synthesize_cms_rag_answer(retrieval_query, citations)
+        context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, citations)
+        t_syn0 = time.perf_counter()
+        answer = self._synthesize_cms_rag_answer(
+            retrieval_query,
+            citations,
+            detail_level=detail_level,
+            contradictions=contradictions,
+        )
+        synth_ms = round((time.perf_counter() - t_syn0) * 1000.0, 2)
         ram_mb = 0.0
         try:
             import psutil  # type: ignore[import-not-found]
@@ -2370,7 +2681,6 @@ class DocumentRAGEngine:
         except Exception:
             pass
         gates = self._compute_gate_activations(query, citations, mode="hybrid_sa_cms")
-        # 1-Pass Struct-HOPE Surprisal Salience Score when multiple citations compete (skip on exact section lock to save latency)
         surprisals = (
             self.neural_bridge.score_passages_surprisal([c["text"][:240] for c in citations[:3]], max_len=48)
             if (len(citations) >= 2 and not citations[0].get("is_section_exact"))
@@ -2381,19 +2691,34 @@ class DocumentRAGEngine:
 
         telemetry = {
             "engine": (
-                f"Struct-HOPE Neural–Symbolic SA-CMS ({gates['checkpoint']})"
-                if gates.get("source") == "struct_hope_sft_tensors"
-                else f"Hybrid SA-CMS + RAG ({self.vector_store.backend})"
+                f"SA-CMS Core + Hybrid Retrieval ({gates['checkpoint']})"
+                if (eff_cfg.enabled and gates.get("source") == "struct_hope_sft_tensors")
+                else (
+                    f"SA-CMS Core + Hybrid Retrieval ({self.vector_store.backend})"
+                    if eff_cfg.enabled
+                    else f"Legacy SA-CMS Retrieval ({self.vector_store.backend})"
+                )
             ),
             "mode": "hybrid_sa_cms",
+            "retrieval_mode": retrieval_mode_label,
+            "hybrid_retrieval_enabled": eff_cfg.enabled,
+            "channel_counts": channel_counts,
+            "timings_ms": retrieval_timings,
+            "active_retrieval_config": eff_cfg.to_dict(),
             "device": gates.get("device", "CPU/RAM + Vector L0"),
             "neural_source": gates.get("source", "heuristic_fallback_no_checkpoint"),
             "neural_ms": gates.get("neural_ms", 0.0),
             "retrieved_chunks": len(citations),
             "retrieve_ms": retrieve_ms,
+            "verify_ms": verify_ms,
+            "synth_ms": synth_ms,
             "contextualized": was_contextualized,
+            "context_type": resolution.get("context_type", "new_topic"),
             "resolved_entity": resolution.get("resolved_entity", ""),
-            "intent": resolution.get("analysis", {}).get("intent", "lookup"),
+            "intent": qa_a.get("intent", "lookup"),
+            "episodic_boosts_count": len(episodic_boosts or {}),
+            "contradictions_count": len(contradictions),
+            "confidence": float(evidence_verification.get("confidence", 0.0)),
             "cms_weights": citations[0].get("cms_weights") if citations else compute_dynamic_weights("detail"),
             "subtree_expanded": bool(citations and citations[0].get("is_section_exact")),
             "token_budget_fallback": bool(citations and citations[0].get("token_budget_fallback")),
@@ -2407,6 +2732,7 @@ class DocumentRAGEngine:
             "citations": citations,
             "resolution": resolution,
             "context_fusion": context_fusion,
+            "evidence_verification": evidence_verification,
             "telemetry": telemetry,
             "gate_activations": gates,
         }

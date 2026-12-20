@@ -4,8 +4,10 @@ Level-0 Evidence Vector Store (Local Qdrant or ChromaDB, with zero-dependency lo
 Stores dense passage embeddings for the evidence citation branch without consuming GPU VRAM:
   1. Primary: `qdrant-client` local disk mode (`QdrantClient(path=...)`)
   2. Secondary: `chromadb` local disk mode (`chromadb.PersistentClient(path=...)`)
-  3. Fallback: persisted NumPy cosine store (`vectors_fallback.npz` + `meta.json`) so the
+  3. Fallback: persisted NumPy cosine store (`vectors.npy` + `ids.json` + `meta.json`) so the
      server never fails to start if neither optional vector package is installed yet.
+
+100% local & offline (zero external API calls, 0 MB VRAM).
 """
 
 from __future__ import annotations
@@ -95,6 +97,7 @@ class LocalVectorStore:
     """Unified local vector store supporting Qdrant local, ChromaDB local, or NumPy fallback."""
 
     COLLECTION = "struct_hope_evidence"
+    UPSERT_BATCH_SIZE = 256
 
     def __init__(self, data_dir: Path, dim: int = 384, preferred: str = "auto") -> None:
         self.data_dir = Path(data_dir)
@@ -102,8 +105,9 @@ class LocalVectorStore:
         self.dim = int(dim)
         self.backend = "numpy_local"
         self.store_path = self.data_dir / "vectors_local"
-        self._client = None
-        self._collection = None
+        self._client: Any = None
+        self._collection: Any = None
+        self._qdrant_indexed_ids: Dict[str, str] = {}
         self._mem_meta: Dict[str, Dict[str, Any]] = {}
         self._mem_vecs: Dict[str, np.ndarray] = {}
         self._mat: Optional[np.ndarray] = None
@@ -119,10 +123,66 @@ class LocalVectorStore:
                 return
         self._init_numpy_fallback()
 
+    def _qdrant_manifest_path(self) -> Path:
+        return self.store_path / "indexed_ids.json"
+
+    def _load_qdrant_manifest(self) -> None:
+        mp = self._qdrant_manifest_path()
+        if mp.exists():
+            try:
+                raw = json.loads(mp.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._qdrant_indexed_ids = {str(k): str(v) for k, v in raw.items()}
+                    return
+                if isinstance(raw, list):
+                    self._qdrant_indexed_ids = {str(k): "" for k in raw}
+                    return
+            except Exception:
+                self._qdrant_indexed_ids = {}
+        self._sync_qdrant_manifest_from_store()
+
+    def _sync_qdrant_manifest_from_store(self) -> None:
+        if self.backend != "qdrant_local" or self._client is None:
+            return
+        rebuilt: Dict[str, str] = {}
+        try:
+            offset = None
+            while True:
+                points, offset = self._client.scroll(
+                    collection_name=self.COLLECTION,
+                    limit=512,
+                    offset=offset,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+                for pt in points or []:
+                    pl = pt.payload or {}
+                    cid = str(pl.get("chunk_id") or "")
+                    did = str(pl.get("doc_id") or "")
+                    if cid:
+                        rebuilt[cid] = did
+                if offset is None or not points:
+                    break
+            self._qdrant_indexed_ids = rebuilt
+            self._save_qdrant_manifest()
+        except Exception:
+            self._qdrant_indexed_ids = {}
+
+    def _save_qdrant_manifest(self) -> None:
+        if self.backend != "qdrant_local":
+            return
+        try:
+            self._qdrant_manifest_path().write_text(
+                json.dumps(self._qdrant_indexed_ids, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
     def _try_init_qdrant(self) -> bool:
         try:
-            from qdrant_client import QdrantClient
-            from qdrant_client.models import Distance, VectorParams
+            from qdrant_client import QdrantClient  # type: ignore[import-not-found]
+            from qdrant_client.models import Distance, VectorParams  # type: ignore[import-not-found]
 
             q_path = self.data_dir / "qdrant_local"
             q_path.mkdir(parents=True, exist_ok=True)
@@ -136,13 +196,14 @@ class LocalVectorStore:
             self._client = client
             self.backend = "qdrant_local"
             self.store_path = q_path
+            self._load_qdrant_manifest()
             return True
         except Exception:
             return False
 
     def _try_init_chroma(self) -> bool:
         try:
-            import chromadb
+            import chromadb  # type: ignore[import-not-found]
 
             c_path = self.data_dir / "chroma_local"
             c_path.mkdir(parents=True, exist_ok=True)
@@ -222,9 +283,22 @@ class LocalVectorStore:
                 pass
 
     def stored_chunk_ids(self) -> Optional[Set[str]]:
-        """Returns the indexed chunk IDs for fast startup cache checks (numpy_local)."""
+        """Returns indexed chunk IDs for fast startup cache checks (skip unnecessary re-embedding)."""
         if self.backend == "numpy_local":
             return set(self._mem_vecs.keys())
+        if self.backend == "qdrant_local":
+            try:
+                actual = self.count()
+                if actual == 0:
+                    if self._qdrant_indexed_ids:
+                        self._qdrant_indexed_ids.clear()
+                        self._save_qdrant_manifest()
+                    return set()
+                if len(self._qdrant_indexed_ids) != actual:
+                    self._sync_qdrant_manifest_from_store()
+                return set(self._qdrant_indexed_ids.keys())
+            except Exception:
+                return None
         return None
 
     @staticmethod
@@ -235,46 +309,63 @@ class LocalVectorStore:
         if not chunks:
             return 0
         if self.backend == "qdrant_local":
-            from qdrant_client.models import PointStruct
+            from qdrant_client.models import PointStruct  # type: ignore[import-not-found]
 
-            points = []
-            for ch in chunks:
-                cid = str(ch["chunk_id"])
-                vec = embed_text_local(f"{ch.get('section', '')} {ch.get('text', '')}", dim=self.dim)
-                points.append(
-                    PointStruct(
-                        id=self._point_uuid(cid),
-                        vector=vec.tolist(),
-                        payload={
+            total = 0
+            bs = self.UPSERT_BATCH_SIZE
+            for i in range(0, len(chunks), bs):
+                batch = chunks[i : i + bs]
+                points = []
+                for ch in batch:
+                    cid = str(ch["chunk_id"])
+                    did = str(ch["doc_id"])
+                    vec = embed_text_local(f"{ch.get('section', '')} {ch.get('text', '')}", dim=self.dim)
+                    payload: Dict[str, Any] = {
+                        "chunk_id": cid,
+                        "doc_id": did,
+                        "doc_name": str(ch["doc_name"]),
+                        "section": str(ch.get("section", "")),
+                        "text": str(ch.get("text", "")),
+                    }
+                    for opt_k in ("page_number", "heading_path", "section_id", "parent_section_id", "document_version"):
+                        if opt_k in ch and ch[opt_k] is not None:
+                            payload[opt_k] = ch[opt_k]
+                    points.append(
+                        PointStruct(
+                            id=self._point_uuid(cid),
+                            vector=vec.tolist(),
+                            payload=payload,
+                        )
+                    )
+                    self._qdrant_indexed_ids[cid] = did
+                self._client.upsert(collection_name=self.COLLECTION, points=points)
+                total += len(points)
+            self._save_qdrant_manifest()
+            return total
+
+        if self.backend == "chromadb_local":
+            total = 0
+            bs = self.UPSERT_BATCH_SIZE
+            for i in range(0, len(chunks), bs):
+                batch = chunks[i : i + bs]
+                ids, embeddings, docs, metas = [], [], [], []
+                for ch in batch:
+                    cid = str(ch["chunk_id"])
+                    vec = embed_text_local(f"{ch.get('section', '')} {ch.get('text', '')}", dim=self.dim)
+                    ids.append(cid)
+                    embeddings.append(vec.tolist())
+                    docs.append(str(ch.get("text", "")))
+                    metas.append(
+                        {
                             "chunk_id": cid,
                             "doc_id": str(ch["doc_id"]),
                             "doc_name": str(ch["doc_name"]),
                             "section": str(ch.get("section", "")),
-                            "text": str(ch.get("text", "")),
-                        },
+                        }
                     )
-                )
-            self._client.upsert(collection_name=self.COLLECTION, points=points)
-            return len(points)
-
-        if self.backend == "chromadb_local":
-            ids, embeddings, docs, metas = [], [], [], []
-            for ch in chunks:
-                cid = str(ch["chunk_id"])
-                vec = embed_text_local(f"{ch.get('section', '')} {ch.get('text', '')}", dim=self.dim)
-                ids.append(cid)
-                embeddings.append(vec.tolist())
-                docs.append(str(ch.get("text", "")))
-                metas.append(
-                    {
-                        "chunk_id": cid,
-                        "doc_id": str(ch["doc_id"]),
-                        "doc_name": str(ch["doc_name"]),
-                        "section": str(ch.get("section", "")),
-                    }
-                )
-            self._collection.upsert(ids=ids, embeddings=embeddings, documents=docs, metadatas=metas)
-            return len(ids)
+                self._collection.upsert(ids=ids, embeddings=embeddings, documents=docs, metadatas=metas)
+                total += len(ids)
+            return total
 
         for ch in chunks:
             cid = str(ch["chunk_id"])
@@ -291,12 +382,16 @@ class LocalVectorStore:
 
     def delete_by_doc_id(self, doc_id: str) -> None:
         if self.backend == "qdrant_local":
-            from qdrant_client.models import FieldCondition, Filter, MatchValue
+            from qdrant_client.models import FieldCondition, Filter, MatchValue  # type: ignore[import-not-found]
 
             self._client.delete(
                 collection_name=self.COLLECTION,
                 points_selector=Filter(must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id))]),
             )
+            drop_ids = [cid for cid, did in self._qdrant_indexed_ids.items() if did == doc_id]
+            for cid in drop_ids:
+                self._qdrant_indexed_ids.pop(cid, None)
+            self._save_qdrant_manifest()
         elif self.backend == "chromadb_local":
             self._collection.delete(where={"doc_id": doc_id})
         else:
@@ -308,12 +403,49 @@ class LocalVectorStore:
 
     def clear(self) -> None:
         if self.backend == "qdrant_local":
-            from qdrant_client.models import Distance, VectorParams
+            from qdrant_client.models import Distance, Filter, FilterSelector, VectorParams  # type: ignore[import-not-found]
 
-            self._client.recreate_collection(
-                collection_name=self.COLLECTION,
-                vectors_config=VectorParams(size=self.dim, distance=Distance.COSINE),
-            )
+            # Windows QdrantLocal bug workaround: explicitly purge points before fallback recreate
+            try:
+                self._client.delete(
+                    collection_name=self.COLLECTION,
+                    points_selector=FilterSelector(filter=Filter()),
+                )
+            except Exception:
+                pass
+            if self.count() > 0:
+                try:
+                    point_ids = []
+                    offset = None
+                    while True:
+                        pts, offset = self._client.scroll(
+                            collection_name=self.COLLECTION,
+                            limit=1024,
+                            offset=offset,
+                            with_payload=False,
+                            with_vectors=False,
+                        )
+                        point_ids.extend([p.id for p in (pts or [])])
+                        if offset is None or not pts:
+                            break
+                    if point_ids:
+                        from qdrant_client.models import PointIdsList  # type: ignore[import-not-found]
+                        for i in range(0, len(point_ids), 1024):
+                            self._client.delete(
+                                collection_name=self.COLLECTION,
+                                points_selector=PointIdsList(points=point_ids[i : i + 1024]),
+                            )
+                except Exception:
+                    try:
+                        self._client.delete_collection(collection_name=self.COLLECTION)
+                        self._client.create_collection(
+                            collection_name=self.COLLECTION,
+                            vectors_config=VectorParams(size=self.dim, distance=Distance.COSINE),
+                        )
+                    except Exception:
+                        pass
+            self._qdrant_indexed_ids.clear()
+            self._save_qdrant_manifest()
         elif self.backend == "chromadb_local":
             self._client.delete_collection(self.COLLECTION)
             self._collection = self._client.get_or_create_collection(
@@ -324,6 +456,14 @@ class LocalVectorStore:
             self._mem_meta.clear()
             self._mem_vecs.clear()
             self._save_numpy_fallback()
+
+    def close(self) -> None:
+        if self.backend == "qdrant_local" and self._client is not None:
+            try:
+                self._client.close()
+            except Exception:
+                pass
+            self._client = None
 
     def search(
         self,
@@ -336,7 +476,7 @@ class LocalVectorStore:
             return []
 
         if self.backend == "qdrant_local":
-            from qdrant_client.models import FieldCondition, Filter, MatchAny
+            from qdrant_client.models import FieldCondition, Filter, MatchAny  # type: ignore[import-not-found]
 
             q_filter = None
             if allowed_doc_ids is not None:
@@ -358,17 +498,20 @@ class LocalVectorStore:
                     query_filter=q_filter,
                     limit=top_k,
                 )
-            return [
-                {
-                    "chunk_id": h.payload["chunk_id"],
-                    "doc_id": h.payload["doc_id"],
-                    "doc_name": h.payload["doc_name"],
-                    "section": h.payload["section"],
-                    "text": h.payload["text"],
-                    "vector_score": round(float(h.score), 4),
-                }
-                for h in hits
-            ]
+            out_qdrant: List[Dict[str, Any]] = []
+            for h in hits:
+                pl = h.payload or {}
+                out_qdrant.append(
+                    {
+                        "chunk_id": str(pl.get("chunk_id", "")),
+                        "doc_id": str(pl.get("doc_id", "")),
+                        "doc_name": str(pl.get("doc_name", "")),
+                        "section": str(pl.get("section", "")),
+                        "text": str(pl.get("text", "")),
+                        "vector_score": round(float(h.score), 4),
+                    }
+                )
+            return out_qdrant
 
         if self.backend == "chromadb_local":
             where = None

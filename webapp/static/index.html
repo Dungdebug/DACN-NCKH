@@ -7,12 +7,7 @@
   <title>Struct-HOPE DocChat — Hỏi Đáp Tài Liệu Nested Learning</title>
   <link rel="icon" type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2'%3E%3Cpolygon points='12 2 2 7 12 12 22 7 12 2'/%3E%3Cpolyline points='2 17 12 22 22 17'/%3E%3Cpolyline points='2 12 12 17 22 12'/%3E%3C/svg%3E" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
-    rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=19" />
+  <link rel="stylesheet" href="/static/styles.css?v=20" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 
@@ -307,9 +302,9 @@
         </div>
 
         <div class="topbar-right">
-          <span id="networkStatusBadge" class="network-badge online" title="Trạng thái kết nối Internet thực tế">
+          <span id="networkStatusBadge" class="network-badge offline" title="Chế độ nội bộ 100% (SA-CMS + Hybrid Retrieval cục bộ, 0% AI bên ngoài)">
             <i class="net-dot"></i>
-            <span id="networkStatusLabel">Online</span>
+            <span id="networkStatusLabel">Nội bộ 100%</span>
           </span>
           <button id="themeToggleBtn" class="topbar-pill-btn" title="Chuyển chế độ Sáng / Tối" type="button">
             <!-- Sun Icon (shown in dark mode) -->
@@ -469,10 +464,15 @@
             <button type="button" class="rq3-mode-btn active" role="tab" data-mode="hybrid_sa_cms"
               title="Bộ nhớ đa thang SA-CMS + trích dẫn Mức 0 + từ chối khi thiếu chứng cứ">Hybrid SA-CMS + RAG</button>
             <span class="rq3-divider" aria-hidden="true"></span>
-            <button id="webSearchToggleBtn" type="button" class="web-toggle-btn" aria-pressed="false"
-              title="Mặc định Air-Gap 100% ngoại tuyến (NĐ 13/2023/NĐ-CP). Bấm để mở Tra Web khi cần.">
+            <button id="hybridRrfToggleBtn" type="button" class="web-toggle-btn active" aria-pressed="true"
+              title="Bật/tắt module Hybrid Retrieval (Keyword + BM25 + Vector + Metadata + RRF) để so sánh trực tiếp với cơ chế truy xuất cũ">
               <span class="web-toggle-dot"></span>
-              <span id="webSearchToggleLabel">Tra Web: Tắt (Air-Gap)</span>
+              <span id="hybridRrfToggleLabel">Hybrid RRF: Bật</span>
+            </button>
+            <button id="webSearchToggleBtn" type="button" class="web-toggle-btn" aria-pressed="false" disabled
+              title="Hệ thống hỏi đáp tài liệu chạy 100% nội bộ (0% Web/LLM ngoài)">
+              <span class="web-toggle-dot"></span>
+              <span id="webSearchToggleLabel">Nội bộ 100%</span>
             </button>
           </div>
           <div class="competition-tools-bar" role="group" aria-label="Công cụ xuất báo cáo">
@@ -706,7 +706,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=23"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 
 </html>
