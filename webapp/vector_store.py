@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import unicodedata
 import uuid
@@ -80,6 +81,11 @@ def embed_text_local(text: str, dim: int = 384) -> np.ndarray:
         if bk not in feat_weights:
             feat_weights[bk] = 1.20
 
+    # Emphasize uppercase technical acronyms (NLP, CNN, VAD, SIP, JWT, LVEF, ARR, etc.)
+    for acr in set(re.findall(r"\b[A-Z][A-Z0-9-]{1,7}\b", text or "")):
+        if len(acr) >= 2:
+            feat_weights[f"acr:{acr.lower()}"] = 2.20
+
     for feat, wgt in feat_weights.items():
         h = hashlib.blake2b(feat.encode("utf-8"), digest_size=8).digest()
         val = int.from_bytes(h, "little")
@@ -98,13 +104,49 @@ class LocalVectorStore:
 
     COLLECTION = "struct_hope_evidence"
     UPSERT_BATCH_SIZE = 256
+    EMBED_BATCH_SIZE = 32
+    HASH_EMBED_MODEL = "local_blake2b_hash"
 
-    def __init__(self, data_dir: Path, dim: int = 384, preferred: str = "auto") -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        dim: int = 384,
+        preferred: str = "auto",
+        embed_backend: Optional[str] = None,
+    ) -> None:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.dim = int(dim)
+
+        requested = (
+            embed_backend if embed_backend is not None else os.environ.get("EMBED_BACKEND", "hash")
+        ).strip().lower()
+        if requested not in ("hash", "struct_hope"):
+            raise ValueError(f"Unsupported embed_backend={requested!r}; expected 'hash' or 'struct_hope'.")
+
+        self.embed_backend: str = requested
+        self.embed_model: str = self.HASH_EMBED_MODEL
+        self.embed_fallback_reason: Optional[str] = None
+        self._neural_encoder: Any = None
+
+        if self.embed_backend == "struct_hope":
+            try:
+                from webapp.neural_encoder import get_homegrown_encoder
+
+                enc = get_homegrown_encoder()
+                enc.ensure_loaded()
+                if enc.dim != self.dim:
+                    raise ValueError(f"Struct-HOPE encoder dim={enc.dim} does not match store dim={self.dim}")
+                self._neural_encoder = enc
+                self.embed_model = enc.model_name
+            except Exception as exc:
+                self.embed_backend = "hash"
+                self.embed_model = self.HASH_EMBED_MODEL
+                self.embed_fallback_reason = f"{type(exc).__name__}: {exc}"
+                self._neural_encoder = None
+
         self.backend = "numpy_local"
-        self.store_path = self.data_dir / "vectors_local"
+        self.store_path = self._storage_subdir("vectors_local")
         self._client: Any = None
         self._collection: Any = None
         self._qdrant_indexed_ids: Dict[str, str] = {}
@@ -122,6 +164,23 @@ class LocalVectorStore:
             if self._try_init_chroma():
                 return
         self._init_numpy_fallback()
+
+    def _storage_subdir(self, base_name: str) -> Path:
+        if self.embed_backend == "hash":
+            return self.data_dir / base_name
+        return self.data_dir / f"{base_name}_{self.embed_backend}"
+
+    def _encode_passages(self, texts: Sequence[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, self.dim), dtype=np.float32)
+        if self.embed_backend == "struct_hope" and self._neural_encoder is not None:
+            return self._neural_encoder.encode_passages(texts, batch_size=self.EMBED_BATCH_SIZE)
+        return np.stack([embed_text_local(t, dim=self.dim) for t in texts], axis=0).astype(np.float32, copy=False)
+
+    def _encode_query(self, query: str) -> np.ndarray:
+        if self.embed_backend == "struct_hope" and self._neural_encoder is not None:
+            return self._neural_encoder.encode_query(query)
+        return embed_text_local(query, dim=self.dim)
 
     def _qdrant_manifest_path(self) -> Path:
         return self.store_path / "indexed_ids.json"
@@ -184,7 +243,7 @@ class LocalVectorStore:
             from qdrant_client import QdrantClient  # type: ignore[import-not-found]
             from qdrant_client.models import Distance, VectorParams  # type: ignore[import-not-found]
 
-            q_path = self.data_dir / "qdrant_local"
+            q_path = self._storage_subdir("qdrant_local")
             q_path.mkdir(parents=True, exist_ok=True)
             client = QdrantClient(path=str(q_path))
             existing = {c.name for c in client.get_collections().collections}
@@ -205,7 +264,7 @@ class LocalVectorStore:
         try:
             import chromadb  # type: ignore[import-not-found]
 
-            c_path = self.data_dir / "chroma_local"
+            c_path = self._storage_subdir("chroma_local")
             c_path.mkdir(parents=True, exist_ok=True)
             client = chromadb.PersistentClient(path=str(c_path))
             self._client = client
@@ -221,7 +280,7 @@ class LocalVectorStore:
 
     def _init_numpy_fallback(self) -> None:
         self.backend = "numpy_local"
-        self.store_path = self.data_dir / "vectors_local"
+        self.store_path = self._storage_subdir("vectors_local")
         self.store_path.mkdir(parents=True, exist_ok=True)
         meta_p = self.store_path / "meta.json"
         npy_p = self.store_path / "vectors.npy"
@@ -315,11 +374,12 @@ class LocalVectorStore:
             bs = self.UPSERT_BATCH_SIZE
             for i in range(0, len(chunks), bs):
                 batch = chunks[i : i + bs]
+                batch_texts = [f"{ch.get('section', '')} {ch.get('text', '')}" for ch in batch]
+                vecs = self._encode_passages(batch_texts)
                 points = []
-                for ch in batch:
+                for ch, vec in zip(batch, vecs):
                     cid = str(ch["chunk_id"])
                     did = str(ch["doc_id"])
-                    vec = embed_text_local(f"{ch.get('section', '')} {ch.get('text', '')}", dim=self.dim)
                     payload: Dict[str, Any] = {
                         "chunk_id": cid,
                         "doc_id": did,
@@ -348,10 +408,11 @@ class LocalVectorStore:
             bs = self.UPSERT_BATCH_SIZE
             for i in range(0, len(chunks), bs):
                 batch = chunks[i : i + bs]
+                batch_texts = [f"{ch.get('section', '')} {ch.get('text', '')}" for ch in batch]
+                vecs = self._encode_passages(batch_texts)
                 ids, embeddings, docs, metas = [], [], [], []
-                for ch in batch:
+                for ch, vec in zip(batch, vecs):
                     cid = str(ch["chunk_id"])
-                    vec = embed_text_local(f"{ch.get('section', '')} {ch.get('text', '')}", dim=self.dim)
                     ids.append(cid)
                     embeddings.append(vec.tolist())
                     docs.append(str(ch.get("text", "")))
@@ -367,9 +428,11 @@ class LocalVectorStore:
                 total += len(ids)
             return total
 
-        for ch in chunks:
+        all_texts = [f"{ch.get('section', '')} {ch.get('text', '')}" for ch in chunks]
+        vecs = self._encode_passages(all_texts)
+        for ch, vec in zip(chunks, vecs):
             cid = str(ch["chunk_id"])
-            self._mem_vecs[cid] = embed_text_local(f"{ch.get('section', '')} {ch.get('text', '')}", dim=self.dim)
+            self._mem_vecs[cid] = vec
             self._mem_meta[cid] = {
                 "chunk_id": cid,
                 "doc_id": str(ch["doc_id"]),
@@ -471,7 +534,7 @@ class LocalVectorStore:
         top_k: int = 5,
         allowed_doc_ids: Optional[Set[str]] = None,
     ) -> List[Dict[str, Any]]:
-        q_vec = embed_text_local(query, dim=self.dim)
+        q_vec = self._encode_query(query)
         if float(np.linalg.norm(q_vec)) <= 1e-8:
             return []
 
@@ -586,9 +649,14 @@ class LocalVectorStore:
         return len(self._mem_vecs)
 
     def info(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "backend": self.backend,
             "path": str(self.store_path),
             "dim": self.dim,
             "indexed_passages": self.count(),
+            "embed_backend": self.embed_backend,
+            "embed_model": self.embed_model,
         }
+        if self.embed_fallback_reason:
+            out["embed_fallback_reason"] = self.embed_fallback_reason
+        return out

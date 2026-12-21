@@ -19,6 +19,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import asyncio
+import html
 import json
 import os
 import threading
@@ -27,9 +28,9 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -185,9 +186,37 @@ class BatchToggleDocsRequest(BaseModel):
     doc_ids: Optional[List[str]] = None
 
 
+def _public_base_url(request: Request) -> str:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+    return f"{proto}://{host}".rstrip("/") if host else str(request.base_url).rstrip("/")
+
+
 @app.get("/")
 def serve_index():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+def robots_txt(request: Request) -> str:
+    base_url = _public_base_url(request)
+    return f"User-agent: *\nAllow: /\nSitemap: {base_url}/sitemap.xml\n"
+
+
+@app.get("/sitemap.xml")
+def sitemap_xml(request: Request) -> Response:
+    base_url = html.escape(_public_base_url(request), quote=True)
+    xml_body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        "  <url>\n"
+        f"    <loc>{base_url}/</loc>\n"
+        "    <changefreq>weekly</changefreq>\n"
+        "    <priority>1.0</priority>\n"
+        "  </url>\n"
+        "</urlset>\n"
+    )
+    return Response(content=xml_body, media_type="application/xml")
 
 
 @app.get("/api/network/status")

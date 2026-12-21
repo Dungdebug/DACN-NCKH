@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import difflib
 import math
+import re
 from typing import Callable, List, Optional, Set
 
 from webapp.hybrid_retrieval.models import ChannelHit, CorpusView
@@ -66,8 +67,10 @@ class BM25Retriever:
         n_docs = max(1, len(corpus.chunks))
         avg_dl = max(1.0, float(corpus.avg_dl or 1.0))
 
+        acronyms = {a.lower() for a in re.findall(r"\b[A-Z][A-Z0-9-]{1,7}\b", query or "") if len(a) >= 2}
         idf_cache = {
-            term: math.log(1.0 + (n_docs - corpus.df.get(term, 1) + 0.5) / (corpus.df.get(term, 1) + 0.5))
+            term: (2.2 if term in acronyms else 1.0)
+            * math.log(1.0 + (n_docs - corpus.df.get(term, 1) + 0.5) / (corpus.df.get(term, 1) + 0.5))
             for term in q_unique
         }
 

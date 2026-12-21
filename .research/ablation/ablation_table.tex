@@ -1,0 +1,15 @@
+\begin{table}[t]
+\centering
+\caption{Single-variable ablation (R0--R3) of the 100\% Homegrown Struct-HOPE Multi-Task system on the 36-query 6-bucket Vietnamese/bilingual RAG benchmark.}
+\label{tab:ablation}
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{Method} & \textbf{Pass (\%)} $\uparrow$ & \textbf{R@5 (\%)} $\uparrow$ & \textbf{NDCG@5 (\%)} $\uparrow$ & \textbf{FactRec (\%)} $\uparrow$ & \textbf{Leak (\%)} $\downarrow$ & \textbf{Ref-F1 (\%)} $\uparrow$ & \textbf{p50 (ms)} $\downarrow$ & \textbf{p95 (ms)} $\downarrow$ \\
+\midrule
+R0: Baseline (Hash + Regex) & \underline{91.67} & \textbf{100.00} & \underline{99.27} & 92.39 & \underline{10.00} & \textbf{100.00} & \textbf{22.9} & \textbf{33.0} \\
+R1: +Struct-HOPE Homegrown Encoder & \underline{91.67} & \textbf{100.00} & \textbf{99.32} & 93.06 & \underline{10.00} & \textbf{100.00} & \underline{38.4} & \underline{59.3} \\
+R2: +Head-2 Structure Classifier & \underline{91.67} & \textbf{100.00} & \textbf{99.32} & \textbf{95.83} & \underline{10.00} & \textbf{100.00} & 99.1 & 378.5 \\
+R3: +Head-3 Rerank \& Refusal (Full) & \textbf{97.22} & \textbf{100.00} & 98.09 & \underline{93.61} & \textbf{0.00} & \textbf{100.00} & 115.5 & 472.8 \\
+\bottomrule
+\end{tabular}
+\end{table}

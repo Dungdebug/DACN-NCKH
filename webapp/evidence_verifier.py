@@ -16,10 +16,25 @@ refusal message is returned so the system never hallucinates or stitches unrelat
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 import re
 import time
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+
+def _get_head3_runtime() -> Any:
+    """Lazy loader for trained Head 3 Sentence Relevance & Refusal Gate when `USE_HEAD3_RERANK_REFUSAL=1`."""
+    if os.environ.get("USE_HEAD3_RERANK_REFUSAL", "0").strip() != "1":
+        return None
+    try:
+        from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+        if UnifiedEncoderRuntime.is_head3_enabled():
+            return UnifiedEncoderRuntime.get_instance()
+    except Exception:
+        return None
+    return None
 
 
 STANDARD_REFUSAL_MESSAGE = (
@@ -28,21 +43,32 @@ STANDARD_REFUSAL_MESSAGE = (
 
 _STOPWORDS = frozenset({
     # Vietnamese question & function words
+    # Note: deliberately exclude ambiguous accent-stripped content syllables
+    # ("tai"->tài, "ca"->cá, "dung"->dụng, "co"->cơ, "tu"->tự, "do"->do) which are
+    # filtered in accented form BEFORE accent-stripping in `_content_tokens`.
     "la", "gi", "nhu", "the", "nao", "cho", "toi", "minh", "em", "ban", "hoi", "biet", "hay",
     "xin", "vui", "long", "cua", "cac", "nhung", "mot", "nhieu", "trong", "ngoai", "tren", "duoi",
-    "ve", "voi", "va", "hoac", "hay", "nhung", "ma", "thi", "de", "duoc", "bi", "co", "khong",
-    "da", "dang", "se", "tu", "den", "tai", "theo", "vi", "do", "boi", "nen", "neu", "khi",
-    "nay", "do", "kia", "day", "ay", "no", "chung", "ta", "ho", "nguoi", "cai", "viec", "su",
-    "tat", "ca", "toan", "bo", "het", "chi", "tiet", "tom", "tat", "trinh", "bay", "neu", "giai",
-    "thich", "phan", "tich", "liet", "ke", "gom", "bao", "nhieu", "sao", "dau", "luc", "may",
-    "chuong", "muc", "phan", "trang", "tai", "lieu", "file", "bai", "doan", "noi", "dung",
+    "ve", "voi", "va", "hoac", "ma", "thi", "de", "duoc", "bi", "khong",
+    "da", "dang", "se", "den", "theo", "vi", "boi", "nen", "neu", "khi",
+    "nay", "kia", "day", "ay", "no", "chung", "ta", "ho", "nguoi", "cai", "viec", "su",
+    "tat", "toan", "bo", "het", "chi", "tiet", "tom", "trinh", "bay", "giai",
+    "thich", "phan", "tich", "liet", "ke", "gom", "bao", "sao", "dau", "luc", "may",
+    "chuong", "muc", "trang", "lieu", "file", "bai", "doan", "noi",
     # English question & function words
     "what", "which", "who", "whom", "where", "when", "why", "how", "is", "are", "was", "were",
-    "be", "been", "being", "have", "has", "had", "do", "does", "did", "can", "could", "will",
-    "would", "shall", "should", "may", "might", "the", "and", "for", "with", "that", "this",
+    "be", "been", "being", "have", "has", "had", "does", "did", "can", "could", "will",
+    "would", "shall", "should", "might", "the", "and", "for", "with", "that", "this",
     "from", "into", "about", "of", "in", "on", "at", "to", "by", "as", "an", "or", "if",
     "explain", "describe", "list", "show", "give", "tell", "me", "all", "full", "section", "chapter",
 })
+
+# Exact Vietnamese accented function words/phrases stripped BEFORE accent-stripping
+# so "tài" (tài chính), "cá" (cá nhân), "dụng" (ứng dụng), "cơ" (cơ chế), "tự" (tự do), "do" are kept.
+_VI_ACCENTED_STOP_RE = re.compile(
+    r"\b(?:tất\s+cả|tài\s+liệu|nội\s+dung|tại|cả|có|từ|đó|dùng)\b",
+    re.IGNORECASE,
+)
+_ASCII_STOP_PHRASE_RE = re.compile(r"\b(?:tat\s+ca|tai\s+lieu|noi\s+dung)\b", re.IGNORECASE)
 
 _NUMERIC_QUERY_CUES = (
     "bao nhieu", "may ", "nam nao", "thoi gian nao", "khi nao", "ngay nao", "thang nao",
@@ -88,7 +114,10 @@ def _diacritic_tokens(text: str) -> Set[str]:
 
 
 def _content_tokens(text: str) -> List[str]:
-    return [t for t in _norm_tokens(text) if t not in _STOPWORDS]
+    nfc = unicodedata.normalize("NFC", (text or "").lower())
+    cleaned = _VI_ACCENTED_STOP_RE.sub(" ", nfc)
+    ascii_cleaned = _ASCII_STOP_PHRASE_RE.sub(" ", _strip_accents(cleaned))
+    return [t for t in re.findall(r"[a-z0-9]+", ascii_cleaned) if (len(t) >= 2 or t.isdigit()) and t not in _STOPWORDS]
 
 
 def _bigrams(tokens: Sequence[str]) -> Set[str]:
@@ -199,13 +228,26 @@ class EvidenceVerifier:
     def _detect_contradictions(
         cls,
         verified_items: List[Tuple[EvidenceAssessment, Dict[str, Any]]],
+        direct_docs: Optional[Set[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """Detects numeric/unit and regulatory-polarity contradictions across verified passages."""
+        """
+        Detects numeric/unit and regulatory-polarity contradictions across verified passages.
+        Records contradictions strictly in metadata (never overwrites `direct_answer` label
+        so valid multi-metric passages are never demoted or zeroed).
+        """
         contradictions: List[Dict[str, Any]] = []
         pool = verified_items[:8]
+        scoped_docs = direct_docs if direct_docs is not None else {
+            a.doc_id for a, _ in pool if a.label == "direct_answer" and a.doc_id
+        }
+        if not scoped_docs:
+            return contradictions
+
         for i in range(len(pool)):
             a_ass, a_f = pool[i]
             if a_ass.label not in ("direct_answer", "supporting"):
+                continue
+            if a_ass.doc_id not in scoped_docs:
                 continue
             a_toks = set(_content_tokens(f"{a_f['section']} {a_f['text']}"))
             a_nums = _NUM_UNIT_RE.findall(a_f["text"])
@@ -216,17 +258,20 @@ class EvidenceVerifier:
                 b_ass, b_f = pool[j]
                 if b_ass.label not in ("direct_answer", "supporting"):
                     continue
+                if b_ass.doc_id not in scoped_docs:
+                    continue
                 if a_f["chunk_id"] == b_f["chunk_id"]:
                     continue
                 b_toks = set(_content_tokens(f"{b_f['section']} {b_f['text']}"))
                 shared = a_toks & b_toks
-                if len(shared) < 3:
+                if len(shared) < 5:
                     continue
 
-                # 1. Numeric/unit mismatch on same unit for overlapping subject
+                # 1. Numeric/unit mismatch only when comparing different documents or matching metric sentences
                 b_nums = _NUM_UNIT_RE.findall(b_f["text"])
+                shared_query_terms = set(a_ass.matched_terms) & set(b_ass.matched_terms)
                 num_conflict = None
-                if a_nums and b_nums:
+                if a_nums and b_nums and a_f["doc_id"] != b_f["doc_id"] and len(shared_query_terms) >= 2 and len(shared) >= 8:
                     a_by_unit: Dict[str, Set[str]] = {}
                     for val, unit in a_nums:
                         u = _strip_accents(unit.lower()).strip()
@@ -235,11 +280,9 @@ class EvidenceVerifier:
                         u = _strip_accents(unit.lower()).strip()
                         v = val.replace(",", ".")
                         if u in a_by_unit and v not in a_by_unit[u]:
-                            # Require at least one shared term matching the query
-                            if set(a_ass.matched_terms) & set(b_ass.matched_terms):
-                                a_val = sorted(a_by_unit[u])[0]
-                                num_conflict = f"Mâu thuẫn số liệu ({a_val} {unit} vs {v} {unit})"
-                                break
+                            a_val = sorted(a_by_unit[u])[0]
+                            num_conflict = f"Mâu thuẫn số liệu ({a_val} {unit} vs {v} {unit})"
+                            break
 
                 if num_conflict:
                     contradictions.append({
@@ -250,8 +293,6 @@ class EvidenceVerifier:
                         "chunk_a": a_f["chunk_id"],
                         "chunk_b": b_f["chunk_id"],
                     })
-                    b_ass.label = "contradictory"
-                    b_ass.reason = num_conflict
                     continue
 
                 # 2. Affirmative vs negative regulatory conflict across different documents/sections
@@ -261,7 +302,7 @@ class EvidenceVerifier:
                     (a_aff and not a_neg and b_neg and not b_aff)
                     or (a_neg and not a_aff and b_aff and not b_neg)
                 ):
-                    if len(set(a_ass.matched_terms) & set(b_ass.matched_terms)) >= 2:
+                    if len(shared_query_terms) >= 2:
                         detail = "Mâu thuẫn quy định khẳng định / phủ định giữa hai nguồn tài liệu"
                         contradictions.append({
                             "type": "polarity_conflict",
@@ -271,8 +312,6 @@ class EvidenceVerifier:
                             "chunk_a": a_f["chunk_id"],
                             "chunk_b": b_f["chunk_id"],
                         })
-                        b_ass.label = "contradictory"
-                        b_ass.reason = detail
 
                 if len(contradictions) >= 3:
                     return contradictions
@@ -438,11 +477,28 @@ class EvidenceVerifier:
                     label = "weak"
                     reason = "Đoạn nội dung quá ngắn."
             else:
-                has_core_match = (
-                    (subj_cov >= 0.50 and (kw_cov >= 0.45 or bg_cov >= 0.34 or phrase_bonus > 0))
-                    or (sec_subj_cov >= 0.65 and kw_cov >= 0.35)
-                    or (len(q_content_set) == 1 and kw_cov == 1.0 and diac_match_ratio >= 0.50)
-                )
+                # Short 2-word Vietnamese compounds ("triết học", "học sâu") must match BOTH syllables
+                # with phrase/bigram adjacency; 3-4 word queries without any bigram/phrase match require >= 75% coverage.
+                if len(subj_set) == 2:
+                    has_core_match = (
+                        subj_cov >= 0.99
+                        and (bg_cov > 0.0 or phrase_bonus > 0.0 or sec_subj_cov >= 0.99)
+                        and diac_match_ratio >= 0.50
+                    )
+                elif 3 <= len(subj_set) <= 4 and bg_cov == 0.0 and phrase_bonus == 0.0:
+                    has_core_match = (
+                        diac_match_ratio >= 0.65
+                        and (
+                            (subj_cov >= 0.99 and kw_cov >= 0.75)
+                            or (sec_subj_cov >= 0.75 and kw_cov >= 0.50)
+                        )
+                    )
+                else:
+                    has_core_match = (
+                        (subj_cov >= 0.50 and (kw_cov >= 0.45 or bg_cov >= 0.34 or phrase_bonus > 0))
+                        or (sec_subj_cov >= 0.65 and kw_cov >= 0.35)
+                        or (len(q_content_set) == 1 and kw_cov == 1.0 and diac_match_ratio >= 0.50)
+                    )
                 # Guard: numeric questions without any numbers in text cannot be direct_answer alone
                 if is_numeric_q and intent_penalty > 0:
                     has_core_match = False
@@ -477,8 +533,119 @@ class EvidenceVerifier:
             )
             raw_pairs.append((ass, f, (chunk, float(ret_score))))
 
-        # Run cross-passage contradiction check on direct/supporting items
-        contradictions = cls._detect_contradictions([(a, f) for a, f, _ in raw_pairs])
+        # Optional trained Head 3 (Sentence Relevance & Calibrated Refusal Gate) integration
+        if not section_scoped and not overview_mode:
+            head3_rt = _get_head3_runtime()
+            if head3_rt is not None:
+                cand_indices: List[int] = []
+                cand_texts: List[str] = []
+                for idx_p, (ass, f, _) in enumerate(raw_pairs):
+                    if ass.label == "irrelevant" and ass.evidence_score <= 0.05:
+                        continue  # Out of allowed_doc_ids or TOC/noise
+                    txt_body = f["text"]
+                    sec_hdr = f["section"]
+                    scored_txt = (
+                        f"{sec_hdr}\n{txt_body}"
+                        if (sec_hdr and sec_hdr not in txt_body[:140])
+                        else txt_body
+                    )
+                    cand_indices.append(idx_p)
+                    cand_texts.append(scored_txt)
+
+                if cand_texts:
+                    try:
+                        h3_scores = head3_rt.score_query_texts(query, cand_texts)
+                    except Exception:
+                        h3_scores = []
+
+                    if len(h3_scores) == len(cand_indices):
+                        rel_thr = float(getattr(head3_rt, "relevance_threshold", 0.45))
+                        ans_thr = float(getattr(head3_rt, "refusal_threshold", 0.50))
+                        h3_by_idx: Dict[int, Tuple[float, float]] = {}
+                        lex_ev_by_idx: Dict[int, float] = {}
+
+                        for idx_p, (rel_p, ans_p) in zip(cand_indices, h3_scores):
+                            h3_by_idx[idx_p] = (rel_p, ans_p)
+                            ass, f, _ = raw_pairs[idx_p]
+                            lex_ev = ass.evidence_score
+                            lex_ev_by_idx[idx_p] = lex_ev
+                            has_num_ok = (not is_numeric_q) or bool(
+                                _NUM_UNIT_RE.search(f["text"])
+                                or _YEAR_RE.search(f["text"])
+                                or re.search(r"\b\d+(?:[.,]\d+)?\b", f["text"])
+                            )
+
+                            # 1) Rescue borderline true technical/bilingual/paraphrase answers
+                            if (
+                                ass.label in ("supporting", "weak")
+                                and ans_p >= ans_thr
+                                and rel_p >= rel_thr
+                                and has_num_ok
+                                and (ass.keyword_coverage >= 0.22 or ass.subject_coverage >= 0.25 or ans_p >= 0.72)
+                            ):
+                                ass.label = "direct_answer"
+                                ass.evidence_score = max(lex_ev, 0.50 * lex_ev + 0.50 * ans_p)
+                                ass.reason = f"{ass.reason} [Head3 rescue rel={rel_p:.2f}, ans={ans_p:.2f}]"
+                            else:
+                                # Blend calibrated Head 3 confidence into ranking score
+                                ass.evidence_score = max(
+                                    0.0,
+                                    min(1.0, 0.65 * lex_ev + 0.35 * (0.50 * rel_p + 0.50 * ans_p)),
+                                )
+
+                        # 2) Strict refusal guard when BOTH Head 3 AND lexical verification are weak/borderline
+                        max_ans_p = max((a for _, a in h3_scores), default=0.0)
+                        max_rel_p = max((r for r, _ in h3_scores), default=0.0)
+                        if max_ans_p < ans_thr * 0.65 and max_rel_p < rel_thr * 0.65:
+                            for idx_p in cand_indices:
+                                ass = raw_pairs[idx_p][0]
+                                if (
+                                    ass.label == "direct_answer"
+                                    and lex_ev_by_idx.get(idx_p, 0.0) < 0.58
+                                    and ass.bigram_coverage < 0.25
+                                    and ass.keyword_coverage < 0.55
+                                ):
+                                    ass.label = "weak"
+                                    ass.reason = f"Head3 refusal gate (ans={max_ans_p:.2f}, rel={max_rel_p:.2f})."
+
+                        # 3) Prune off-doc / low-relevance chunks when a high-confidence winning doc exists (non-compare)
+                        direct_cands = [
+                            (idx_p, raw_pairs[idx_p][0], h3_by_idx[idx_p])
+                            for idx_p in cand_indices
+                            if raw_pairs[idx_p][0].label == "direct_answer"
+                        ]
+                        if direct_cands and intent != "compare":
+                            direct_cands.sort(
+                                key=lambda x: (x[1].evidence_score, x[2][1], x[2][0]),
+                                reverse=True,
+                            )
+                            best_idx, best_ass, (best_rel, best_ans) = direct_cands[0]
+                            best_doc = best_ass.doc_id
+                            best_lex_ev = lex_ev_by_idx.get(best_idx, best_ass.evidence_score)
+                            if best_doc and (best_rel >= rel_thr or best_ass.evidence_score >= 0.55 or best_lex_ev >= 0.55):
+                                for idx_p in cand_indices:
+                                    if idx_p == best_idx:
+                                        continue
+                                    ass = raw_pairs[idx_p][0]
+                                    rel_p, ans_p = h3_by_idx[idx_p]
+                                    if ass.doc_id != best_doc:
+                                        if (
+                                            rel_p < rel_thr * 0.85
+                                            or ans_p < ans_thr * 0.75
+                                            or rel_p < best_rel - 0.16
+                                            or (best_ass.evidence_score - ass.evidence_score >= 0.08)
+                                        ):
+                                            ass.label = "weak"
+                                            ass.reason = f"Head3 cross-doc prune (rel={rel_p:.2f}, ans={ans_p:.2f})."
+                                    elif ass.label == "direct_answer" and rel_p < rel_thr * 0.55 and ans_p < ans_thr * 0.50 and lex_ev_by_idx.get(idx_p, 0.0) < 0.62:
+                                        ass.label = "supporting"
+
+        # Run cross-passage contradiction check strictly within direct_docs (metadata-only, never demotes direct_answer)
+        initial_direct_docs = {a.doc_id for a, _, _ in raw_pairs if a.label == "direct_answer" and a.doc_id}
+        contradictions = cls._detect_contradictions(
+            [(a, f) for a, f, _ in raw_pairs],
+            direct_docs=initial_direct_docs,
+        )
 
         assessments: List[EvidenceAssessment] = []
         direct_pairs: List[Tuple[EvidenceAssessment, Tuple[Any, float]]] = []
@@ -509,27 +676,26 @@ class EvidenceVerifier:
                 verify_ms=(time.perf_counter() - t0) * 1000.0,
             )
 
-        # Keep direct answers first, plus contradictory counterparts (for transparent warning)
-        # and at most 2 high-score supporting passages from matching doc/section.
+        # Keep direct answers first, plus at most 2 high-score supporting passages strictly within direct_docs
         if not section_scoped and not overview_mode:
             direct_pairs.sort(key=lambda item: (item[0].evidence_score, item[0].retrieval_score), reverse=True)
             supporting_pairs.sort(key=lambda item: (item[0].evidence_score, item[0].retrieval_score), reverse=True)
 
         selected: List[Tuple[Any, float]] = [pair for _, pair in direct_pairs]
         seen_cids = {ass.chunk_id for ass, _ in direct_pairs}
+        direct_docs = {ass.doc_id for ass, _ in direct_pairs}
 
         for ass, pair in contradictory_pairs:
-            if ass.chunk_id not in seen_cids:
+            if ass.chunk_id not in seen_cids and (overview_mode or ass.doc_id in direct_docs):
                 selected.append(pair)
                 seen_cids.add(ass.chunk_id)
 
         if not section_scoped:
-            direct_docs = {ass.doc_id for ass, _ in direct_pairs}
             added_sup = 0
             for ass, pair in supporting_pairs:
                 if added_sup >= 2:
                     break
-                if ass.chunk_id not in seen_cids and (ass.doc_id in direct_docs or ass.evidence_score >= 0.40):
+                if ass.chunk_id not in seen_cids and (overview_mode or ass.doc_id in direct_docs):
                     selected.append(pair)
                     seen_cids.add(ass.chunk_id)
                     added_sup += 1

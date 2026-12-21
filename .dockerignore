@@ -1,0 +1,33 @@
+.git/
+.gitignore
+.research/
+.pytest_cache/
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+tests/
+docs/
+scripts/
+
+# Exclude large training binaries except the homegrown BPE tokenizer
+data/struct_hope_bin/*
+!data/struct_hope_bin/bpe_8k_struct.json
+
+# Exclude local runtime caches & user DBs
+webapp/data/vectors_local*
+webapp/data/qdrant_local*
+webapp/data/chroma_local*
+webapp/data/mem_bank/
+webapp/data/snapshots/
+webapp/data/*.sqlite3*
+
+# Keep ONLY the 2 homegrown production checkpoints (Struct-HOPE SFT + Unified Heads)
+checkpoints/*
+!checkpoints/struct_hope_sft/
+checkpoints/struct_hope_sft/*
+!checkpoints/struct_hope_sft/best.pt
+!checkpoints/unified_zero_llm/
+checkpoints/unified_zero_llm/*
+!checkpoints/unified_zero_llm/heads.pt

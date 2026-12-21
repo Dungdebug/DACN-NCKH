@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from webapp.evidence_verifier import EvidenceVerifier, STANDARD_REFUSAL_MESSAGE, VerificationResult
@@ -25,6 +26,28 @@ _TITLE_STOP = frozenset({
     "la", "gi", "nhu", "the", "nao", "giai", "thich", "chi", "tiet", "hay", "neu", "trinh",
     "bay", "noi", "dung", "cua", "trong", "tai", "lieu", "co", "nhung", "tom", "luoc",
 })
+
+
+def _diacritic_consistent_tokens(query: str, title: str, matched_norm: Set[str]) -> Set[str]:
+    """Filter out false accent-stripped collisions (e.g. 'nhắn' vs 'nhân') when both sides carry diacritics."""
+    if not matched_norm:
+        return set()
+    q_by_ascii: Dict[str, Set[str]] = {}
+    for w in re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFC", (query or "").lower())):
+        if not w.isascii():
+            q_by_ascii.setdefault(strip_accents(w), set()).add(w)
+    t_by_ascii: Dict[str, Set[str]] = {}
+    for w in re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFC", (title or "").lower())):
+        if not w.isascii():
+            t_by_ascii.setdefault(strip_accents(w), set()).add(w)
+    confirmed: Set[str] = set()
+    for tok in matched_norm:
+        qw = q_by_ascii.get(tok)
+        tw = t_by_ascii.get(tok)
+        if qw and tw and not (qw & tw):
+            continue
+        confirmed.add(tok)
+    return confirmed
 
 
 class HybridReranker:
@@ -120,10 +143,10 @@ class HybridReranker:
             top1_did, top1_chs = doc_ranked[0]
             s1 = top1_chs[0].final_score
             s2 = doc_ranked[1][1][0].final_score
-            if s1 >= 1.25 * max(s2, 1e-9):
+            if s1 >= 1.18 * max(s2, 1e-9):
                 return top1_chs[:base_k]
             allowed_top2 = {top1_did, doc_ranked[1][0]}
-            tight = [c for c in candidates if c.chunk.doc_id in allowed_top2 and c.final_score >= 0.72 * s1]
+            tight = [c for c in candidates if c.chunk.doc_id in allowed_top2 and c.final_score >= 0.80 * s1]
             return (tight or top1_chs)[:base_k]
 
         best_doc_score = doc_ranked[0][1][0].final_score
@@ -226,6 +249,7 @@ class HybridReranker:
         best_sec_path: str = ""
         best_H = 0.0
         best_R: Set[str] = set()
+        best_matched_t: Set[str] = set()
         best_sec_rank_score = 0.0
 
         if cfg.enable_subtree_expansion and q_core_set and not req.is_compare:
@@ -244,14 +268,15 @@ class HybridReranker:
                 sec_toks_core = {t for t in norm_tokens(sec_no_paren) if t not in _TITLE_STOP} or sec_toks
                 if len(sec_toks) < 2 and len(sec_toks_core) < 2:
                     continue
-                matched_t = sec_toks & q_core_set
+                matched_t = _diacritic_consistent_tokens(req.resolved_query, ch.section or "", sec_toks & q_core_set)
+                matched_core = _diacritic_consistent_tokens(req.resolved_query, ch.section or "", sec_toks_core & q_core_set)
                 if len(matched_t) < 2:
                     continue
                 H = max(
                     len(matched_t) / max(1, len(sec_toks)),
-                    len(sec_toks_core & q_core_set) / max(1, len(sec_toks_core)),
+                    len(matched_core) / max(1, len(sec_toks_core)),
                 )
-                R = q_core_set - sec_toks
+                R = q_core_set - matched_t
                 if H >= 0.50:
                     # Prefer higher title coverage H, more matched title tokens, and smaller residual R
                     rank_sc = (
@@ -267,6 +292,7 @@ class HybridReranker:
                         best_sec_path = getattr(ch, "section_path", "") or ch.section
                         best_H = H
                         best_R = R
+                        best_matched_t = matched_t
 
         asks_all_files = any(
             kw in norm_query for kw in ("cac tai lieu", "cac file", "nhieu file", "all docs", "all files")
@@ -307,8 +333,17 @@ class HybridReranker:
                     return exact_sec, True, False
                 return exact_sec[:12], True, True
 
-        # Route B (Scoped Detail inside Section — SA-CMS Level 1): query names section (H >= 0.50) AND asks specific detail (R non-empty)
-        if not multi_doc_overview and best_sec_key is not None and best_H >= 0.50 and len(best_R) >= 1 and not wants_all:
+        # Route B (Scoped Detail inside Section — SA-CMS Level 1): query names section (H >= 0.50) AND asks specific detail (R bounded, same winning doc)
+        top_reranked_doc = reranked[0].chunk.doc_id if reranked else None
+        if (
+            not multi_doc_overview
+            and best_sec_key is not None
+            and best_H >= 0.50
+            and len(best_matched_t) >= 2
+            and 1 <= len(best_R) <= max(4, len(best_matched_t))
+            and (top_reranked_doc is None or best_sec_key[0] == top_reranked_doc)
+            and not wants_all
+        ):
             sec_subtree = _collect_section_subtree(best_sec_key, best_sec_id, best_sec_path)
             if sec_subtree:
                 scored_scoped: List[Tuple[float, FusedCandidate]] = []

@@ -1,0 +1,3 @@
+{"id": "q15", "bucket": "parenthetical_bilingual", "error_type": "cross_doc_leakage", "query": "Ứng dụng của NLP trong tài liệu là gì?", "fact_recall": 1.0}
+{"id": "q25", "bucket": "multidoc_disambiguation", "error_type": "cross_doc_leakage", "query": "Trong ứng dụng quản lý tài chính cá nhân, cơ chế xác thực JWT và mã hóa dữ liệu nhạy cảm được cấu hình như thế nào?", "fact_recall": 1.0}
+{"id": "q27", "bucket": "multidoc_disambiguation", "error_type": "cross_doc_leakage", "query": "Kết quả kiểm thử hiệu năng và độ trễ API của ứng dụng quản lý tài chính cá nhân đạt bao nhiêu?", "fact_recall": 1.0}

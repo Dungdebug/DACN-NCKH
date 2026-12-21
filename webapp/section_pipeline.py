@@ -14,10 +14,25 @@ Solves 4 production issues with toggleable feature flags (turning flags OFF reve
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
+import os
 import re
 import time
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+
+def _get_head2_runtime() -> Any:
+    """Lazy loader for trained Head 2 Structure Classifier when `USE_HEAD2_STRUCTURE=1`."""
+    if os.environ.get("USE_HEAD2_STRUCTURE", "0").strip() != "1":
+        return None
+    try:
+        from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+        if UnifiedEncoderRuntime.is_head2_enabled():
+            return UnifiedEncoderRuntime.get_instance()
+    except Exception:
+        return None
+    return None
 
 
 @dataclass
@@ -46,12 +61,50 @@ def _norm_tokens(text: str) -> List[str]:
 
 
 _ROUTE_STOPWORDS = frozenset({
-    "cho", "toi", "hoi", "biet", "tat", "ca", "toan", "bo", "het", "noi", "dung", "cua",
+    "cho", "toi", "hoi", "biet", "tat", "toan", "bo", "het", "noi", "dung", "cua",
     "ve", "phan", "muc", "chuong", "section", "chapter", "la", "gi", "nhu", "the", "nao",
-    "giai", "thich", "chi", "tiet", "hay", "neu", "trinh", "bay", "trong", "tai", "lieu",
-    "co", "nhung", "tom", "luoc", "day", "du", "tron", "file", "cac", "mot", "va", "voi",
+    "giai", "thich", "chi", "tiet", "hay", "neu", "trinh", "bay", "trong", "lieu",
+    "nhung", "tom", "luoc", "day", "du", "tron", "file", "cac", "mot", "va", "voi",
     "the", "of", "in", "about", "all", "full", "what", "is", "are", "explain", "describe",
 })
+
+# Exact Vietnamese accented function words/phrases stripped BEFORE accent-stripping
+# so content syllables like "tài" (tài chính), "cá" (cá nhân), "cơ" (cơ sở/cơ chế), "tự" (tự do) are preserved.
+_VI_STOP_PHRASES_RE = re.compile(
+    r"\b(?:tất\s+cả|tài\s+liệu|nội\s+dung|tại|cả|có|từ|đó)\b",
+    re.IGNORECASE,
+)
+_ASCII_STOP_PHRASES_RE = re.compile(r"\b(?:tat\s+ca|tai\s+lieu|noi\s+dung)\b", re.IGNORECASE)
+
+
+def _route_clean_tokens(text: str, extra_stop: Optional[frozenset] = None) -> List[str]:
+    nfc = unicodedata.normalize("NFC", (text or "").lower())
+    cleaned = _VI_STOP_PHRASES_RE.sub(" ", nfc)
+    ascii_cleaned = _ASCII_STOP_PHRASES_RE.sub(" ", _strip_accents(cleaned))
+    stop = _ROUTE_STOPWORDS if extra_stop is None else (_ROUTE_STOPWORDS | extra_stop)
+    return [t for t in re.findall(r"[a-z0-9]+", ascii_cleaned) if (len(t) >= 2 or t.isdigit()) and t not in stop]
+
+
+def _diacritic_consistent_tokens(query: str, title: str, matched_norm: Set[str]) -> Set[str]:
+    """Reject accent-stripped false collisions (e.g. 'nhắn' vs 'nhân') when both sides carry diacritics."""
+    if not matched_norm:
+        return set()
+    q_by_ascii: Dict[str, Set[str]] = {}
+    for w in re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFC", (query or "").lower())):
+        if not w.isascii():
+            q_by_ascii.setdefault(_strip_accents(w), set()).add(w)
+    t_by_ascii: Dict[str, Set[str]] = {}
+    for w in re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFC", (title or "").lower())):
+        if not w.isascii():
+            t_by_ascii.setdefault(_strip_accents(w), set()).add(w)
+    confirmed: Set[str] = set()
+    for tok in matched_norm:
+        qw = q_by_ascii.get(tok)
+        tw = t_by_ascii.get(tok)
+        if qw and tw and not (qw & tw):
+            continue
+        confirmed.add(tok)
+    return confirmed
 
 _WANTS_ALL_CUES = (
     "tat ca", "toan bo", "noi dung", "day du", "tron bo", "trinh bay",
@@ -285,6 +338,9 @@ def chunk_pdf_by_headings(
         return acc
 
     current_sec = _start_section(1, "Mở đầu", page_pairs[0][0])
+    head2_rt = _get_head2_runtime()
+    neural_bullet_lines: Set[Tuple[int, str]] = set()
+    _H2_LEVEL_MAP = {"CHAPTER": 1, "SECTION": 2, "SUBSECTION": 3}
 
     for page_num, body in page_pairs:
         body_head_norm = _strip_accents(body[:300].lower())
@@ -295,7 +351,29 @@ def chunk_pdf_by_headings(
         )
         in_footnote = False
         raw_lines = body.splitlines()
-        for ln_raw in raw_lines:
+
+        # Optional trained Head 2 Structure Classifier tie-breaker for PDF lines
+        h2_preds: Dict[int, Tuple[str, float]] = {}
+        if head2_rt is not None and raw_lines:
+            cand_idx: List[int] = []
+            cand_lines: List[str] = []
+            cand_meta: List[Dict[str, Any]] = []
+            denom = max(1, len(raw_lines) - 1)
+            for li, raw_l in enumerate(raw_lines):
+                stripped_l = raw_l.strip()
+                if stripped_l and not _PAGE_NUM_ONLY_RE.match(stripped_l):
+                    cand_idx.append(li)
+                    cand_lines.append(stripped_l)
+                    cand_meta.append({"font_size_ratio": 1.0, "is_bold": False, "page_pos_ratio": li / denom})
+            if cand_lines:
+                try:
+                    cls_out = head2_rt.classify_lines(cand_lines, layout_meta=cand_meta)
+                    for li, pred in zip(cand_idx, cls_out):
+                        h2_preds[li] = pred
+                except Exception:
+                    h2_preds = {}
+
+        for li, ln_raw in enumerate(raw_lines):
             ln = ln_raw.strip()
             if not ln:
                 current_sec.lines.append((page_num, ""))
@@ -305,8 +383,26 @@ def chunk_pdf_by_headings(
             if _FOOTNOTE_SEP_RE.match(ln):
                 in_footnote = True
                 continue
+
+            h2_lbl, h2_conf = h2_preds.get(li, ("", 0.0))
+            if h2_lbl == "TOC_FOOTNOTE" and h2_conf >= 0.72 and not _CHAP_RE.match(ln):
+                continue
+            if h2_lbl == "BULLET_ITEM" and h2_conf >= 0.60:
+                neural_bullet_lines.add((page_num, ln))
+
             if not is_toc_page:
                 hd = _classify_pdf_heading(ln, in_footnote_zone=in_footnote)
+                if (
+                    hd is None
+                    and not in_footnote
+                    and h2_lbl in _H2_LEVEL_MAP
+                    and h2_conf >= 0.72
+                    and 4 <= len(ln) <= 110
+                    and not ln.endswith((".", ",", ";", "?", "!"))
+                    and not _CAPTION_RE.match(ln)
+                    and not _FOOTNOTE_CITE_RE.match(ln)
+                ):
+                    hd = (_H2_LEVEL_MAP[h2_lbl], ln[:95])
                 if hd is not None:
                     lvl, title = hd
                     # Merge consecutive chapter subtitle line if previous section was a bare "Chương X" with no body yet
@@ -355,9 +451,10 @@ def chunk_pdf_by_headings(
                 buf_lines.append(ln)
                 _flush_para()
                 continue
-            # Start new paragraph on explicit list/bullet markers or after sentence end if line starts capitalized
+            # Start new paragraph on explicit list/bullet markers, Head 2 BULLET_ITEM, or discourse cues
             if buf_lines and (
                 re.match(r"^[-*•+]\s+", ln)
+                or (p_num, ln) in neural_bullet_lines
                 or re.match(r"^(?:Thứ\s+(?:nhất|hai|ba|tư|năm)|Tóm\s+lại|Một\s+là|Hai\s+là)", ln)
             ):
                 _flush_para()
@@ -453,73 +550,134 @@ class SectionRoutingAdapter:
         if is_compare:
             return None
 
-        q_core = {t for t in _norm_tokens(query) if t not in _ROUTE_STOPWORDS}
+        q_core_list = _route_clean_tokens(query)
+        q_core = set(q_core_list)
         if len(q_core) < 2:
             return None
 
-        # Evaluate every unique non-TOC section in active documents
+        head2_rt = _get_head2_runtime()
+
+        # When Head 2 is enabled, collect & verify unique ancestor heading segments from section_path
+        ancestor_allowed: Set[str] = set()
+        if head2_rt is not None:
+            unique_ancs: List[str] = []
+            seen_anc_txt: Set[str] = set()
+            for ch in chunks:
+                if ch.doc_id not in allowed_doc_ids or cls._is_toc_chunk(ch):
+                    continue
+                sp = getattr(ch, "section_path", "") or ""
+                if " > " in sp:
+                    for seg in sp.split(" > ")[:-1]:
+                        seg_s = seg.strip()
+                        if seg_s and seg_s not in seen_anc_txt:
+                            seen_anc_txt.add(seg_s)
+                            unique_ancs.append(seg_s)
+            if unique_ancs:
+                cache = getattr(cls, "_head2_anc_cache", None)
+                if cache is None:
+                    cache = {}
+                    cls._head2_anc_cache = cache
+                uncached = [s for s in unique_ancs if s not in cache]
+                if uncached:
+                    try:
+                        anc_preds = head2_rt.classify_lines(
+                            uncached,
+                            layout_meta=[{"font_size_ratio": 1.35, "is_bold": True, "page_pos_ratio": 0.15} for _ in uncached],
+                        )
+                        if len(cache) > 2048:
+                            cache.clear()
+                        for seg_s, pred in zip(uncached, anc_preds):
+                            cache[seg_s] = pred
+                    except Exception:
+                        for seg_s in uncached:
+                            cache[seg_s] = ("SECTION", 0.5)
+                for seg_s in unique_ancs:
+                    lbl, conf = cache.get(seg_s, ("SECTION", 0.5))
+                    if lbl in ("CHAPTER", "SECTION", "SUBSECTION") or (lbl != "TOC_FOOTNOTE" and conf < 0.85):
+                        ancestor_allowed.add(seg_s)
+
+        # Evaluate every unique non-TOC section (and ancestor headings when Head 2 structure routing is enabled)
         best: Optional[Tuple[float, str, str, str, str, float, Set[str]]] = None
         seen_uids: Set[Tuple[str, str]] = set()
+        q_phrase = " ".join(q_core_list)
 
         for ch in chunks:
             if ch.doc_id not in allowed_doc_ids or cls._is_toc_chunk(ch):
                 continue
             uid = getattr(ch, "section_uid", "") or getattr(ch, "section_id", "") or f"{ch.doc_id}::{ch.section}"
-            key = (ch.doc_id, uid)
-            if key in seen_uids:
-                continue
-            seen_uids.add(key)
-
             raw_title = getattr(ch, "title", "") or getattr(ch, "section", "") or ""
             sec_path = getattr(ch, "section_path", "") or raw_title
-            # Strip leading numbering ("b) ", "2.2. ", "Chương 2: ") for clean semantic title matching
-            title_clean = re.sub(
-                r"^(?:(?:ch[uươ]ơng|ph[aầ]n|m[uụ]c|chapter|section)\s+(?:\d+|[ivxlcdm]+)\s*[:.\-–]?\s*|[ivxlcdm]+\.\s*|\d+(?:\.\d+)*\.?\s*|[a-zđ]\)\s*)",
-                "",
-                _strip_accents(raw_title.lower()),
-            ).strip()
-            # Also evaluate title without parenthetical English/alias glosses, e.g. "Học sâu (Deep Learning)" -> "hoc sau"
-            title_no_paren = re.sub(r"\([^)]{1,60}\)", " ", title_clean).strip()
-            t_toks = {t for t in _norm_tokens(title_clean) if t not in _ROUTE_STOPWORDS}
-            t_toks_core = {t for t in _norm_tokens(title_no_paren) if t not in _ROUTE_STOPWORDS} or t_toks
-            if len(t_toks) < 2 and len(t_toks_core) < 2:
-                continue
 
-            matched = t_toks & q_core
-            if len(matched) < 2:
-                continue
-            H_full = len(matched) / max(1, len(t_toks))
-            H_core = len(t_toks_core & q_core) / max(1, len(t_toks_core))
-            H = max(H_full, H_core)
-            R = q_core - t_toks
+            cand_entries: List[Tuple[str, str, str, int]] = [
+                (uid, raw_title, sec_path, int(getattr(ch, "level", 2))),
+            ]
+            if head2_rt is not None and " > " in sec_path:
+                sp_parts = [p.strip() for p in sec_path.split(" > ") if p.strip()]
+                for depth_i in range(len(sp_parts) - 1):
+                    anc_title = sp_parts[depth_i]
+                    if anc_title not in ancestor_allowed:
+                        continue
+                    anc_path = " > ".join(sp_parts[: depth_i + 1])
+                    anc_uid = f"{ch.doc_id}::anc::{anc_path}"
+                    cand_entries.append((anc_uid, anc_title, anc_path, depth_i + 1))
 
-            # Contiguous query phrase inside section title (e.g. "trí tuệ nhân tạo" in "Cơ sở lý thuyết trí tuệ nhân tạo")
-            q_phrase = " ".join(t for t in _norm_tokens(query) if t not in _ROUTE_STOPWORDS)
-            title_phrase = " ".join(t for t in _norm_tokens(title_no_paren or title_clean) if t not in _ROUTE_STOPWORDS)
-            phrase_in_title = bool(len(q_core) >= 2 and q_phrase and q_phrase in title_phrase)
+            for cand_uid, cand_title, cand_path, cand_level in cand_entries:
+                key = (ch.doc_id, cand_uid)
+                if key in seen_uids:
+                    continue
+                seen_uids.add(key)
 
-            # Strict full-section routing criteria:
-            # 1) Explicit "tất cả/toàn bộ <title>" with H >= 0.70 AND residual R small (<= 1),
-            # 2) Direct title lookup with H >= 0.85 AND residual R == 0 (never hijack detail questions!),
-            # 3) Exact contiguous phrase match inside a longer section title with R == 0 and H >= 0.45.
-            qualifies = (
-                (wants_all and H >= 0.70 and len(R) <= 1)
-                or (H >= 0.85 and len(R) == 0)
-                or (phrase_in_title and len(R) == 0 and H >= 0.45)
-            )
-            if not qualifies:
-                continue
+                # Strip leading numbering ("b) ", "2.2. ", "Chương 2: ") for clean semantic title matching
+                title_clean = re.sub(
+                    r"^(?:(?:ch[uươ]ơng|ph[aầ]n|m[uụ]c|chapter|section)\s+(?:\d+|[ivxlcdm]+)\s*[:.\-–]?\s*|[ivxlcdm]+\.\s*|\d+(?:\.\d+)*\.?\s*|[a-zđ]\)\s*)",
+                    "",
+                    cand_title,
+                    flags=re.IGNORECASE,
+                ).strip()
+                # Also evaluate title without parenthetical English/alias glosses, e.g. "Học sâu (Deep Learning)" -> "hoc sau"
+                title_no_paren = re.sub(r"\([^)]{1,60}\)", " ", title_clean).strip()
+                t_toks_list = _route_clean_tokens(title_clean)
+                t_toks_core_list = _route_clean_tokens(title_no_paren) or t_toks_list
+                t_toks = set(t_toks_list)
+                t_toks_core = set(t_toks_core_list)
+                if len(t_toks) < 2 and len(t_toks_core) < 2:
+                    continue
 
-            rank_sc = (
-                H * 2.5
-                + 0.20 * len(matched)
-                - 0.15 * len(R)
-                + (0.12 if len(t_toks) == len(q_core) else 0.0)
-                + (0.04 * min(4, getattr(ch, "level", 2)))
-                + (0.05 if ch.doc_id.startswith("upload_") else 0.0)
-            )
-            if best is None or rank_sc > best[0]:
-                best = (rank_sc, ch.doc_id, uid, raw_title, sec_path, H, R)
+                matched = _diacritic_consistent_tokens(query, cand_title, t_toks & q_core)
+                matched_core = _diacritic_consistent_tokens(query, cand_title, t_toks_core & q_core)
+                if len(matched) < 2:
+                    continue
+                H_full = len(matched) / max(1, len(t_toks))
+                H_core = len(matched_core) / max(1, len(t_toks_core))
+                H = max(H_full, H_core)
+                R = q_core - matched
+
+                # Contiguous query phrase inside section title (e.g. "trí tuệ nhân tạo" in "Cơ sở lý thuyết trí tuệ nhân tạo")
+                title_phrase = " ".join(t_toks_core_list or t_toks_list)
+                phrase_in_title = bool(len(q_core) >= 2 and q_phrase and q_phrase in title_phrase)
+
+                # Strict full-section routing criteria:
+                # 1) Explicit "tất cả/toàn bộ <title>" with H >= 0.70 AND residual R small (<= 1),
+                # 2) Direct title lookup with H >= 0.85 AND residual R == 0 (never hijack detail questions!),
+                # 3) Exact contiguous phrase match inside a longer section title with R == 0 and H >= 0.45.
+                qualifies = (
+                    (wants_all and H >= 0.70 and len(R) <= 1)
+                    or (H >= 0.85 and len(R) == 0)
+                    or (phrase_in_title and len(R) == 0 and H >= 0.45)
+                )
+                if not qualifies:
+                    continue
+
+                rank_sc = (
+                    H * 2.5
+                    + 0.20 * len(matched)
+                    - 0.15 * len(R)
+                    + (0.12 if len(t_toks) == len(q_core) or len(t_toks_core) == len(q_core) else 0.0)
+                    + (0.04 * min(4, cand_level))
+                    + (0.05 if ch.doc_id.startswith("upload_") else 0.0)
+                )
+                if best is None or rank_sc > best[0]:
+                    best = (rank_sc, ch.doc_id, cand_uid, cand_title, cand_path, H, R)
 
         if best is None:
             return None
@@ -535,7 +693,7 @@ class SectionRoutingAdapter:
             ch_uid = getattr(ch, "section_uid", "") or getattr(ch, "section_id", "") or f"{ch.doc_id}::{ch.section}"
             ch_path = getattr(ch, "section_path", "") or getattr(ch, "section", "")
             ch_parent = getattr(ch, "parent_section_id", None) or getattr(ch, "parent_id", None)
-            in_target = ch_uid == target_uid
+            in_target = ch_uid == target_uid or ch_path == target_path
             in_child = config.enable_small_to_big and (
                 ch_parent == target_uid or (path_prefix and ch_path.startswith(path_prefix))
             )
@@ -634,8 +792,8 @@ class OutOfScopeGuard:
     """
 
     _GENERIC_WORDS = _ROUTE_STOPWORDS | frozenset({
-        "cach", "lam", "ngon", "nhat", "tot", "nhanh", "nam", "ngay", "thang", "dung",
-        "de", "khi", "sao", "tai", "bao", "nhieu", "may", "thu", "loai", "nhung",
+        "cach", "lam", "ngon", "nhat", "tot", "nhanh", "nam", "ngay", "thang",
+        "de", "khi", "sao", "bao", "nhieu", "may", "thu", "loai", "nhung",
     })
 
     @classmethod
@@ -646,12 +804,12 @@ class OutOfScopeGuard:
             return False
 
         # Extract core content tokens (excluding generic words) and accented Vietnamese words
-        q_tokens = [t for t in _norm_tokens(query) if t not in cls._GENERIC_WORDS]
+        q_tokens = _route_clean_tokens(query, extra_stop=cls._GENERIC_WORDS)
         if len(q_tokens) < 3:
             return False
         q_set = set(q_tokens)
 
-        nfc_q = unicodedata.normalize("NFC", (query or "").lower())
+        nfc_q = _VI_STOP_PHRASES_RE.sub(" ", unicodedata.normalize("NFC", (query or "").lower()))
         q_accent = {
             w for w in re.findall(r"[^\W_]{2,}", nfc_q)
             if not w.isascii() and _strip_accents(w) not in cls._GENERIC_WORDS
@@ -660,7 +818,7 @@ class OutOfScopeGuard:
         best_norm_cov = 0.0
         best_acc_cov = 0.0
         for c in citations[:3]:
-            combo = f"{c.get('section', '')} {c.get('section_path', '')} {c.get('text', '')}"
+            combo = f"{c.get('doc_name', '')} {c.get('section', '')} {c.get('section_path', '')} {c.get('text', '')}"
             c_toks = set(_norm_tokens(combo))
             norm_cov = len(q_set & c_toks) / max(1, len(q_set))
             if norm_cov > best_norm_cov:
@@ -672,9 +830,9 @@ class OutOfScopeGuard:
                 if acc_cov > best_acc_cov:
                     best_acc_cov = acc_cov
 
-        # Refuse if fewer than 40% of core content tokens match AND fewer than 40% of accented Vietnamese keywords match
+        # Refuse when normalized content coverage is too low (<0.40), or borderline (<0.55) with weak accented Vietnamese match
         if best_norm_cov < 0.40:
             return True
-        if len(q_accent) >= 3 and best_acc_cov < 0.40:
+        if best_norm_cov < 0.55 and len(q_accent) >= 3 and best_acc_cov < 0.40:
             return True
         return False

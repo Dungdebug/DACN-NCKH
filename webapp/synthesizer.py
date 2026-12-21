@@ -9,9 +9,36 @@ rewriting without altering or fabricating facts.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
+
+
+def _get_head2_runtime() -> Any:
+    if os.environ.get("USE_HEAD2_STRUCTURE", "0").strip() != "1":
+        return None
+    try:
+        from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+        if UnifiedEncoderRuntime.is_head2_enabled():
+            return UnifiedEncoderRuntime.get_instance()
+    except Exception:
+        return None
+    return None
+
+
+def _get_head3_runtime() -> Any:
+    if os.environ.get("USE_HEAD3_RERANK_REFUSAL", "0").strip() != "1":
+        return None
+    try:
+        from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+        if UnifiedEncoderRuntime.is_head3_enabled():
+            return UnifiedEncoderRuntime.get_instance()
+    except Exception:
+        return None
+    return None
 
 
 def _strip_accents_lower(text: str) -> str:
@@ -309,17 +336,36 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         return cls.find_exact_block(query, text, q_tokens)
 
     @classmethod
-    def extract_best_sentences(cls, text: str, q_tokens: set, max_items: int = 3) -> List[str]:
+    def extract_best_sentences(
+        cls,
+        text: str,
+        q_tokens: set,
+        max_items: int = 3,
+        query: str = "",
+    ) -> List[str]:
         paras = cls._split_paragraphs(text)
         if not paras:
             fallback = text.strip()[:360].replace("\n", " ")
             return [fallback] if fallback else []
 
-        # Score paragraphs with stopword-filtered specificity weighting (rarer/longer terms & digits count more)
+        # Identify uppercase acronyms & technical codes (NLP, ARR, NRR, E2EE, VAD, JWT, SIP, LVEF, CNN, etc.)
+        acronym_set: set = set()
+        for src_str in (query, text):
+            if not src_str:
+                continue
+            for m in re.findall(r"\b[A-Z][A-Z0-9]{1,9}\b", src_str):
+                acronym_set.add(m.lower())
+        for tok in q_tokens:
+            if any(c.isalpha() for c in tok) and any(c.isdigit() for c in tok):
+                acronym_set.add(tok.lower())
+
+        # Score paragraphs with stopword-filtered specificity weighting (acronyms/tech codes >= 2.5)
         def _spec_weight(toks: set) -> float:
             w = 0.0
             for t in toks:
-                if t.isdigit() or len(t) >= 6:
+                if t in acronym_set:
+                    w += 2.8
+                elif t.isdigit() or len(t) >= 6:
                     w += 1.6
                 elif len(t) >= 4:
                     w += 1.2
@@ -328,26 +374,119 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             return w
 
         q_clean = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
-        scored_paras: List[Tuple[float, int, str]] = []
+
+        # Optional Head 2 structure classification (BULLET_ITEM vs BODY) for colon-bullet preservation
+        head2_rt = _get_head2_runtime()
+        para_struct: Dict[int, Tuple[str, float]] = {}
+        if head2_rt is not None and len(paras) >= 2:
+            try:
+                preds = head2_rt.classify_lines(paras)
+                para_struct = {i: preds[i] for i in range(len(preds))}
+            except Exception:
+                para_struct = {}
+
+        def _is_bullet_at(i: int) -> bool:
+            if cls._is_list_or_continuation(paras[i]):
+                return True
+            lbl, conf = para_struct.get(i, ("", 0.0))
+            return lbl == "BULLET_ITEM" and conf >= 0.55
+
+        cand_entries: List[Tuple[int, str, float, set]] = []
         for idx, p in enumerate(paras):
             if p.startswith("#") or p.startswith("|") or p.startswith("```") or cls._is_universal_heading(p):
                 continue
             p_toks = _tok_norm(p)
-            overlap = _spec_weight(p_toks & q_clean)
-            label_m = re.match(r"^([^:\n]{4,90}):\s+", p)
+            matched = p_toks & q_clean
+            overlap = _spec_weight(matched)
+            label_m = re.match(r"^(?:[-*•+]\s+)?(?:\*\*)?([^:\n]{2,90})(?:\*\*)?:\s+", p)
             label_bonus = 0.0
             if label_m:
                 lt = _tok_norm(label_m.group(1))
-                if lt and len(lt & q_clean) / len(lt) >= 0.6:
+                if lt and len(lt & q_clean) / len(lt) >= 0.50:
                     label_bonus = 4.5
-            scored_paras.append((overlap * 2.0 + label_bonus, idx, p))
+                elif lt & acronym_set & q_clean:
+                    label_bonus = 5.0
+            cand_entries.append((idx, p, overlap * 2.0 + label_bonus, matched))
 
-        if not scored_paras:
+        if not cand_entries:
             fallback = text.strip()[:360].replace("\n", " ")
             return [fallback] if fallback else []
 
+        # Optional Head 3 neural paragraph/bullet ranking
+        h3_by_idx: Dict[int, Tuple[float, float]] = {}
+        h3_rel_thr = 0.45
+        h3_ans_thr = 0.50
+        if query and len(cand_entries) >= 2:
+            head3_rt = _get_head3_runtime()
+            if head3_rt is not None:
+                try:
+                    h3_scores = head3_rt.score_query_texts(query, [c[1] for c in cand_entries])
+                    h3_rel_thr = float(getattr(head3_rt, "relevance_threshold", 0.45))
+                    h3_ans_thr = float(getattr(head3_rt, "refusal_threshold", 0.50))
+                    for (idx, _, _, _), sc in zip(cand_entries, h3_scores):
+                        h3_by_idx[idx] = sc
+                except Exception:
+                    h3_by_idx = {}
+
+        scored_paras: List[Tuple[float, int, str, set]] = []
+        for idx, p, lex_sc, matched in cand_entries:
+            h3_bonus = 0.0
+            if idx in h3_by_idx:
+                rel_p, ans_p = h3_by_idx[idx]
+                h3_bonus = 3.5 * (0.55 * rel_p + 0.45 * ans_p)
+            scored_paras.append((lex_sc + h3_bonus, idx, p, matched))
+
         scored_paras.sort(key=lambda x: (-x[0], x[1]))
-        top_p = scored_paras[0][2]
+        top_score, top_idx, top_p, top_matched = scored_paras[0]
+
+        # Colon-intro + consecutive bullet/list preservation (e.g. "Học máy chia thành ba nhóm:" + 3 bullets)
+        if top_p.rstrip().endswith(":") and top_idx + 1 < len(paras):
+            attached_bullets: List[str] = []
+            for j in range(top_idx + 1, min(len(paras), top_idx + 7)):
+                if cls._is_universal_heading(paras[j]):
+                    break
+                if _is_bullet_at(j):
+                    attached_bullets.append(paras[j])
+                elif attached_bullets:
+                    # Stop cleanly at next BODY paragraph once bullets end
+                    break
+                else:
+                    break
+            if attached_bullets:
+                return [top_p] + attached_bullets
+
+        # Multi-bullet / multi-paragraph coverage when distinct query terms span multiple bullets (e.g. ARR+NRR+Churn)
+        max_bullets = max(max_items, 5)
+        chosen_paras: List[Tuple[int, str]] = [(top_idx, top_p)]
+        covered_toks = set(top_matched)
+        remaining_toks = q_clean - covered_toks
+
+        if len(scored_paras) > 1:
+            for sc, idx, p, matched in scored_paras[1:]:
+                if len(chosen_paras) >= max_bullets:
+                    break
+                new_toks = matched & remaining_toks
+                new_w = _spec_weight(new_toks)
+                rel_p, ans_p = h3_by_idx.get(idx, (0.0, 0.0))
+                is_strong_h3 = idx in h3_by_idx and rel_p >= h3_rel_thr and ans_p >= h3_ans_thr * 0.85
+                both_bullets = _is_bullet_at(top_idx) and _is_bullet_at(idx)
+
+                if new_w >= 1.2 or (both_bullets and (new_w > 0 or is_strong_h3 or (sc >= 0.45 * top_score and sc > 0))):
+                    chosen_paras.append((idx, p))
+                    covered_toks |= matched
+                    remaining_toks = q_clean - covered_toks
+                    # Also attach bullets if a newly chosen paragraph ends with ':'
+                    if p.rstrip().endswith(":") and idx + 1 < len(paras):
+                        for j in range(idx + 1, min(len(paras), idx + 5)):
+                            if cls._is_universal_heading(paras[j]) or not _is_bullet_at(j):
+                                break
+                            if all(c_idx != j for c_idx, _ in chosen_paras):
+                                chosen_paras.append((j, paras[j]))
+
+        if len(chosen_paras) > 1:
+            chosen_paras.sort(key=lambda x: x[0])
+            return [p for _, p in chosen_paras]
+
         sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", top_p) if len(s.strip()) > 15]
         if not sents:
             return [top_p]
@@ -393,7 +532,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             if len(citations) > 1:
                 parts.append("\n### Thông tin bổ sung từ các nguồn liên quan")
                 for c in citations[1:3]:
-                    key_lines = self.extract_best_sentences(c["text"], q_tokens, max_items=2)
+                    key_lines = self.extract_best_sentences(c["text"], q_tokens, max_items=2, query=query)
                     if key_lines:
                         parts.append(f"- **{c['section']}** `[{c['index']}]`: " + " ".join(key_lines))
             return SynthesisResult(
@@ -401,7 +540,6 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 engine_name="Structured Extractive Synthesizer",
             )
 
-        parts.append("Dựa trên phân tích các tài liệu đang hoạt động, dưới đây là câu trả lời tổng hợp cho câu hỏi của bạn:\n")
         seen_norms: List[str] = []
         seen_tok_sets: List[set] = []
 
@@ -498,18 +636,10 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                     parts.append(f"### {sec_label} (*{short_doc}{pg_tag}*)")
                     parts.append("\n".join(sec_bullets))
 
-            if len(parts) <= 1:
+            if not parts:
                 return _empty_section_result()
 
             _append_contradiction_block()
-            if primary.get("token_budget_fallback"):
-                parts.append(
-                    f"> *Ghi chú: Chương/mục vượt quá ngân sách token, hệ thống tự động tổng hợp từ **tóm tắt Mức 2 (Section Memory)** của **{len(citations)} mục**. Bấm vào thẻ nguồn bên dưới để xem nguyên văn.*"
-                )
-            else:
-                parts.append(
-                    f"> *Ghi chú: Đã tổng hợp đầy đủ **{len(citations)} đoạn** thuộc đúng phạm vi chương/mục bạn yêu cầu (đã lọc trùng lặp). Bấm vào thẻ nguồn bên dưới để xem nguyên văn.*"
-                )
             return SynthesisResult(
                 answer="\n\n".join(parts),
                 engine_name="Structured Extractive Synthesizer",
@@ -539,6 +669,20 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                     exact_para = found_blk
                     exact_cit = cand_c
                     break
+        if exact_para and len(citations) > 1:
+            # Do not short-circuit multi-section queries when another citation covers distinct missing query terms
+            q_clean_all = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
+            ep_toks = _tok_norm(exact_para)
+            missing_q = q_clean_all - ep_toks
+            if missing_q:
+                other_covers_missing = any(
+                    len((_tok_norm(c["text"]) & missing_q)) >= 2
+                    for c in citations[:4]
+                    if c is not exact_cit
+                )
+                if other_covers_missing:
+                    exact_para = None
+
         if exact_para:
             seen_norms.append(_norm_s(exact_para))
             seen_tok_sets.append(set(_norm_s(exact_para).split()))
@@ -546,23 +690,45 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             pg_tag = f" • Trang {pg}" if pg else ""
             parts.append(f"### {exact_cit['section']} (*{exact_cit['doc_name'].split(' (')[0]}{pg_tag}*) `[{exact_cit['index']}]`")
             parts.append(exact_para)
+
+            # Include child subsections & same-doc direct_answer siblings so parent/short queries stay complete
+            exact_path = str(exact_cit.get("section_path") or exact_cit.get("section") or "")
+            child_prefix = f"{exact_path} > " if exact_path else ""
+            sub_lines: List[str] = []
+            for sib in citations:
+                if sib is exact_cit or sib["doc_name"] != exact_cit["doc_name"]:
+                    continue
+                sib_path = str(sib.get("section_path") or sib.get("section") or "")
+                is_child = bool(child_prefix and sib_path.startswith(child_prefix))
+                is_direct_sib = sib.get("evidence_label") == "direct_answer"
+                if not (is_child or is_direct_sib):
+                    continue
+                sib_sents = _filter_unique(
+                    self.extract_best_sentences(sib["text"], q_tokens, max_items=3 if is_child else 2, query=query)
+                )
+                if not sib_sents:
+                    continue
+                sib_pg = sib.get("page_number")
+                sib_pg_tag = f" • Trang {sib_pg}" if sib_pg else ""
+                sub_lines.append(f"- **{sib['section']}**{sib_pg_tag} `[{sib['index']}]`: {' '.join(sib_sents)}")
+                if len(sub_lines) >= 4:
+                    break
+            if sub_lines:
+                parts.append("\n".join(sub_lines))
+
             _append_contradiction_block()
             if not is_concise:
                 followups = self._generate_followup_questions(query, citations, exclude_text=exact_para)
                 if followups:
-                    parts.append("### Gợi ý câu hỏi tiếp theo\n" + "\n".join(followups))
-            parts.append(
-                f"> *Ghi chú: Trích xuất chính xác và đầy đủ nội dung phù hợp nhất từ tài liệu (độ khớp **{exact_cit['relevance_pct']}%**). Bấm vào thẻ nguồn bên dưới để xem nguyên văn.*"
-            )
+                    parts.append("**Gợi ý hỏi tiếp:**\n" + "\n".join(followups[:3]))
             return SynthesisResult(
                 answer="\n\n".join(parts),
                 engine_name="Structured Extractive Synthesizer",
             )
 
-        lead_sents = _filter_unique(self.extract_best_sentences(primary["text"], q_tokens, max_items=2 if is_concise else 3))
+        lead_sents = _filter_unique(self.extract_best_sentences(primary["text"], q_tokens, max_items=2 if is_concise else 3, query=query))
         if lead_sents:
-            parts.append(f"### Tóm tắt chính `[{primary['index']}]`")
-            parts.append(" ".join(lead_sents))
+            parts.append(" ".join(lead_sents) + f" `[{primary['index']}]`")
 
         max_cits = 3 if is_concise else min(15, max(5, 2 * len(matched_docs)))
         detail_bullets: List[str] = []
@@ -579,7 +745,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             for d_name, d_cits in by_doc_cmp.items():
                 short_d = d_name.split(" (")[0].replace("|", "/")
                 c0 = d_cits[0]
-                sents = self.extract_best_sentences(c0["text"], q_tokens, max_items=2)
+                sents = self.extract_best_sentences(c0["text"], q_tokens, max_items=2, query=query)
                 summary_cell = (" ".join(sents) if sents else c0["text"][:200]).replace("\n", " ").replace("|", "/")[:240]
                 sec_cell = str(c0["section"]).replace("|", "/")[:60]
                 rows.append(f"| **{short_d}** | {sec_cell} | {summary_cell} | `[{c0['index']}]` |")
@@ -593,7 +759,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 short_d = d_name.split(" (")[0]
                 d_lines: List[str] = []
                 for c in d_cits:
-                    sents = _filter_unique(self.extract_best_sentences(c["text"], q_tokens, max_items=2))
+                    sents = _filter_unique(self.extract_best_sentences(c["text"], q_tokens, max_items=2, query=query))
                     if not sents:
                         continue
                     pg = c.get("page_number")
@@ -604,9 +770,10 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         else:
             for c in citations[1:max_cits]:
                 same_sec = (c["doc_name"] == primary["doc_name"] and c["section"] == primary["section"])
-                if not same_sec and c.get("relevance_pct", 0) < 55:
+                is_direct = c.get("evidence_label") == "direct_answer"
+                if not same_sec and not is_direct and c.get("relevance_pct", 0) < 55:
                     continue
-                sents = _filter_unique(self.extract_best_sentences(c["text"], q_tokens, max_items=3 if same_sec else 2))
+                sents = _filter_unique(self.extract_best_sentences(c["text"], q_tokens, max_items=3 if (same_sec or is_direct) else 2, query=query))
                 if not sents:
                     continue
                 excerpt = " ".join(sents)
@@ -622,21 +789,16 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                     )
 
             if detail_bullets:
-                parts.append("### Chi tiết trích xuất từ tài liệu")
                 parts.append("\n".join(detail_bullets))
 
-        if len(parts) <= 1:
+        if not parts:
             return _empty_section_result()
 
         _append_contradiction_block()
         if not is_concise:
             followups = self._generate_followup_questions(query, citations, exclude_text=" ".join(lead_sents))
             if followups:
-                parts.append("### Gợi ý câu hỏi tiếp theo\n" + "\n".join(followups))
-        parts.append(
-            f"> *Ghi chú: Câu trả lời được tổng hợp hoàn toàn từ **{len(citations)} đoạn trích** trong kho tài liệu "
-            f"(độ khớp cao nhất: **{primary['relevance_pct']}%**). Bấm vào các thẻ nguồn bên dưới để xem nguyên văn.*"
-        )
+                parts.append("**Gợi ý hỏi tiếp:**\n" + "\n".join(followups[:3]))
         return SynthesisResult(
             answer="\n\n".join(parts),
             engine_name="Structured Extractive Synthesizer",

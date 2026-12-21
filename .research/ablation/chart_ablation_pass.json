@@ -1,0 +1,1 @@
+{"title": "100% Homegrown Struct-HOPE Multi-Task Ablation (Pass Rate %)", "y_label": "Overall Pass Rate (%)", "items": [{"label": "R0 Hash", "value": 91.67}, {"label": "R1 +Struct-HOPE", "value": 91.67}, {"label": "R2 +Head2", "value": 91.67}, {"label": "R3 +Head3 (Full)", "value": 97.22, "highlight": true}]}

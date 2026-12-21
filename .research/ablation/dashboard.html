@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>100% Homegrown Struct-HOPE + Multi-Task Zero-LLM Lab</title>
+<style>
+  :root { --bg:#0B1120; --card:#111827; --border:#1F2937; --fg:#F8FAFC; --muted:#94A3B8; --accent:#38BDF8; --good:#10B981; --bad:#F43F5E; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--fg); padding:28px; line-height:1.5; }
+  .wrap { max-width:1120px; margin:0 auto; }
+  h1 { font-size:1.55rem; margin:0 0 6px; }
+  .muted { color:var(--muted); font-size:0.9rem; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:14px; margin:20px 0; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px 18px; margin-bottom:18px; }
+  .kpi-val { font-size:1.65rem; font-weight:700; color:var(--accent); margin-top:4px; }
+  table { width:100%; border-collapse:collapse; font-size:0.88rem; }
+  th, td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--border); }
+  th { color:var(--muted); font-weight:600; }
+  .delta.good { color:var(--good); font-weight:600; }
+  .delta.bad { color:var(--bad); font-weight:600; }
+  .delta.flat { color:var(--muted); }
+  .pill { background:#1E293B; border:1px solid #334155; padding:2px 8px; border-radius:999px; font-size:0.78rem; color:#FDE68A; }
+  pre { background:#020617; border:1px solid var(--border); padding:14px; border-radius:8px; overflow:auto; font-size:0.82rem; }
+  button, select { background:#1E293B; color:var(--fg); border:1px solid #334155; border-radius:8px; padding:6px 12px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  .row-between { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>100% Homegrown Struct-HOPE + Multi-Task Zero-LLM Lab</h1>
+  <div class="muted">AI &amp; NCKH Research Lab OS v4.0 · Offline Self-Contained Report</div>
+  <div class="kpis">
+    <div class="card"><div class="muted">Logged Runs</div><div class="kpi-val">4</div></div>
+    <div class="card"><div class="muted">Primary Score / Pass Rate</div><div class="kpi-val">97.2%</div></div>
+    <div class="card"><div class="muted">Refusal Guard F1</div><div class="kpi-val">100.0%</div></div>
+    <div class="card"><div class="muted">p95 Latency</div><div class="kpi-val">472.8 ms</div></div>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0;font-size:1.1rem">Primary Metric Comparison (overall_pass_rate)</h2>
+    <svg viewBox="0 0 720 260" width="100%" style="max-width:720px;height:auto" xmlns="http://www.w3.org/2000/svg">
+<line x1="62" y1="208.0" x2="696" y2="208.0" stroke="#334155" stroke-opacity="0.35"/>
+<text x="54" y="212.0" text-anchor="end" font-size="11" fill="#94A3B8">0.00</text>
+<line x1="62" y1="162.0" x2="696" y2="162.0" stroke="#334155" stroke-opacity="0.35"/>
+<text x="54" y="166.0" text-anchor="end" font-size="11" fill="#94A3B8">0.28</text>
+<line x1="62" y1="116.0" x2="696" y2="116.0" stroke="#334155" stroke-opacity="0.35"/>
+<text x="54" y="120.0" text-anchor="end" font-size="11" fill="#94A3B8">0.56</text>
+<line x1="62" y1="70.0" x2="696" y2="70.0" stroke="#334155" stroke-opacity="0.35"/>
+<text x="54" y="74.0" text-anchor="end" font-size="11" fill="#94A3B8">0.84</text>
+<line x1="62" y1="24.0" x2="696" y2="24.0" stroke="#334155" stroke-opacity="0.35"/>
+<text x="54" y="28.0" text-anchor="end" font-size="11" fill="#94A3B8">1.12</text>
+<rect x="109.2" y="57.1" width="64.0" height="150.9" rx="6" fill="#6366F1"/>
+<text x="141.2" y="51.1" text-anchor="middle" font-size="11" font-weight="700" fill="#F8FAFC">0.917</text>
+<text x="141.2" y="228.0" text-anchor="middle" font-size="11" fill="#CBD5E1">R0_hash</text>
+<rect x="267.8" y="57.1" width="64.0" height="150.9" rx="6" fill="#6366F1"/>
+<text x="299.8" y="51.1" text-anchor="middle" font-size="11" font-weight="700" fill="#F8FAFC">0.917</text>
+<text x="299.8" y="228.0" text-anchor="middle" font-size="11" fill="#CBD5E1">R1_struct_hope</text>
+<rect x="426.2" y="57.1" width="64.0" height="150.9" rx="6" fill="#6366F1"/>
+<text x="458.2" y="51.1" text-anchor="middle" font-size="11" font-weight="700" fill="#F8FAFC">0.917</text>
+<text x="458.2" y="228.0" text-anchor="middle" font-size="11" fill="#CBD5E1">R2_head2</text>
+<rect x="584.8" y="48.0" width="64.0" height="160.0" rx="6" fill="#10B981"/>
+<text x="616.8" y="42.0" text-anchor="middle" font-size="11" font-weight="700" fill="#F8FAFC">0.972</text>
+<text x="616.8" y="228.0" text-anchor="middle" font-size="11" fill="#CBD5E1">R3_full</text>
+</svg>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0;font-size:1.1rem">Experiment Ledger</h2>
+    <table><thead><tr><th>Run</th><th>Name</th><th>Commit</th><th>evaluated</th><th>overall_pass_rate</th><th>retrieval.recall@5</th><th>retrieval.mrr</th><th>retrieval.ndcg@5</th><th>retrieval.cross_doc_leakage_rate</th></tr></thead><tbody><tr><td><code>run_0001</code></td><td><strong>R0_hash</strong></td><td><code>e699198</code></td><td>36.000</td><td>0.917</td><td>1.000</td><td>1.000</td><td>0.993</td><td>0.100</td></tr><tr><td><code>run_0002</code></td><td><strong>R1_struct_hope</strong></td><td><code>e699198</code></td><td>36.000 <span class="delta flat">(+0.000)</span></td><td>0.917 <span class="delta flat">(+0.000)</span></td><td>1.000 <span class="delta flat">(+0.000)</span></td><td>1.000 <span class="delta flat">(+0.000)</span></td><td>0.993 <span class="delta good">(+0.000)</span></td><td>0.100 <span class="delta flat">(+0.000)</span></td></tr><tr><td><code>run_0003</code></td><td><strong>R2_head2</strong></td><td><code>e699198</code></td><td>36.000 <span class="delta flat">(+0.000)</span></td><td>0.917 <span class="delta flat">(+0.000)</span></td><td>1.000 <span class="delta flat">(+0.000)</span></td><td>1.000 <span class="delta flat">(+0.000)</span></td><td>0.993 <span class="delta good">(+0.000)</span></td><td>0.100 <span class="delta flat">(+0.000)</span></td></tr><tr><td><code>run_0004</code></td><td><strong>R3_full</strong></td><td><code>e699198</code></td><td>36.000 <span class="delta flat">(+0.000)</span></td><td>0.972 <span class="delta good">(+0.055)</span></td><td>1.000 <span class="delta flat">(+0.000)</span></td><td>0.983 <span class="delta bad">(-0.017)</span></td><td>0.981 <span class="delta bad">(-0.012)</span></td><td>0.000 <span class="delta good">(-0.100)</span></td></tr></tbody></table>
+  </div>
+  <div class="card">
+    <div class="row-between">
+      <h2 style="margin:0;font-size:1.1rem">Error Taxonomy (1 cases)</h2>
+      <select id="errFilter" onchange="filterErr()"><option value="">All error types</option><option value="incomplete_answer">incomplete_answer</option></select>
+    </div>
+    <table id='errTbl'><thead><tr><th>ID</th><th>Bucket</th><th>Error Type</th><th>Query</th></tr></thead><tbody><tr data-etype="incomplete_answer"><td><code>q09</code></td><td>short_substring_query</td><td><span class="pill">incomplete_answer</span></td><td>thoại VoIP</td></tr></tbody></table>
+  </div>
+  <div class="card"><div class="row-between"><h2 style="margin:0;font-size:1.1rem">LaTeX Booktabs Table</h2><button onclick="copyTex()">Copy LaTeX</button></div><pre id="texBox">\begin{table}[t]
+\centering
+\caption{Single-variable ablation (R0--R3) of the 100\% Homegrown Struct-HOPE Multi-Task system on the 36-query 6-bucket Vietnamese/bilingual RAG benchmark.}
+\label{tab:ablation}
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{Method} &amp; \textbf{Pass (\%)} $\uparrow$ &amp; \textbf{R@5 (\%)} $\uparrow$ &amp; \textbf{NDCG@5 (\%)} $\uparrow$ &amp; \textbf{FactRec (\%)} $\uparrow$ &amp; \textbf{Leak (\%)} $\downarrow$ &amp; \textbf{Ref-F1 (\%)} $\uparrow$ &amp; \textbf{p50 (ms)} $\downarrow$ &amp; \textbf{p95 (ms)} $\downarrow$ \\
+\midrule
+R0: Baseline (Hash + Regex) &amp; \underline{91.67} &amp; \textbf{100.00} &amp; \underline{99.27} &amp; 92.39 &amp; \underline{10.00} &amp; \textbf{100.00} &amp; \textbf{22.9} &amp; \textbf{33.0} \\
+R1: +Struct-HOPE Homegrown Encoder &amp; \underline{91.67} &amp; \textbf{100.00} &amp; \textbf{99.32} &amp; 93.06 &amp; \underline{10.00} &amp; \textbf{100.00} &amp; \underline{38.4} &amp; \underline{59.3} \\
+R2: +Head-2 Structure Classifier &amp; \underline{91.67} &amp; \textbf{100.00} &amp; \textbf{99.32} &amp; \textbf{95.83} &amp; \underline{10.00} &amp; \textbf{100.00} &amp; 99.1 &amp; 378.5 \\
+R3: +Head-3 Rerank \&amp; Refusal (Full) &amp; \textbf{97.22} &amp; \textbf{100.00} &amp; 98.09 &amp; \underline{93.61} &amp; \textbf{0.00} &amp; \textbf{100.00} &amp; 115.5 &amp; 472.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+</pre></div>
+</div>
+<script>
+function filterErr(){
+  const v=document.getElementById('errFilter').value;
+  document.querySelectorAll('#errTbl tbody tr').forEach(tr=>{tr.style.display=(!v||tr.dataset.etype===v)?'':'none';});
+}
+function copyTex(){
+  const t=document.getElementById('texBox');
+  if(t && navigator.clipboard) navigator.clipboard.writeText(t.innerText);
+}
+</script>
+</body>
+</html>

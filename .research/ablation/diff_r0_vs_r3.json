@@ -1,0 +1,313 @@
+{
+  "base": {
+    "run_id": "run_0001",
+    "name": "R0_hash",
+    "commit": "e699198"
+  },
+  "target": {
+    "run_id": "run_0004",
+    "name": "R3_full",
+    "commit": "e699198"
+  },
+  "status": "REGRESSION_DETECTED",
+  "regression_count": 6,
+  "regressions": [
+    {
+      "metric": "latency_ms.p50",
+      "base": 26.24,
+      "target": 180.4,
+      "delta": 154.16
+    },
+    {
+      "metric": "latency_ms.p95",
+      "base": 38.38,
+      "target": 513.1,
+      "delta": 474.72
+    },
+    {
+      "metric": "run_meta.ingest_ms",
+      "base": 174.26,
+      "target": 1688.46,
+      "delta": 1514.2
+    },
+    {
+      "metric": "run_meta.init_ms",
+      "base": 23.67,
+      "target": 7414.15,
+      "delta": 7390.48
+    },
+    {
+      "metric": "run_meta.peak_vram_mb",
+      "base": 0.0,
+      "target": 486.0,
+      "delta": 486.0
+    },
+    {
+      "metric": "run_meta.rss_ram_mb",
+      "base": 318.43,
+      "target": 991.99,
+      "delta": 673.56
+    }
+  ],
+  "deltas": {
+    "answer_quality.exact_match": {
+      "base": 0.0,
+      "target": 0.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "answer_quality.required_fact_recall": {
+      "base": 0.835,
+      "target": 0.9583,
+      "delta": 0.1233,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "answer_quality.token_f1": {
+      "base": 0.1681,
+      "target": 0.1851,
+      "delta": 0.017,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "by_bucket_pass_rate.bullet_and_single_fact.n": {
+      "base": 6.0,
+      "target": 6.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "by_bucket_pass_rate.bullet_and_single_fact.pass_rate": {
+      "base": 1.0,
+      "target": 1.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "by_bucket_pass_rate.exact_parent_heading.n": {
+      "base": 6.0,
+      "target": 6.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "by_bucket_pass_rate.exact_parent_heading.pass_rate": {
+      "base": 1.0,
+      "target": 1.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "by_bucket_pass_rate.hard_out_of_scope.n": {
+      "base": 6.0,
+      "target": 6.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "by_bucket_pass_rate.hard_out_of_scope.pass_rate": {
+      "base": 1.0,
+      "target": 1.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "by_bucket_pass_rate.multidoc_disambiguation.n": {
+      "base": 6.0,
+      "target": 6.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "by_bucket_pass_rate.multidoc_disambiguation.pass_rate": {
+      "base": 0.6667,
+      "target": 1.0,
+      "delta": 0.3333,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "by_bucket_pass_rate.parenthetical_bilingual.n": {
+      "base": 6.0,
+      "target": 6.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "by_bucket_pass_rate.parenthetical_bilingual.pass_rate": {
+      "base": 0.5,
+      "target": 1.0,
+      "delta": 0.5,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "by_bucket_pass_rate.short_substring_query.n": {
+      "base": 6.0,
+      "target": 6.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "by_bucket_pass_rate.short_substring_query.pass_rate": {
+      "base": 0.5,
+      "target": 1.0,
+      "delta": 0.5,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "evaluated": {
+      "base": 36.0,
+      "target": 36.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "latency_ms.p50": {
+      "base": 26.24,
+      "target": 180.4,
+      "delta": 154.16,
+      "direction": "lower_better",
+      "regressed": true
+    },
+    "latency_ms.p95": {
+      "base": 38.38,
+      "target": 513.1,
+      "delta": 474.72,
+      "direction": "lower_better",
+      "regressed": true
+    },
+    "overall_pass_rate": {
+      "base": 0.7778,
+      "target": 1.0,
+      "delta": 0.2222,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "refusal_guard.counts.fn": {
+      "base": 0.0,
+      "target": 0.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "refusal_guard.counts.fp": {
+      "base": 0.0,
+      "target": 0.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "refusal_guard.counts.tn": {
+      "base": 30.0,
+      "target": 30.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "refusal_guard.counts.tp": {
+      "base": 6.0,
+      "target": 6.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "refusal_guard.f1": {
+      "base": 1.0,
+      "target": 1.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "refusal_guard.false_refusal_rate": {
+      "base": 0.0,
+      "target": 0.0,
+      "delta": 0.0,
+      "direction": "lower_better",
+      "regressed": false
+    },
+    "refusal_guard.precision": {
+      "base": 1.0,
+      "target": 1.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "refusal_guard.recall": {
+      "base": 1.0,
+      "target": 1.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "retrieval.cross_doc_leakage_rate": {
+      "base": 0.2,
+      "target": 0.0,
+      "delta": -0.2,
+      "direction": "lower_better",
+      "regressed": false
+    },
+    "retrieval.mrr": {
+      "base": 0.9667,
+      "target": 1.0,
+      "delta": 0.0333,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "retrieval.ndcg@5": {
+      "base": 1.4791,
+      "target": 1.5841,
+      "delta": 0.105,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "retrieval.recall@5": {
+      "base": 0.9667,
+      "target": 1.0,
+      "delta": 0.0333,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "run_meta.corpus_docs": {
+      "base": 5.0,
+      "target": 5.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    },
+    "run_meta.ingest_ms": {
+      "base": 174.26,
+      "target": 1688.46,
+      "delta": 1514.2,
+      "direction": "lower_better",
+      "regressed": true
+    },
+    "run_meta.init_ms": {
+      "base": 23.67,
+      "target": 7414.15,
+      "delta": 7390.48,
+      "direction": "lower_better",
+      "regressed": true
+    },
+    "run_meta.peak_vram_mb": {
+      "base": 0.0,
+      "target": 486.0,
+      "delta": 486.0,
+      "direction": "lower_better",
+      "regressed": true
+    },
+    "run_meta.rss_ram_mb": {
+      "base": 318.43,
+      "target": 991.99,
+      "delta": 673.56,
+      "direction": "lower_better",
+      "regressed": true
+    },
+    "run_meta.total_chunks": {
+      "base": 33.0,
+      "target": 33.0,
+      "delta": 0.0,
+      "direction": "higher_better",
+      "regressed": false
+    }
+  }
+}

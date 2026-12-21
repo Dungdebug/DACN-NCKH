@@ -1,0 +1,77 @@
+{
+  "evaluated": 36,
+  "overall_pass_rate": 0.9167,
+  "retrieval": {
+    "recall@5": 1.0,
+    "mrr": 1.0,
+    "ndcg@5": 0.9932,
+    "cross_doc_leakage_rate": 0.1
+  },
+  "answer_quality": {
+    "token_f1": 0.2341,
+    "exact_match": 0.0,
+    "required_fact_recall": 0.9306
+  },
+  "refusal_guard": {
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "false_refusal_rate": 0.0,
+    "counts": {
+      "tp": 6,
+      "fp": 0,
+      "fn": 0,
+      "tn": 30
+    }
+  },
+  "latency_ms": {
+    "p50": 38.4,
+    "p95": 59.34
+  },
+  "by_bucket_pass_rate": {
+    "bullet_and_single_fact": {
+      "n": 6,
+      "pass_rate": 1.0
+    },
+    "exact_parent_heading": {
+      "n": 6,
+      "pass_rate": 1.0
+    },
+    "hard_out_of_scope": {
+      "n": 6,
+      "pass_rate": 1.0
+    },
+    "multidoc_disambiguation": {
+      "n": 6,
+      "pass_rate": 0.6667
+    },
+    "parenthetical_bilingual": {
+      "n": 6,
+      "pass_rate": 0.8333
+    },
+    "short_substring_query": {
+      "n": 6,
+      "pass_rate": 1.0
+    }
+  },
+  "error_counts": {
+    "cross_doc_leakage": 3
+  },
+  "run_meta": {
+    "run_name": "R1_struct_hope",
+    "git_commit": "e699198",
+    "timestamp_utc": "2026-12-21T14:48:27+00:00",
+    "embed_backend": "struct_hope",
+    "embed_model": "struct_hope_homegrown(struct_hope_sft/best.pt+local_hash)",
+    "embed_device": "cuda",
+    "vector_store_backend": "numpy_local",
+    "use_head2": false,
+    "use_head3": false,
+    "corpus_docs": 5,
+    "total_chunks": 33,
+    "init_ms": 550.48,
+    "ingest_ms": 911.42,
+    "rss_ram_mb": 609.29,
+    "peak_vram_mb": 101.91
+  }
+}
