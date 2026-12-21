@@ -167,9 +167,10 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 continue
 
             label_score = 0.0
-            label_match = re.match(r"^([^:\n]{4,90}):\s+", p)
+            label_match = re.match(r"^(?:[-•*+]\s+|\d+(?:\.\d+)*\.?\s+|[a-zA-Z]\)\s+)?([^:\n]{4,90}):\s+", p)
             if label_match and not re.match(r"^\d+\.\s+[A-ZÀ-Ỹ]\.", p):
-                label_norm = _strip_accents_lower(label_match.group(1))
+                label_raw = re.sub(r"\([^)]{1,60}\)", " ", label_match.group(1)).strip()
+                label_norm = _strip_accents_lower(label_raw or label_match.group(1))
                 label_toks = {t for t in _tok_norm(label_norm) if t not in _SYNTH_STOPWORDS} or _tok_norm(label_norm)
                 if label_toks and (label_norm in norm_q or len(label_toks & q_clean) / len(label_toks) >= 0.72):
                     label_score = 5.5
@@ -179,6 +180,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                     "",
                     p,
                 )
+                head_clean = re.sub(r"\([^)]{1,60}\)", " ", head_clean).strip()
                 head_norm = _strip_accents_lower(head_clean or p)
                 head_toks = {t for t in _tok_norm(head_norm) if t not in _SYNTH_STOPWORDS} or _tok_norm(head_norm)
                 if head_toks and (head_norm in norm_q or len(head_toks & q_clean) / len(head_toks) >= 0.70):

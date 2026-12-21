@@ -40,8 +40,7 @@ from webapp.storage import SQLiteStorageL0
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-GOOGLE_CLIENT_ID = os.environ.get(
-).strip()
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 
 app = FastAPI(title="Nested Learning Document Q&A Chatbot", version="1.0.0")
 app.add_middleware(

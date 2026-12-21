@@ -478,20 +478,35 @@ class SectionRoutingAdapter:
                 "",
                 _strip_accents(raw_title.lower()),
             ).strip()
+            # Also evaluate title without parenthetical English/alias glosses, e.g. "Học sâu (Deep Learning)" -> "hoc sau"
+            title_no_paren = re.sub(r"\([^)]{1,60}\)", " ", title_clean).strip()
             t_toks = {t for t in _norm_tokens(title_clean) if t not in _ROUTE_STOPWORDS}
-            if len(t_toks) < 2:
+            t_toks_core = {t for t in _norm_tokens(title_no_paren) if t not in _ROUTE_STOPWORDS} or t_toks
+            if len(t_toks) < 2 and len(t_toks_core) < 2:
                 continue
 
             matched = t_toks & q_core
             if len(matched) < 2:
                 continue
-            H = len(matched) / len(t_toks)
+            H_full = len(matched) / max(1, len(t_toks))
+            H_core = len(t_toks_core & q_core) / max(1, len(t_toks_core))
+            H = max(H_full, H_core)
             R = q_core - t_toks
 
+            # Contiguous query phrase inside section title (e.g. "trí tuệ nhân tạo" in "Cơ sở lý thuyết trí tuệ nhân tạo")
+            q_phrase = " ".join(t for t in _norm_tokens(query) if t not in _ROUTE_STOPWORDS)
+            title_phrase = " ".join(t for t in _norm_tokens(title_no_paren or title_clean) if t not in _ROUTE_STOPWORDS)
+            phrase_in_title = bool(len(q_core) >= 2 and q_phrase and q_phrase in title_phrase)
+
             # Strict full-section routing criteria:
-            # Either explicit "tất cả/toàn bộ <title>" with H >= 0.70 AND residual R small (<= 1),
-            # OR direct title lookup with H >= 0.85 AND residual R == 0 (never hijack detail questions!)
-            qualifies = (wants_all and H >= 0.70 and len(R) <= 1) or (H >= 0.85 and len(R) == 0)
+            # 1) Explicit "tất cả/toàn bộ <title>" with H >= 0.70 AND residual R small (<= 1),
+            # 2) Direct title lookup with H >= 0.85 AND residual R == 0 (never hijack detail questions!),
+            # 3) Exact contiguous phrase match inside a longer section title with R == 0 and H >= 0.45.
+            qualifies = (
+                (wants_all and H >= 0.70 and len(R) <= 1)
+                or (H >= 0.85 and len(R) == 0)
+                or (phrase_in_title and len(R) == 0 and H >= 0.45)
+            )
             if not qualifies:
                 continue
 

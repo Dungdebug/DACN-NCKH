@@ -406,10 +406,11 @@ class EvidenceVerifier:
                 if any(cue in text_norm for cue in _DEFINITION_TEXT_CUES) or sec_subj_cov >= 0.50:
                     intent_bonus += 0.10
 
-            # Exact subject phrase presence bonus
+            # Exact subject phrase presence bonus (also covers bare short-phrase queries when subject is empty)
             phrase_bonus = 0.0
-            if subject and len(subject) >= 4:
-                subj_norm = _strip_accents(subject.lower())
+            phrase_target = subject if (subject and len(subject) >= 4) else (query.strip() if 2 <= len(q_content) <= 5 else "")
+            if phrase_target and len(phrase_target) >= 4:
+                subj_norm = _strip_accents(phrase_target.lower())
                 if subj_norm in text_norm or subj_norm in _strip_accents(sec_combo.lower()):
                     phrase_bonus += 0.18
 

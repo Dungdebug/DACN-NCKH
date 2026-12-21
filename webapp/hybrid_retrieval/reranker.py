@@ -239,13 +239,18 @@ class HybridReranker:
                 seen_sec_eval.add(skey)
                 sec_norm = getattr(ch, "norm_section", "") or strip_accents((ch.section or "").lower())
                 sec_clean = re.sub(r"^\d+(?:\.\d+)*\.?\s*", "", sec_norm).strip()
+                sec_no_paren = re.sub(r"\([^)]{1,60}\)", " ", sec_clean).strip()
                 sec_toks = {t for t in norm_tokens(sec_clean) if t not in _TITLE_STOP}
-                if len(sec_toks) < 2:
+                sec_toks_core = {t for t in norm_tokens(sec_no_paren) if t not in _TITLE_STOP} or sec_toks
+                if len(sec_toks) < 2 and len(sec_toks_core) < 2:
                     continue
                 matched_t = sec_toks & q_core_set
                 if len(matched_t) < 2:
                     continue
-                H = len(matched_t) / len(sec_toks)
+                H = max(
+                    len(matched_t) / max(1, len(sec_toks)),
+                    len(sec_toks_core & q_core_set) / max(1, len(sec_toks_core)),
+                )
                 R = q_core_set - sec_toks
                 if H >= 0.50:
                     # Prefer higher title coverage H, more matched title tokens, and smaller residual R
