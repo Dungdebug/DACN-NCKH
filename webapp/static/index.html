@@ -6,9 +6,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Struct-HOPE DocChat — Hỏi Đáp Tài Liệu Nested Learning</title>
   <meta name="description"
-    content="Struct-HOPE DocChat — Hệ thống hỏi đáp tài liệu tiếng Việt &amp; song ngữ Zero-LLM Offline (PDF, DOCX, Markdown, TXT), ứng dụng kiến trúc Nested Learning và Unified Multi-Task Encoder (multilingual-e5-small + Head 2/Head 3) với xác minh bằng chứng nghiêm ngặt." />
+    content="Struct-HOPE DocChat — Hệ thống hỏi đáp tài liệu tiếng Việt &amp; song ngữ 100% Zero-LLM Offline tự huấn luyện (PDF, DOCX, Markdown, TXT), ứng dụng kiến trúc Nested Learning Struct-HOPE 15.16M và 4 Unified Multi-Task Heads (Head 1 Contrastive, Head 2 Structure, Head 3 Rerank/Refusal, Head 4 DocRouter) với xác minh bằng chứng nghiêm ngặt." />
   <meta name="keywords"
-    content="Struct-HOPE, Nested Learning, Zero-LLM RAG, Document Q&A, hỏi đáp tài liệu offline, multilingual-e5-small, Vietnamese RAG, trích dẫn bằng chứng, PDF DOCX chatbot" />
+    content="Struct-HOPE, Nested Learning, Zero-LLM RAG, Document Q&A, hỏi đáp tài liệu offline, Homegrown AI v2.0, Vietnamese RAG, trích dẫn bằng chứng, PDF DOCX chatbot" />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="/" />
   <meta property="og:type" content="website" />
@@ -29,10 +29,10 @@
       "applicationCategory": "EducationalApplication",
       "operatingSystem": "Web, Linux, Windows",
       "inLanguage": ["vi", "en"],
-      "description": "Zero-LLM offline Vietnamese and bilingual Document Q&A system powered by Struct-HOPE (Nested Learning) and a Unified Multi-Task Encoder (intfloat/multilingual-e5-small with trained Head 2 structure and Head 3 rerank/refusal heads) with strict evidence verification.",
+      "description": "100% homegrown Zero-LLM offline Vietnamese and bilingual Document Q&A system powered by from-scratch Struct-HOPE (Nested Learning) and 4 trained Unified Multi-Task Heads (Head 1 Contrastive Projection, Head 2 Structure, Head 3 Rerank/Refusal, Head 4 Coarse-to-Fine DocRouter) with strict evidence verification.",
       "featureList": [
         "100% Offline Zero-LLM Document Q&A (PDF, DOCX, DOC, Markdown, TXT, JSON, CSV)",
-        "Unified Multi-Task Encoder (intfloat/multilingual-e5-small + Head 2 Structure + Head 3 Rerank/Refusal)",
+        "100% Homegrown Struct-HOPE + 4 Unified Multi-Task Heads (Contrastive + Structure + Rerank/Refusal + DocRouter)",
         "Strict Evidence Verification and Out-of-Scope Refusal",
         "Multi-Document Isolation and Citation Provenance"
       ],
@@ -724,8 +724,36 @@
               <!-- Optional Honest Fallback Notice -->
               <div id="ragFallbackAlert" class="rag-notice-banner hidden"></div>
 
-              <!-- 4 Big, Scannable Visual KPI Cards -->
+              <!-- Same-Document Fair Comparison Banner -->
+              <div id="ragSameCorpusBanner" class="rag-same-corpus-banner hidden"></div>
+
+              <!-- 4 Big, Scannable Visual KPI Cards (Accuracy + Recall + Output Tokens + Speed) -->
               <div id="ragKpiGrid" class="bench-kpi-grid rag-kpi-v2"></div>
+
+              <!-- Dual Executive SVG Charts: Accuracy (%) vs Output Token Count on Same Corpus -->
+              <section id="ragAccuracyTokenCard" class="bench-card rag-charts-card" aria-label="Biểu đồ so sánh tỷ lệ chính xác và số lượng token đầu ra">
+                <div class="bench-card-head">
+                  <div>
+                    <div class="rag-table-eyebrow device">SO SÁNH TRỰC QUAN TRÊN CÙNG 1 TẬP TÀI LIỆU</div>
+                    <h3 class="bench-card-title">Tỷ lệ Chính xác (%) &amp; Số lượng Token đầu ra (Baseline vs Mô hình của mình)</h3>
+                    <p id="ragChartsSubtitle" class="bench-card-sub">Đo trực tiếp trên cùng bộ câu hỏi và cùng tập tài liệu bằng BPE Tokenizer nội bộ của Struct-HOPE.</p>
+                  </div>
+                  <div class="rag-chart-legend">
+                    <span class="rag-legend-item"><i class="rag-legend-dot base"></i> Bản gốc (Baseline)</span>
+                    <span class="rag-legend-item"><i class="rag-legend-dot imp"></i> Mô hình cải tiến (Struct-HOPE + Heads)</span>
+                  </div>
+                </div>
+                <div class="rag-visual-charts-grid">
+                  <div class="rag-chart-panel">
+                    <div class="rag-chart-panel-title">Tỷ lệ chính xác &amp; độ phủ (%) — Càng cao càng tốt</div>
+                    <div id="ragChartAccuracy" class="rag-svg-chart-box"></div>
+                  </div>
+                  <div class="rag-chart-panel">
+                    <div class="rag-chart-panel-title">Số lượng Token đầu ra (Output Tokens) — TB/câu, p50 &amp; Tổng</div>
+                    <div id="ragChartTokens" class="rag-svg-chart-box"></div>
+                  </div>
+                </div>
+              </section>
 
               <!-- BẢNG 1: DATASET ĐƯỢC CHỌN TỪ THIẾT BỊ (VISUAL BAR TABLE) -->
               <section class="bench-card rag-table-card rag-table-device">
@@ -814,6 +842,7 @@
                         <th>Recall@5</th>
                         <th>Trộn TL</th>
                         <th>Fact Recall</th>
+                        <th>Token đầu ra (TB / Tổng)</th>
                         <th>p50 (ms)</th>
                       </tr>
                     </thead>

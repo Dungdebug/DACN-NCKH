@@ -342,6 +342,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         q_tokens: set,
         max_items: int = 3,
         query: str = "",
+        is_secondary: bool = False,
     ) -> List[str]:
         paras = cls._split_paragraphs(text)
         if not paras:
@@ -391,22 +392,24 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             lbl, conf = para_struct.get(i, ("", 0.0))
             return lbl == "BULLET_ITEM" and conf >= 0.55
 
-        cand_entries: List[Tuple[int, str, float, set]] = []
+        cand_entries: List[Tuple[int, str, float, set, float]] = []
         for idx, p in enumerate(paras):
             if p.startswith("#") or p.startswith("|") or p.startswith("```") or cls._is_universal_heading(p):
                 continue
             p_toks = _tok_norm(p)
             matched = p_toks & q_clean
             overlap = _spec_weight(matched)
-            label_m = re.match(r"^(?:[-*•+]\s+)?(?:\*\*)?([^:\n]{2,90})(?:\*\*)?:\s+", p)
+            label_m = re.match(r"^(?:[-*•+]\s+)?(?:\*\*)?([^:\n]{2,90}?):(?:\*\*)?\s+", p)
             label_bonus = 0.0
             if label_m:
-                lt = _tok_norm(label_m.group(1))
-                if lt and len(lt & q_clean) / len(lt) >= 0.50:
+                raw_lbl = label_m.group(1)
+                lt = _tok_norm(raw_lbl)
+                lt_core = _tok_norm(re.sub(r"\([^)]{1,60}\)", " ", raw_lbl)) or lt
+                if (lt and len(lt & q_clean) / len(lt) >= 0.50) or (lt_core and len(lt_core & q_clean) / len(lt_core) >= 0.50):
                     label_bonus = 4.5
                 elif lt & acronym_set & q_clean:
                     label_bonus = 5.0
-            cand_entries.append((idx, p, overlap * 2.0 + label_bonus, matched))
+            cand_entries.append((idx, p, overlap * 2.0 + label_bonus, matched, label_bonus))
 
         if not cand_entries:
             fallback = text.strip()[:360].replace("\n", " ")
@@ -423,46 +426,63 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                     h3_scores = head3_rt.score_query_texts(query, [c[1] for c in cand_entries])
                     h3_rel_thr = float(getattr(head3_rt, "relevance_threshold", 0.45))
                     h3_ans_thr = float(getattr(head3_rt, "refusal_threshold", 0.50))
-                    for (idx, _, _, _), sc in zip(cand_entries, h3_scores):
+                    for (idx, _, _, _, _), sc in zip(cand_entries, h3_scores):
                         h3_by_idx[idx] = sc
                 except Exception:
                     h3_by_idx = {}
 
-        scored_paras: List[Tuple[float, int, str, set]] = []
-        for idx, p, lex_sc, matched in cand_entries:
+        scored_paras: List[Tuple[float, int, str, set, float]] = []
+        for idx, p, lex_sc, matched, lbl_b in cand_entries:
             h3_bonus = 0.0
             if idx in h3_by_idx:
                 rel_p, ans_p = h3_by_idx[idx]
                 h3_bonus = 3.5 * (0.55 * rel_p + 0.45 * ans_p)
-            scored_paras.append((lex_sc + h3_bonus, idx, p, matched))
+            scored_paras.append((lex_sc + h3_bonus, idx, p, matched, lbl_b))
 
         scored_paras.sort(key=lambda x: (-x[0], x[1]))
-        top_score, top_idx, top_p, top_matched = scored_paras[0]
+        top_score, top_idx, top_p, top_matched, top_lbl_b = scored_paras[0]
+        top_is_focused_bullet = _is_bullet_at(top_idx) and (top_lbl_b >= 4.5 or bool(top_matched & acronym_set))
 
         # Colon-intro + consecutive bullet/list preservation (e.g. "Học máy chia thành ba nhóm:" + 3 bullets)
         if top_p.rstrip().endswith(":") and top_idx + 1 < len(paras):
             attached_bullets: List[str] = []
-            for j in range(top_idx + 1, min(len(paras), top_idx + 7)):
+            focused_bullets: List[str] = []
+            bullet_cap = 2 if is_secondary else 6
+            for j in range(top_idx + 1, min(len(paras), top_idx + 1 + bullet_cap)):
                 if cls._is_universal_heading(paras[j]):
                     break
                 if _is_bullet_at(j):
-                    attached_bullets.append(paras[j])
+                    bp = paras[j]
+                    attached_bullets.append(bp)
+                    bl_m = re.match(r"^(?:[-*•+]\s+)?(?:\*\*)?([^:\n]{2,90}?):(?:\*\*)?\s+", bp)
+                    raw_bl = bl_m.group(1) if bl_m else ""
+                    bl_toks = _tok_norm(raw_bl) if raw_bl else set()
+                    bl_core = (_tok_norm(re.sub(r"\([^)]{1,60}\)", " ", raw_bl)) or bl_toks) if raw_bl else set()
+                    bp_toks = _tok_norm(bp)
+                    if (
+                        (bl_toks and len(bl_toks & q_clean) / len(bl_toks) >= 0.50)
+                        or (bl_core and len(bl_core & q_clean) / len(bl_core) >= 0.50)
+                        or bool(bp_toks & acronym_set & q_clean)
+                    ):
+                        focused_bullets.append(bp)
                 elif attached_bullets:
                     # Stop cleanly at next BODY paragraph once bullets end
                     break
                 else:
                     break
+            if focused_bullets and len(focused_bullets) < len(attached_bullets):
+                return focused_bullets
             if attached_bullets:
                 return [top_p] + attached_bullets
 
         # Multi-bullet / multi-paragraph coverage when distinct query terms span multiple bullets (e.g. ARR+NRR+Churn)
-        max_bullets = max(max_items, 5)
+        max_bullets = min(max_items, 2) if is_secondary else max(max_items, 5)
         chosen_paras: List[Tuple[int, str]] = [(top_idx, top_p)]
         covered_toks = set(top_matched)
         remaining_toks = q_clean - covered_toks
 
         if len(scored_paras) > 1:
-            for sc, idx, p, matched in scored_paras[1:]:
+            for sc, idx, p, matched, _ in scored_paras[1:]:
                 if len(chosen_paras) >= max_bullets:
                     break
                 new_toks = matched & remaining_toks
@@ -471,12 +491,20 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 is_strong_h3 = idx in h3_by_idx and rel_p >= h3_rel_thr and ans_p >= h3_ans_thr * 0.85
                 both_bullets = _is_bullet_at(top_idx) and _is_bullet_at(idx)
 
-                if new_w >= 1.2 or (both_bullets and (new_w > 0 or is_strong_h3 or (sc >= 0.45 * top_score and sc > 0))):
+                if top_is_focused_bullet:
+                    # Top hit already matched a specific bullet label/acronym: only add paragraphs covering substantial missing query terms
+                    keep_extra = new_w >= 2.0 and not p.rstrip().endswith(":")
+                else:
+                    keep_extra = new_w >= 1.2 or (
+                        both_bullets and (new_w > 0 or is_strong_h3 or (sc >= 0.45 * top_score and sc > 0))
+                    )
+
+                if keep_extra:
                     chosen_paras.append((idx, p))
                     covered_toks |= matched
                     remaining_toks = q_clean - covered_toks
-                    # Also attach bullets if a newly chosen paragraph ends with ':'
-                    if p.rstrip().endswith(":") and idx + 1 < len(paras):
+                    # Also attach bullets if a newly chosen paragraph ends with ':' (never when top_p was already a focused bullet)
+                    if not is_secondary and not top_is_focused_bullet and p.rstrip().endswith(":") and idx + 1 < len(paras):
                         for j in range(idx + 1, min(len(paras), idx + 5)):
                             if cls._is_universal_heading(paras[j]) or not _is_bullet_at(j):
                                 break
@@ -490,7 +518,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", top_p) if len(s.strip()) > 15]
         if not sents:
             return [top_p]
-        if (max_items >= 3 and len(top_p) <= 950) or len(sents) <= max_items:
+        if (not is_secondary and max_items >= 3 and len(top_p) <= 950) or len(sents) <= max_items:
             return sents
 
         scored_cands: List[Tuple[float, int, str]] = []
@@ -612,19 +640,30 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 else:
                     grouped[group_idx[key]][2].append(c)
 
-            for doc_name, sec_title, sec_cits in grouped:
+            for grp_i, (doc_name, sec_title, sec_cits) in enumerate(grouped):
                 sec_bullets: List[str] = []
                 for c in sec_cits:
                     paras = [p for p in self._split_paragraphs(c["text"]) if not p.startswith("#")]
                     unique_paras = _filter_unique(paras)
-                    if is_concise:
+                    if len(citations) >= 4:
+                        para_cap = 2 if (unique_paras and unique_paras[0].rstrip().endswith(":")) else 1
+                        unique_paras = unique_paras[:para_cap]
+                    elif is_concise:
                         unique_paras = unique_paras[:2]
                     for up in unique_paras:
                         cleaned_p = re.sub(r"^[-*•]\s+", "", up).strip()
+                        if len(citations) >= 4 and len(cleaned_p) > 300:
+                            up_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned_p) if s.strip()]
+                            if len(up_sents) > 2:
+                                cleaned_p = " ".join(up_sents[:2])
                         sec_bullets.append(f"- {cleaned_p} `[{c['index']}]`")
                 if sec_bullets:
                     short_doc = doc_name.split(" (")[0]
-                    sec_label = sec_cits[0].get("section_path") or sec_title
+                    sec_label = (
+                        sec_title
+                        if (len(grouped) >= 4 and grp_i > 0)
+                        else (sec_cits[0].get("section_path") or sec_title)
+                    )
                     p_starts = [p for c in sec_cits for p in (c.get("page_start"), c.get("page_number")) if p]
                     p_ends = [p for c in sec_cits for p in (c.get("page_end"), c.get("page_number")) if p]
                     if p_starts and p_ends and min(p_starts) != max(p_ends):
@@ -694,6 +733,9 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             # Include child subsections & same-doc direct_answer siblings so parent/short queries stay complete
             exact_path = str(exact_cit.get("section_path") or exact_cit.get("section") or "")
             child_prefix = f"{exact_path} > " if exact_path else ""
+            q_clean_exact = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
+            max_sibs = 2 if len(q_clean_exact) >= 4 else 4
+            exact_ev = float(exact_cit.get("evidence_score", 0.0) or 0.0)
             sub_lines: List[str] = []
             for sib in citations:
                 if sib is exact_cit or sib["doc_name"] != exact_cit["doc_name"]:
@@ -703,15 +745,25 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 is_direct_sib = sib.get("evidence_label") == "direct_answer"
                 if not (is_child or is_direct_sib):
                     continue
+                if len(q_clean_exact) >= 4 and not is_child:
+                    sib_ev = float(sib.get("evidence_score", 0.0) or 0.0)
+                    if sib_ev < exact_ev - 0.15:
+                        continue
                 sib_sents = _filter_unique(
-                    self.extract_best_sentences(sib["text"], q_tokens, max_items=3 if is_child else 2, query=query)
+                    self.extract_best_sentences(
+                        sib["text"],
+                        q_tokens,
+                        max_items=3 if is_child else 2,
+                        query=query,
+                        is_secondary=not is_child,
+                    )
                 )
                 if not sib_sents:
                     continue
                 sib_pg = sib.get("page_number")
                 sib_pg_tag = f" • Trang {sib_pg}" if sib_pg else ""
                 sub_lines.append(f"- **{sib['section']}**{sib_pg_tag} `[{sib['index']}]`: {' '.join(sib_sents)}")
-                if len(sub_lines) >= 4:
+                if len(sub_lines) >= max_sibs:
                     break
             if sub_lines:
                 parts.append("\n".join(sub_lines))
@@ -768,14 +820,50 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 if d_lines:
                     parts.append(f"### Tài liệu: {short_d}\n" + "\n".join(d_lines))
         else:
+            q_clean = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
+            p0_ev = float(primary.get("evidence_score", 0.0) or 0.0)
+            p0_toks = _tok_norm(
+                f"{primary.get('doc_name', '')} {primary.get('section_path', '')} "
+                f"{primary.get('section', '')} {primary.get('text', '')}"
+            )
+            uncovered = q_clean - p0_toks
+            p0_cov = 1.0 - len(uncovered) / max(1, len(q_clean))
+            p0_path = str(primary.get("section_path") or primary.get("section") or "")
+            p0_child_prefix = f"{p0_path} > " if p0_path else ""
+            has_ev_labels = bool(primary.get("evidence_label"))
+            kept_extra = 0
             for c in citations[1:max_cits]:
-                same_sec = (c["doc_name"] == primary["doc_name"] and c["section"] == primary["section"])
-                is_direct = c.get("evidence_label") == "direct_answer"
-                if not same_sec and not is_direct and c.get("relevance_pct", 0) < 55:
-                    continue
-                sents = _filter_unique(self.extract_best_sentences(c["text"], q_tokens, max_items=3 if (same_sec or is_direct) else 2, query=query))
+                is_direct = (c.get("evidence_label") == "direct_answer") if has_ev_labels else True
+                c_path = str(c.get("section_path") or c.get("section") or "")
+                is_child = bool(p0_child_prefix and c_path.startswith(p0_child_prefix))
+                c_ev = float(c.get("evidence_score", 0.0) or 0.0)
+                if len(q_clean) >= 4:
+                    if kept_extra >= 2 and not is_child:
+                        continue
+                    c_toks = _tok_norm(f"{c.get('section', '')} {c.get('text', '')}")
+                    novel_hits = len(uncovered & c_toks)
+                    keep = (
+                        is_child
+                        or (novel_hits >= 1 and (p0_cov < 0.90 or c_ev >= p0_ev - 0.15))
+                        or (p0_cov < 0.75 and is_direct and c_ev >= p0_ev - 0.12)
+                    )
+                    if not keep:
+                        continue
+                else:
+                    if not (is_child or (is_direct and c_ev >= p0_ev - 0.10)):
+                        continue
+                sents = _filter_unique(
+                    self.extract_best_sentences(
+                        c["text"],
+                        q_tokens,
+                        max_items=1 if (p0_cov >= 0.75 and not is_child) else 2,
+                        query=query,
+                        is_secondary=True,
+                    )
+                )
                 if not sents:
                     continue
+                kept_extra += 1
                 excerpt = " ".join(sents)
                 sec_key = (c["doc_name"], c["section"])
                 if sec_key in seen_sections:

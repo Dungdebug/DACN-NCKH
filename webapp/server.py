@@ -44,6 +44,12 @@ WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 
+if (WORKSPACE_ROOT / "checkpoints" / "unified_zero_llm" / "heads.pt").is_file():
+    os.environ.setdefault("USE_HEAD1_CONTRASTIVE", "1")
+    os.environ.setdefault("USE_HEAD2_STRUCTURE", "1")
+    os.environ.setdefault("USE_HEAD3_RERANK_REFUSAL", "1")
+    os.environ.setdefault("USE_HEAD4_DOC_ROUTER", "1")
+
 app = FastAPI(title="Nested Learning Document Q&A Chatbot", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
@@ -302,6 +308,23 @@ def _check_internet_connectivity(timeout_sec: float = 0.8, force: bool = False) 
 def health() -> Dict[str, Any]:
     docs = engine.list_documents()
     hw = _get_hw_info()
+    heads_info: Dict[str, bool] = {
+        "head1_contrastive_active": False,
+        "head2_structure_active": False,
+        "head3_rerank_refusal_active": False,
+        "head4_doc_router_active": False,
+    }
+    try:
+        from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+        heads_info = {
+            "head1_contrastive_active": UnifiedEncoderRuntime.is_head1_enabled(),
+            "head2_structure_active": UnifiedEncoderRuntime.is_head2_enabled(),
+            "head3_rerank_refusal_active": UnifiedEncoderRuntime.is_head3_enabled(),
+            "head4_doc_router_active": UnifiedEncoderRuntime.is_head4_enabled(),
+        }
+    except Exception:
+        pass
     return {
         "status": "ok",
         "hardware": hw,
@@ -313,6 +336,7 @@ def health() -> Dict[str, Any]:
             "vector_store": engine.vector_store.info(),
         },
         "neural_bridge": engine.neural_bridge.info(),
+        "unified_heads": heads_info,
         "memory_stats": engine.cms_memory.get_stats(),
         "hybrid_retrieval": engine.hybrid_retriever.get_config(),
         "modes": [

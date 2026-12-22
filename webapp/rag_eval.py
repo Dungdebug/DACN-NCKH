@@ -72,8 +72,10 @@ COMPARISON_PROFILES: Dict[str, Dict[str, Any]] = {
             "use_hybrid_retrieval": False,
             "section_routing": False,
             "out_of_scope_guard": False,
+            "use_head1": False,
             "use_head2": False,
             "use_head3": False,
+            "use_head4": False,
             "retrieval_config": {
                 "enabled": False,
                 "enable_keyword": False,
@@ -86,14 +88,16 @@ COMPARISON_PROFILES: Dict[str, Dict[str, Any]] = {
             },
         },
         "improved": {
-            "label": "Bản cải tiến (Improved Hybrid + Struct-HOPE + Heads)",
+            "label": "Bản cải tiến (Improved Hybrid + Struct-HOPE v2.0 + 4 Heads)",
             "embed_backend": "struct_hope",
             "mode": "hybrid_sa_cms",
             "use_hybrid_retrieval": True,
             "section_routing": True,
             "out_of_scope_guard": True,
+            "use_head1": True,
             "use_head2": True,
             "use_head3": True,
+            "use_head4": True,
             "retrieval_config": {
                 "enabled": True,
                 "enable_keyword": True,
@@ -123,8 +127,10 @@ COMPARISON_PROFILES: Dict[str, Dict[str, Any]] = {
             "use_hybrid_retrieval": True,
             "section_routing": True,
             "out_of_scope_guard": True,
+            "use_head1": False,
             "use_head2": False,
             "use_head3": False,
+            "use_head4": False,
             "retrieval_config": {
                 "enabled": True,
                 "enable_keyword": True,
@@ -138,14 +144,16 @@ COMPARISON_PROFILES: Dict[str, Dict[str, Any]] = {
             },
         },
         "improved": {
-            "label": "Bản cải tiến R3 (Struct-HOPE + Head 2 & Head 3)",
+            "label": "Bản cải tiến R3 (Struct-HOPE v2.0 + 4 Heads)",
             "embed_backend": "struct_hope",
             "mode": "hybrid_sa_cms",
             "use_hybrid_retrieval": True,
             "section_routing": True,
             "out_of_scope_guard": True,
+            "use_head1": True,
             "use_head2": True,
             "use_head3": True,
+            "use_head4": True,
             "retrieval_config": {
                 "enabled": True,
                 "enable_keyword": True,
@@ -625,6 +633,51 @@ def _percentile(values: Sequence[float], pct: float) -> Optional[float]:
     return round(ordered[lo] * (1.0 - frac) + ordered[hi] * frac, 2)
 
 
+_BPE_TOK_LOCK = threading.Lock()
+_BPE_TOK_CACHE: Optional[Any] = None
+_BPE_TOK_TRIED: bool = False
+
+
+def _get_homegrown_bpe_tokenizer() -> Optional[Any]:
+    global _BPE_TOK_CACHE, _BPE_TOK_TRIED
+    if _BPE_TOK_TRIED:
+        return _BPE_TOK_CACHE
+    with _BPE_TOK_LOCK:
+        if _BPE_TOK_TRIED:
+            return _BPE_TOK_CACHE
+        _BPE_TOK_TRIED = True
+        try:
+            root = Path(__file__).resolve().parent.parent
+            tok_path = root / "data" / "struct_hope_bin" / "bpe_8k_struct.json"
+            if tok_path.is_file():
+                from src.struct_hope.tokenizer_bpe import StructBPETokenizer
+
+                _BPE_TOK_CACHE = StructBPETokenizer.load(tok_path)
+        except Exception:
+            _BPE_TOK_CACHE = None
+    return _BPE_TOK_CACHE
+
+
+def _count_output_tokens(pred_answer: str) -> Tuple[int, int]:
+    """Counts clean answer output tokens (using homegrown Struct-HOPE BPE tokenizer, fallback regex) and words."""
+    clean = re.split(
+        r"\n+(?:#{1,4}\s*Gợi ý câu hỏi tiếp theo|\*\*Gợi ý hỏi tiếp:\*\*)",
+        pred_answer or "",
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0].strip()
+    if not clean:
+        return 0, 0
+    words = len(clean.split())
+    tok = _get_homegrown_bpe_tokenizer()
+    if tok is not None:
+        try:
+            return max(1, len(tok.encode(clean))), words
+        except Exception:
+            pass
+    return len(re.findall(r"[^\W_]+|[^\w\s]", clean)), words
+
+
 def _compute_token_f1_and_em(pred_answer: str, gold_answer: str) -> Tuple[float, float]:
     pred_clean = _norm_strict(_strip_answer_boilerplate(pred_answer))
     gold_clean = _norm_strict(gold_answer)
@@ -720,6 +773,8 @@ def evaluate_predictions(
     """
     pred_by_id = {str(p["id"]): p for p in predictions}
     latencies: List[float] = []
+    output_tokens_list: List[float] = []
+    output_words_list: List[float] = []
 
     pass_scores: List[float] = []
     recall5_scores: List[float] = []
@@ -748,6 +803,9 @@ def evaluate_predictions(
         citations = list(pred.get("citations") or [])
         lat_ms = float(pred.get("latency_ms", 0.0))
         latencies.append(lat_ms)
+        out_toks, out_words = _count_output_tokens(answer)
+        output_tokens_list.append(float(out_toks))
+        output_words_list.append(float(out_words))
 
         sr = item.get("should_refuse")
         is_refusal = sr is True
@@ -926,6 +984,8 @@ def evaluate_predictions(
                 "error_type": error_type,
                 "refused": pred_refused,
                 "latency_ms": round(lat_ms, 2),
+                "output_tokens": out_toks,
+                "output_words": out_words,
                 "recall_at_5": item_recall5,
                 "mrr": item_mrr,
                 "ndcg_at_5": item_ndcg5,
@@ -965,6 +1025,9 @@ def evaluate_predictions(
 
     p50 = _percentile(latencies, 50.0)
     p95 = _percentile(latencies, 95.0)
+    out_tok_avg = round(sum(output_tokens_list) / len(output_tokens_list), 1) if output_tokens_list else None
+    out_tok_p50 = _percentile(output_tokens_list, 50.0)
+    out_tok_total = round(sum(output_tokens_list), 0) if output_tokens_list else None
 
     def _metric_entry(
         value: Optional[float],
@@ -1067,6 +1130,27 @@ def evaluate_predictions(
             len(latencies),
             "Không có câu hỏi nào được chạy",
             unit="ms",
+            higher_is_better=False,
+        ),
+        "output_tokens_avg": _metric_entry(
+            out_tok_avg,
+            len(output_tokens_list),
+            "Không có câu hỏi nào được chạy",
+            unit="tokens",
+            higher_is_better=False,
+        ),
+        "output_tokens_p50": _metric_entry(
+            out_tok_p50,
+            len(output_tokens_list),
+            "Không có câu hỏi nào được chạy",
+            unit="tokens",
+            higher_is_better=False,
+        ),
+        "output_tokens_total": _metric_entry(
+            out_tok_total,
+            len(output_tokens_list),
+            "Không có câu hỏi nào được chạy",
+            unit="tokens",
             higher_is_better=False,
         ),
     }
@@ -1269,12 +1353,19 @@ def _run_variant(
     tmp_dir = Path(tempfile.mkdtemp(prefix=f"rag_eval_{variant_spec['embed_backend']}_"))
     eval_eng: Optional[DocumentRAGEngine] = None
     prev_env = {
+        "USE_HEAD1_CONTRASTIVE": os.environ.get("USE_HEAD1_CONTRASTIVE"),
         "USE_HEAD2_STRUCTURE": os.environ.get("USE_HEAD2_STRUCTURE"),
         "USE_HEAD3_RERANK_REFUSAL": os.environ.get("USE_HEAD3_RERANK_REFUSAL"),
+        "USE_HEAD4_DOC_ROUTER": os.environ.get("USE_HEAD4_DOC_ROUTER"),
     }
     try:
+        is_sh_req = str(variant_spec.get("embed_backend", "hash")).lower() == "struct_hope"
+        use_h1_req = bool(variant_spec.get("use_head1", is_sh_req))
+        use_h4_req = bool(variant_spec.get("use_head4", is_sh_req))
+        os.environ["USE_HEAD1_CONTRASTIVE"] = "1" if use_h1_req else "0"
         os.environ["USE_HEAD2_STRUCTURE"] = "1" if variant_spec.get("use_head2") else "0"
         os.environ["USE_HEAD3_RERANK_REFUSAL"] = "1" if variant_spec.get("use_head3") else "0"
+        os.environ["USE_HEAD4_DOC_ROUTER"] = "1" if use_h4_req else "0"
 
         t_init0 = time.perf_counter()
         eval_eng, doc_summary, active_ids = _build_isolated_eval_engine(
@@ -1287,11 +1378,13 @@ def _run_variant(
         )
         setup_ms = round((time.perf_counter() - t_init0) * 1000.0, 2)
 
-        # Check whether Head 2 / Head 3 are genuinely operational (both heads.pt AND Struct-HOPE backbone checkpoint exist)
+        # Check whether Head 1..4 are genuinely operational (both heads.pt AND Struct-HOPE backbone checkpoint exist)
+        head1_actual = False
         head2_actual = False
         head3_actual = False
+        head4_actual = False
         heads_fallback_reason: Optional[str] = None
-        if variant_spec.get("use_head2") or variant_spec.get("use_head3"):
+        if use_h1_req or variant_spec.get("use_head2") or variant_spec.get("use_head3") or use_h4_req:
             try:
                 from src.unified_encoder.runtime import UnifiedEncoderRuntime
                 from webapp.neural_encoder import _resolve_checkpoint_path
@@ -1301,10 +1394,12 @@ def _run_variant(
                 if not heads_ckpt_ok:
                     heads_fallback_reason = "Thiếu checkpoint checkpoints/unified_zero_llm/heads.pt"
                 elif not backbone_ckpt.is_file():
-                    heads_fallback_reason = f"Thiếu backbone Struct-HOPE ({backbone_ckpt.name}) nên Head 2/3 tự hạ về rule-based"
+                    heads_fallback_reason = f"Thiếu backbone Struct-HOPE ({backbone_ckpt.name}) nên Heads tự hạ về rule-based"
                 else:
+                    head1_actual = UnifiedEncoderRuntime.is_head1_enabled()
                     head2_actual = UnifiedEncoderRuntime.is_head2_enabled()
                     head3_actual = UnifiedEncoderRuntime.is_head3_enabled()
+                    head4_actual = UnifiedEncoderRuntime.is_head4_enabled()
             except Exception as exc:
                 heads_fallback_reason = f"{type(exc).__name__}: {exc}"
 
@@ -1370,10 +1465,14 @@ def _run_variant(
             "retrieval_engine": "hybrid_retrieval_rrf (4 kênh + RRF + Reranker)" if use_hybrid else "legacy_sa_cms_rag (đơn luồng)",
             "section_routing": bool(sec_cfg.enable_section_routing),
             "out_of_scope_guard": bool(sec_cfg.enable_out_of_scope_guard),
+            "use_head1_requested": use_h1_req,
+            "use_head1_active": head1_actual,
             "use_head2_requested": bool(variant_spec.get("use_head2", False)),
             "use_head2_active": head2_actual,
             "use_head3_requested": bool(variant_spec.get("use_head3", False)),
             "use_head3_active": head3_actual,
+            "use_head4_requested": use_h4_req,
+            "use_head4_active": head4_actual,
             "heads_fallback_reason": heads_fallback_reason,
             "top_k": top_k,
             "setup_ms": setup_ms,
@@ -1782,6 +1881,10 @@ class RAGEvalManager:
                 "improved_pass_rate": metric_comparison["pass_rate"]["improved"],
                 "baseline_recall_at_5": metric_comparison["recall_at_5"]["baseline"],
                 "improved_recall_at_5": metric_comparison["recall_at_5"]["improved"],
+                "baseline_output_tokens_avg": metric_comparison["output_tokens_avg"]["baseline"],
+                "improved_output_tokens_avg": metric_comparison["output_tokens_avg"]["improved"],
+                "baseline_output_tokens_total": metric_comparison["output_tokens_total"]["baseline"],
+                "improved_output_tokens_total": metric_comparison["output_tokens_total"]["improved"],
                 "baseline_p50_ms": metric_comparison["latency_p50_ms"]["baseline"],
                 "improved_p50_ms": metric_comparison["latency_p50_ms"]["improved"],
             },
@@ -2058,12 +2161,19 @@ class RAGEvalManager:
         tmp_dir = Path(tempfile.mkdtemp(prefix=f"rag_suite_{variant_spec['embed_backend']}_"))
         eval_eng: Optional[DocumentRAGEngine] = None
         prev_env = {
+            "USE_HEAD1_CONTRASTIVE": os.environ.get("USE_HEAD1_CONTRASTIVE"),
             "USE_HEAD2_STRUCTURE": os.environ.get("USE_HEAD2_STRUCTURE"),
             "USE_HEAD3_RERANK_REFUSAL": os.environ.get("USE_HEAD3_RERANK_REFUSAL"),
+            "USE_HEAD4_DOC_ROUTER": os.environ.get("USE_HEAD4_DOC_ROUTER"),
         }
         try:
+            is_sh_req = str(variant_spec.get("embed_backend", "hash")).lower() == "struct_hope"
+            use_h1_req = bool(variant_spec.get("use_head1", is_sh_req))
+            use_h4_req = bool(variant_spec.get("use_head4", is_sh_req))
+            os.environ["USE_HEAD1_CONTRASTIVE"] = "1" if use_h1_req else "0"
             os.environ["USE_HEAD2_STRUCTURE"] = "1" if variant_spec.get("use_head2") else "0"
             os.environ["USE_HEAD3_RERANK_REFUSAL"] = "1" if variant_spec.get("use_head3") else "0"
+            os.environ["USE_HEAD4_DOC_ROUTER"] = "1" if use_h4_req else "0"
 
             t_init0 = time.perf_counter()
             eval_eng = DocumentRAGEngine.__new__(DocumentRAGEngine)
@@ -2122,10 +2232,12 @@ class RAGEvalManager:
                 )
             setup_ms = round((time.perf_counter() - t_init0) * 1000.0, 2)
 
+            head1_actual = False
             head2_actual = False
             head3_actual = False
+            head4_actual = False
             heads_fallback_reason: Optional[str] = None
-            if variant_spec.get("use_head2") or variant_spec.get("use_head3"):
+            if use_h1_req or variant_spec.get("use_head2") or variant_spec.get("use_head3") or use_h4_req:
                 try:
                     from src.unified_encoder.runtime import UnifiedEncoderRuntime
                     from webapp.neural_encoder import _resolve_checkpoint_path
@@ -2134,10 +2246,12 @@ class RAGEvalManager:
                     if not UnifiedEncoderRuntime.checkpoint_available():
                         heads_fallback_reason = "Thiếu checkpoint checkpoints/unified_zero_llm/heads.pt"
                     elif not backbone_ckpt.is_file():
-                        heads_fallback_reason = f"Thiếu backbone Struct-HOPE ({backbone_ckpt.name}) nên Head 2/3 tự hạ về rule-based"
+                        heads_fallback_reason = f"Thiếu backbone Struct-HOPE ({backbone_ckpt.name}) nên Heads tự hạ về rule-based"
                     else:
+                        head1_actual = UnifiedEncoderRuntime.is_head1_enabled()
                         head2_actual = UnifiedEncoderRuntime.is_head2_enabled()
                         head3_actual = UnifiedEncoderRuntime.is_head3_enabled()
+                        head4_actual = UnifiedEncoderRuntime.is_head4_enabled()
                 except Exception as exc:
                     heads_fallback_reason = f"{type(exc).__name__}: {exc}"
 
@@ -2202,10 +2316,14 @@ class RAGEvalManager:
                 "retrieval_engine": "hybrid_retrieval_rrf (4 kênh + RRF + Reranker)" if use_hybrid else "legacy_sa_cms_rag (đơn luồng)",
                 "section_routing": bool(sec_cfg.enable_section_routing),
                 "out_of_scope_guard": bool(sec_cfg.enable_out_of_scope_guard),
+                "use_head1_requested": use_h1_req,
+                "use_head1_active": head1_actual,
                 "use_head2_requested": bool(variant_spec.get("use_head2", False)),
                 "use_head2_active": head2_actual,
                 "use_head3_requested": bool(variant_spec.get("use_head3", False)),
                 "use_head3_active": head3_actual,
+                "use_head4_requested": use_h4_req,
+                "use_head4_active": head4_actual,
                 "heads_fallback_reason": heads_fallback_reason,
                 "top_k": top_k,
                 "setup_ms": setup_ms,

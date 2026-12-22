@@ -2691,6 +2691,21 @@ class DocumentRAGEngine:
         for idx_s, nll_val in enumerate(surprisals):
             citations[idx_s]["struct_hope_lss_nll"] = nll_val
 
+        h1_active = False
+        h4_active = False
+        try:
+            from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+            h1_active = UnifiedEncoderRuntime.is_head1_enabled()
+            h4_active = UnifiedEncoderRuntime.is_head4_enabled()
+        except Exception:
+            pass
+        doc_router_top1 = None
+        if citations:
+            cs0 = citations[0].get("channel_scores")
+            if isinstance(cs0, dict) and "doc_router" in cs0:
+                doc_router_top1 = cs0["doc_router"]
+
         telemetry = {
             "engine": (
                 f"SA-CMS Core + Hybrid Retrieval ({gates['checkpoint']})"
@@ -2704,6 +2719,9 @@ class DocumentRAGEngine:
             "mode": "hybrid_sa_cms",
             "retrieval_mode": retrieval_mode_label,
             "hybrid_retrieval_enabled": eff_cfg.enabled,
+            "head1_contrastive_active": h1_active,
+            "head4_doc_router_active": h4_active,
+            "doc_router_top1_prob": doc_router_top1,
             "channel_counts": channel_counts,
             "timings_ms": retrieval_timings,
             "active_retrieval_config": eff_cfg.to_dict(),

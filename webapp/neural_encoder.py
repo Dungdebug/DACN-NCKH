@@ -33,10 +33,23 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PRIMARY_STRUCT_HOPE_CKPT = REPO_ROOT / "checkpoints" / "struct_hope_sft" / "best.pt"
 FALLBACK_STRUCT_HOPE_CKPT = REPO_ROOT / "checkpoints" / "struct_hope" / "best.pt"
 DEFAULT_STRUCT_HOPE_TOKENIZER = REPO_ROOT / "data" / "struct_hope_bin" / "bpe_8k_struct.json"
+DEFAULT_UNIFIED_HEADS_CKPT = REPO_ROOT / "checkpoints" / "unified_zero_llm" / "heads.pt"
 
 HOMEGROWN_EMBED_DIM: int = 384
 HOMEGROWN_MAX_LENGTH: int = 256
 DEFAULT_FUSION_ALPHA: float = 0.35
+
+
+def _resolve_unified_heads_ckpt() -> Path:
+    env_ckpt = os.environ.get("UNIFIED_HEADS_CKPT", "").strip()
+    if env_ckpt:
+        return Path(env_ckpt)
+    return DEFAULT_UNIFIED_HEADS_CKPT
+
+
+def _is_head1_env_enabled() -> bool:
+    raw = os.environ.get("USE_HEAD1_CONTRASTIVE", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
 
 
 def _resolve_device(device: Optional[str] = None) -> str:
@@ -109,7 +122,10 @@ class StructHopeHomegrownEncoder:
         self._model: Any = None
         self._cfg: Optional[HopeConfig] = None
         self._arch: str = "struct_hope"
+        self._head1: Any = None
+        self._head1_ckpt_sig: Optional[Tuple[str, int]] = None
         self._load_lock = threading.Lock()
+        self._head1_lock = threading.Lock()
         self._infer_lock = threading.Lock()
 
     @classmethod
@@ -309,14 +325,76 @@ class StructHopeHomegrownEncoder:
                 out[sub_idx] = fused.astype(np.float32, copy=False)
         return out
 
+    def _ensure_head1_loaded(self) -> Any:
+        """Lazily load optional Head 1 (`ContrastiveProjectionHead`) from `heads.pt` on CPU (<0.3ms/query)."""
+        ckpt = _resolve_unified_heads_ckpt()
+        ckpt_key = str(ckpt)
+        if self._head1_ckpt_sig == (ckpt_key, 1):
+            return self._head1
+
+        if not ckpt.is_file():
+            return None
+
+        with self._head1_lock:
+            if self._head1_ckpt_sig == (ckpt_key, 1):
+                return self._head1
+            try:
+                payload = torch.load(str(ckpt), map_location="cpu", weights_only=False)
+                sd = payload.get("state_dict") or {}
+                c_prefix = "contrastive_head."
+                c_sd = {k[len(c_prefix) :]: v for k, v in sd.items() if k.startswith(c_prefix)}
+                if not c_sd:
+                    self._head1 = None
+                    self._head1_ckpt_sig = (ckpt_key, 1)
+                    return None
+                from src.unified_encoder.model import ContrastiveProjectionHead
+
+                cfg = payload.get("config") or {}
+                head1 = ContrastiveProjectionHead(
+                    embed_dim=int(cfg.get("embed_dim", self.dim)),
+                    hidden_dim=int(cfg.get("contrastive_hidden_dim", 512)),
+                    dropout=float(cfg.get("contrastive_dropout", 0.10)),
+                )
+                head1.load_state_dict(c_sd, strict=True)
+                head1.to("cpu")
+                head1.eval()
+                for param in head1.parameters():
+                    param.requires_grad_(False)
+                self._head1 = head1
+                self._head1_ckpt_sig = (ckpt_key, 1)
+                return self._head1
+            except Exception:
+                self._head1 = None
+                self._head1_ckpt_sig = (ckpt_key, 1)
+                return None
+
+    def is_head1_contrastive_active(self) -> bool:
+        """Return True iff Head 1 contrastive projection is enabled via env AND loaded from checkpoint."""
+        if not _is_head1_env_enabled():
+            return False
+        return self._ensure_head1_loaded() is not None
+
+    def _apply_head1_if_enabled(self, vecs: np.ndarray) -> np.ndarray:
+        """Apply optional FP32 Head 1 projection `[N, 384] -> [N, 384]` when enabled (thread-safe, <0.3ms)."""
+        if vecs.shape[0] == 0 or not _is_head1_env_enabled():
+            return vecs
+        head1 = self._ensure_head1_loaded()
+        if head1 is None:
+            return vecs
+        with torch.inference_mode():
+            x_t = torch.from_numpy(np.ascontiguousarray(vecs, dtype=np.float32))
+            z_t = head1(x_t)  # [N, 384]
+            return z_t.numpy().astype(np.float32, copy=False)
+
     def encode_queries(
         self,
         texts: Sequence[str],
         batch_size: int = 32,
         max_length: int = HOMEGROWN_MAX_LENGTH,
     ) -> np.ndarray:
-        """Encode queries -> `[N, 384]` L2-normalized float32 homegrown embeddings."""
-        return self.encode_raw_embeddings(texts, batch_size=batch_size, max_length=max_length, normalize=True)
+        """Encode queries -> `[N, 384]` L2-normalized float32 homegrown embeddings (with optional Head 1)."""
+        raw = self.encode_raw_embeddings(texts, batch_size=batch_size, max_length=max_length, normalize=True)
+        return self._apply_head1_if_enabled(raw)
 
     def encode_query(self, text: str, max_length: int = HOMEGROWN_MAX_LENGTH) -> np.ndarray:
         """Encode a single query -> `(384,)` L2-normalized float32 homegrown embedding."""
@@ -328,8 +406,9 @@ class StructHopeHomegrownEncoder:
         batch_size: int = 32,
         max_length: int = HOMEGROWN_MAX_LENGTH,
     ) -> np.ndarray:
-        """Encode passages -> `[N, 384]` L2-normalized float32 homegrown embeddings."""
-        return self.encode_raw_embeddings(texts, batch_size=batch_size, max_length=max_length, normalize=True)
+        """Encode passages -> `[N, 384]` L2-normalized float32 homegrown embeddings (with optional Head 1)."""
+        raw = self.encode_raw_embeddings(texts, batch_size=batch_size, max_length=max_length, normalize=True)
+        return self._apply_head1_if_enabled(raw)
 
     def info(self) -> Dict[str, Any]:
         return {
@@ -342,6 +421,7 @@ class StructHopeHomegrownEncoder:
             "max_length": self.max_length,
             "fusion_alpha": self.fusion_alpha,
             "loaded": self._model is not None,
+            "head1_contrastive_active": self.is_head1_contrastive_active(),
             "homegrown_100pct": True,
             "external_pretrained_models": [],
             "zero_llm": True,

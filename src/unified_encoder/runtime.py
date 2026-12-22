@@ -19,6 +19,7 @@ import torch
 
 from src.unified_encoder.model import (
     UnifiedZeroLLMHeads,
+    extract_doc_router_features,
     extract_layout_features,
     extract_pair_lexical_features,
 )
@@ -62,7 +63,7 @@ class UnifiedEncoderRuntime:
         )
         self._infer_lock = threading.Lock()
         self._cache_lock = threading.Lock()
-        self._passage_cache: Dict[str, np.ndarray] = {}
+        self._passage_cache: Dict[Tuple[bool, str], np.ndarray] = {}
 
     @classmethod
     def resolve_checkpoint_path(cls, checkpoint_path: Optional[Union[str, Path]] = None) -> Path:
@@ -81,6 +82,42 @@ class UnifiedEncoderRuntime:
             return False
 
     @classmethod
+    def _checkpoint_has_head(
+        cls,
+        head_prefix: str,
+        checkpoint_path: Optional[Union[str, Path]] = None,
+    ) -> bool:
+        ckpt = cls.resolve_checkpoint_path(checkpoint_path)
+        if not ckpt.is_file():
+            return False
+        try:
+            resolved = str(ckpt.resolve())
+            mtime_ns = int(ckpt.stat().st_mtime_ns)
+        except OSError:
+            return False
+        cache_attr = "_head_presence_cache"
+        cache: Dict[Tuple[str, int, str], bool] = getattr(cls, cache_attr, {})
+        key = (resolved, mtime_ns, head_prefix)
+        if key in cache:
+            return cache[key]
+        try:
+            payload = torch.load(str(ckpt), map_location="cpu", weights_only=False)
+            sd = payload.get("state_dict") or {}
+            present = any(k.startswith(head_prefix) for k in sd)
+        except Exception:
+            present = False
+        cache[key] = present
+        setattr(cls, cache_attr, cache)
+        return present
+
+    @classmethod
+    def is_head1_enabled(cls, checkpoint_path: Optional[Union[str, Path]] = None) -> bool:
+        raw = os.environ.get("USE_HEAD1_CONTRASTIVE", "1").strip().lower()
+        if raw in ("0", "false", "no", "off"):
+            return False
+        return cls._checkpoint_has_head("contrastive_head.", checkpoint_path)
+
+    @classmethod
     def is_head2_enabled(cls, checkpoint_path: Optional[Union[str, Path]] = None) -> bool:
         return (
             os.environ.get("USE_HEAD2_STRUCTURE", "0").strip() == "1"
@@ -93,6 +130,13 @@ class UnifiedEncoderRuntime:
             os.environ.get("USE_HEAD3_RERANK_REFUSAL", "0").strip() == "1"
             and cls.checkpoint_available(checkpoint_path)
         )
+
+    @classmethod
+    def is_head4_enabled(cls, checkpoint_path: Optional[Union[str, Path]] = None) -> bool:
+        raw = os.environ.get("USE_HEAD4_DOC_ROUTER", "1").strip().lower()
+        if raw in ("0", "false", "no", "off"):
+            return False
+        return cls._checkpoint_has_head("doc_router_head.", checkpoint_path)
 
     @classmethod
     def get_instance(
@@ -119,11 +163,12 @@ class UnifiedEncoderRuntime:
             return inst
 
     def _encode_passages_cached(self, texts: Sequence[str]) -> np.ndarray:
-        """Encode passages with bounded in-memory cache to avoid redundant backbone forward passes."""
+        """Encode passages with bounded in-memory cache keyed by (head1_active, text)."""
         n = len(texts)
         if n == 0:
             return np.zeros((0, self.encoder.dim), dtype=np.float32)
 
+        h1_active = self.encoder.is_head1_contrastive_active()
         keys = [(t or "").strip()[:2000] for t in texts]
         out = np.zeros((n, self.encoder.dim), dtype=np.float32)
         missing_idx: List[int] = []
@@ -131,7 +176,7 @@ class UnifiedEncoderRuntime:
 
         with self._cache_lock:
             for i, k in enumerate(keys):
-                vec = self._passage_cache.get(k)
+                vec = self._passage_cache.get((h1_active, k))
                 if vec is not None:
                     out[i] = vec
                 else:
@@ -150,7 +195,7 @@ class UnifiedEncoderRuntime:
                 for local_i, orig_i in enumerate(missing_idx):
                     vec = encoded[local_i]
                     out[orig_i] = vec
-                    self._passage_cache[keys[orig_i]] = vec
+                    self._passage_cache[(h1_active, keys[orig_i])] = vec
         return out
 
     def classify_lines(
@@ -231,6 +276,90 @@ class UnifiedEncoderRuntime:
 
         return [(float(r), float(a)) for r, a in probs.tolist()]
 
+    def score_documents(
+        self,
+        query: str,
+        doc_candidates: Sequence[Dict[str, Any]],
+    ) -> List[float]:
+        """
+        Score candidate documents using trained Head 4 (`DocRouterHead`, SA-CMS Level-3 Router).
+
+        Each dict in `doc_candidates` should contain:
+          - `doc_id`: str
+          - `texts`: List[str] (top chunk texts / Level-3 summary of that doc)
+          - `headings`: List[str]
+          - `bm25_score`: float
+
+        Returns `List[float]` calibrated routing probabilities in `[0, 1]` aligned with `doc_candidates`.
+        """
+        if not doc_candidates:
+            return []
+
+        q_vec = self.encoder.encode_query(query, max_length=self.max_length)  # (384,)
+        top1_bm25 = max(
+            (float(c.get("bm25_score", 0.0) or 0.0) for c in doc_candidates),
+            default=0.0,
+        )
+
+        # Flatten all candidate chunk texts for a single cached batched encode
+        flat_texts: List[str] = []
+        doc_slices: List[Tuple[int, int]] = []
+        doc_lex_list: List[List[float]] = []
+
+        for cand in doc_candidates:
+            texts = [str(t) for t in (cand.get("texts") or []) if str(t).strip()]
+            headings = [str(h) for h in (cand.get("headings") or [])]
+            bm25_sc = float(cand.get("bm25_score", 0.0) or 0.0)
+            doc_lex_list.append(
+                extract_doc_router_features(query, texts, headings, bm25_sc, top1_bm25)
+            )
+            if not texts:
+                fallback = " ".join(h for h in headings if h.strip()).strip() or str(cand.get("doc_id") or "")
+                texts = [fallback] if fallback else [""]
+            start = len(flat_texts)
+            flat_texts.extend(texts)
+            doc_slices.append((start, len(flat_texts)))
+
+        all_chunk_vecs = self._encode_passages_cached(flat_texts)  # [M_total, 384]
+        n_docs = len(doc_candidates)
+        d_max_arr = np.zeros((n_docs, self.encoder.dim), dtype=np.float32)
+        d_mean_arr = np.zeros((n_docs, self.encoder.dim), dtype=np.float32)
+
+        for i, (start, end) in enumerate(doc_slices):
+            if end <= start:
+                continue
+            c_vecs = all_chunk_vecs[start:end]  # [M_i, 384]
+            sims = np.matmul(c_vecs, q_vec)  # [M_i]
+            best_idx = int(np.argmax(sims))
+            d_max_arr[i] = c_vecs[best_idx]
+            mean_v = np.mean(c_vecs, axis=0)
+            norm = float(np.linalg.norm(mean_v))
+            if norm > 1e-12:
+                mean_v = mean_v / norm
+            d_mean_arr[i] = mean_v
+
+        with self._infer_lock, torch.inference_mode():
+            u_t = (
+                torch.from_numpy(q_vec)
+                .to(device=self.device, dtype=torch.float32)
+                .unsqueeze(0)
+                .expand(n_docs, -1)
+                .contiguous()
+            )
+            d_max_t = torch.from_numpy(d_max_arr).to(device=self.device, dtype=torch.float32)
+            d_mean_t = torch.from_numpy(d_mean_arr).to(device=self.device, dtype=torch.float32)
+            lex_t = torch.tensor(doc_lex_list, device=self.device, dtype=torch.float32)
+            probs = self.heads.score_doc_router(
+                u_t, d_max_t, d_mean_t, lex_t, apply_temperature=True
+            )  # [N_docs]
+
+        return [float(p) for p in probs.tolist()]
+
+
+def is_head1_enabled() -> bool:
+    """Module-level convenience helper for Head 1 Contrastive Projection toggle."""
+    return UnifiedEncoderRuntime.is_head1_enabled()
+
 
 def is_head2_enabled() -> bool:
     """Module-level convenience helper for Head 2 Structure Classifier toggle."""
@@ -240,3 +369,8 @@ def is_head2_enabled() -> bool:
 def is_head3_enabled() -> bool:
     """Module-level convenience helper for Head 3 Sentence Relevance & Refusal Gate toggle."""
     return UnifiedEncoderRuntime.is_head3_enabled()
+
+
+def is_head4_enabled() -> bool:
+    """Module-level convenience helper for Head 4 DocRouter toggle."""
+    return UnifiedEncoderRuntime.is_head4_enabled()

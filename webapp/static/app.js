@@ -2809,6 +2809,9 @@ const RAG_METRIC_META = [
   { key: "refusal_recall", label: "Chặn câu ngoài phạm vi (Refusal Recall)", desc: "Tỷ lệ câu hỏi không có trong tài liệu được hệ thống từ chối đúng", unit: "pct", higherIsBetter: true },
   { key: "latency_p50_ms", label: "Độ trễ trung vị (p50)", desc: "Thời gian xử lý điển hình của 50% câu hỏi (ms)", unit: "ms", higherIsBetter: false },
   { key: "latency_p95_ms", label: "Độ trễ chậm nhất (p95)", desc: "Ngưỡng thời gian của 95% câu hỏi (ms)", unit: "ms", higherIsBetter: false },
+  { key: "output_tokens_avg", label: "Số lượng Token đầu ra TB / câu", desc: "Trung bình số BPE token câu trả lời sạch tạo ra mỗi câu hỏi", unit: "tokens", higherIsBetter: false },
+  { key: "output_tokens_p50", label: "Token đầu ra trung vị (p50)", desc: "Số BPE token đầu ra điển hình của 50% câu trả lời", unit: "tokens", higherIsBetter: false },
+  { key: "output_tokens_total", label: "Tổng số lượng Token đầu ra", desc: "Tổng số BPE token đầu ra trên toàn bộ câu hỏi của tập tài liệu", unit: "tokens", higherIsBetter: false },
 ];
 
 const RAG_ERROR_LABELS = {
@@ -2825,6 +2828,11 @@ function formatRagMetricVal(val, unit) {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return "N/A";
   const num = Number(val);
   if (unit === "ms") return `${num.toFixed(1)} ms`;
+  if (unit === "tokens") {
+    return Math.abs(num - Math.round(num)) < 1e-6
+      ? `${Math.round(num).toLocaleString("vi-VN")} tok`
+      : `${num.toFixed(1)} tok`;
+  }
   return `${(num * 100).toFixed(2)}%`;
 }
 
@@ -2838,7 +2846,13 @@ function formatRagDelta(delta, unit) {
   }
   const isPos = num > 0;
   const prefix = isPos ? "▲ +" : "▼ ";
-  const text = unit === "ms" ? `${prefix}${num.toFixed(1)} ms` : `${prefix}${(num * 100).toFixed(2)} pp`;
+  let text = "";
+  if (unit === "ms") text = `${prefix}${num.toFixed(1)} ms`;
+  else if (unit === "tokens") {
+    text = Math.abs(num - Math.round(num)) < 1e-6
+      ? `${prefix}${Math.round(num).toLocaleString("vi-VN")} tok`
+      : `${prefix}${num.toFixed(1)} tok`;
+  } else text = `${prefix}${(num * 100).toFixed(2)} pp`;
   return {
     text,
     cls: isPos ? "delta-pos" : "delta-neg",
@@ -2892,6 +2906,10 @@ function initRagEvalDashboard() {
   const resultsWrap = $("ragEvalResultsWrap");
   const deepDiveWrap = $("ragDeepDiveWrap");
   const fallbackAlert = $("ragFallbackAlert");
+  const sameCorpusBanner = $("ragSameCorpusBanner");
+  const chartAccuracyBox = $("ragChartAccuracy");
+  const chartTokensBox = $("ragChartTokens");
+  const chartsSubtitle = $("ragChartsSubtitle");
   const table1Title = $("ragTable1Title");
   const runHeaderMeta = $("ragRunHeaderMeta");
   const runDurationBadge = $("ragRunDurationBadge");
@@ -3189,7 +3207,7 @@ function initRagEvalDashboard() {
             ${statusPill}
           </div>
           <div class="rag-cell-sub">
-            Chế độ: <code>${escapeHtml(side.retrieval_mode || "—")}</code> • Trễ: <strong>${side.latency_ms} ms</strong> • Từ chối: ${side.refused ? "Có" : "Không"}
+            Chế độ: <code>${escapeHtml(side.retrieval_mode || "—")}</code> • Trễ: <strong>${side.latency_ms} ms</strong> • Token đầu ra: <strong>${side.output_tokens ?? "—"} tok</strong>${side.output_words != null ? ` (${side.output_words} từ)` : ""} • Từ chối: ${side.refused ? "Có" : "Không"}
             ${side.recall_at_5 != null ? ` • Recall@5: ${(side.recall_at_5 * 100).toFixed(0)}%` : ""}
             ${side.contaminated != null ? ` • Trộn TL: ${side.contaminated ? "Có" : "Không"}` : ""}
             ${side.token_f1 != null ? ` • F1: ${(side.token_f1 * 100).toFixed(1)}%` : ""}
@@ -3256,6 +3274,7 @@ function initRagEvalDashboard() {
             ? `<span class="rag-outcome-pill fail">LỖI</span>`
             : `<span class="rag-outcome-pill unlabeled">${s.refused ? "Từ chối" : "Đã trả lời"}</span>`;
       const parts = [`${s.latency_ms} ms`];
+      if (s.output_tokens != null) parts.push(`${s.output_tokens} tok`);
       if (s.recall_at_5 != null) parts.push(`R@5 ${(s.recall_at_5 * 100).toFixed(0)}%`);
       if (s.required_fact_recall != null) parts.push(`Fact ${(s.required_fact_recall * 100).toFixed(0)}%`);
       if (s.contaminated === true) parts.push("Trộn TL!");
@@ -3310,7 +3329,7 @@ function initRagEvalDashboard() {
       const iVal = Number(entry.improved || 0);
       let bPct = 0;
       let iPct = 0;
-      if (meta.unit === "ms") {
+      if (meta.unit === "ms" || meta.unit === "tokens") {
         const mx = Math.max(bVal, iVal, 1);
         bPct = Math.min(100, (bVal / mx) * 100);
         iPct = Math.min(100, (iVal / mx) * 100);
@@ -3413,10 +3432,32 @@ function initRagEvalDashboard() {
       sharedDocsBox.innerHTML = `<strong>Tập tài liệu chung (${docs.length} tài liệu):</strong> ${docChips || "—"}`;
     }
 
-    // 2. Headline 4 Visual KPI Cards with Dual Mini Bars
+    if (sameCorpusBanner) {
+      const docs = run.documents || [];
+      const ic = run.configs?.improved || {};
+      const bc = run.configs?.baseline || {};
+      const totalChunks = ic.total_chunks ?? docs.reduce((acc, d) => acc + Number(d.num_chunks || 0), 0);
+      const activeBadge = ic.use_head2_active && ic.use_head3_active
+        ? `<span class="rag-active-pill ok">Struct-HOPE + Head 2 &amp; Head 3 ACTIVE</span>`
+        : `<span class="rag-active-pill warn">${escapeHtml(ic.actual_embed_backend || "hash")}</span>`;
+      sameCorpusBanner.classList.remove("hidden");
+      sameCorpusBanner.innerHTML = `
+        <div class="rag-same-corpus-left">
+          <span class="rag-same-corpus-tag">CÙNG 1 TẬP TÀI LIỆU</span>
+          <span><strong>${docs.length} tài liệu</strong> (${totalChunks} đoạn) • <strong>${ds.total_queries || 0} câu hỏi giống hệt nhau</strong></span>
+        </div>
+        <div class="rag-same-corpus-right">
+          <span>Gốc: <code>${escapeHtml(bc.actual_embed_backend || "hash")}</code></span>
+          <span>vs</span>
+          ${activeBadge}
+        </div>
+      `;
+    }
+
+    // 2. Headline 4 Visual KPI Cards with Dual Mini Bars (Accuracy + Recall + Output Tokens + Latency)
     const m = run.metrics || {};
     if (kpiGrid) {
-      const kpiCardHtml = (cls, title, subtitle, metricKey, unit, fallbackNote) => {
+      const kpiCardHtml = (cls, title, subtitle, metricKey, unit, fallbackNote, customFoot = "") => {
         const entry = m[metricKey] || {};
         if (!entry.applicable) {
           return `
@@ -3431,8 +3472,9 @@ function initRagEvalDashboard() {
         const dObj = formatRagDelta(entry.delta, unit);
         const bVal = Number(entry.baseline || 0);
         const iVal = Number(entry.improved || 0);
-        const bW = unit === "ms" ? Math.min(100, (bVal / Math.max(bVal, iVal, 1)) * 100) : Math.min(100, bVal * 100);
-        const iW = unit === "ms" ? Math.min(100, (iVal / Math.max(bVal, iVal, 1)) * 100) : Math.min(100, iVal * 100);
+        const isScale = unit === "ms" || unit === "tokens";
+        const bW = isScale ? Math.min(100, (bVal / Math.max(bVal, iVal, 1)) * 100) : Math.min(100, bVal * 100);
+        const iW = isScale ? Math.min(100, (iVal / Math.max(bVal, iVal, 1)) * 100) : Math.min(100, iVal * 100);
         return `
           <article class="kpi-card ${cls}">
             <div class="kpi-top">
@@ -3452,15 +3494,125 @@ function initRagEvalDashboard() {
                 <span class="rag-kpi-bar-val">${escapeHtml(formatRagMetricVal(entry.improved, unit))}</span>
               </div>
             </div>
-            <div class="kpi-foot">${escapeHtml(subtitle)} (${entry.labeled_count}/${entry.total_count} câu)</div>
+            <div class="kpi-foot">${escapeHtml(customFoot || `${subtitle} (${entry.labeled_count}/${entry.total_count} câu)`)}</div>
           </article>
         `;
       };
+      const tokTot = m.output_tokens_total || {};
+      const tokFoot = tokTot.applicable
+        ? `Tổng đầu ra: ${formatRagMetricVal(tokTot.baseline, "tokens")} → ${formatRagMetricVal(tokTot.improved, "tokens")}`
+        : "Đo bằng BPE Tokenizer nội bộ";
       kpiGrid.innerHTML =
-        kpiCardHtml("kpi-struct", "Tỷ lệ trả lời đạt (Pass)", "Đúng nguồn & đủ ý chính", "pass_rate", "pct", "Thiếu nhãn chuẩn") +
+        kpiCardHtml("kpi-struct", "Tỷ lệ chính xác (Pass Rate)", "Đúng tài liệu & đủ ý chính", "pass_rate", "pct", "Thiếu nhãn chuẩn") +
         kpiCardHtml("kpi-delta", "Tìm đúng tài liệu (Recall@5)", "Có tài liệu gốc trong Top 5", "recall_at_5", "pct", "Thiếu nhãn tài liệu") +
-        kpiCardHtml("kpi-baseline", "Đủ ý chính (Fact Recall)", "Nêu đủ dữ kiện bắt buộc", "required_fact_recall", "pct", "Thiếu required_facts") +
+        kpiCardHtml("kpi-baseline", "Token đầu ra TB / câu", "Số token câu trả lời trung bình", "output_tokens_avg", "tokens", "Chưa có dữ liệu token", tokFoot) +
         kpiCardHtml("kpi-vram", "Tốc độ phản hồi (p50)", "Thời gian trả lời trung vị", "latency_p50_ms", "ms", "Không có dữ liệu");
+    }
+
+    // 2B. Render Dual Executive Visual SVG Charts (Accuracy % & Output Token Count)
+    const renderGroupedSvgChart = (container, seriesItems, { maxVal, suffix = "%", digits = 1 }) => {
+      if (!container) return;
+      const valid = seriesItems.filter((it) => it.base != null && it.imp != null);
+      if (valid.length === 0) {
+        container.innerHTML = `<div class="rag-empty-hint">Chưa có nhãn hoặc dữ liệu để vẽ biểu đồ.</div>`;
+        return;
+      }
+      const w = 480;
+      const h = 232;
+      const ml = 46;
+      const mr = 14;
+      const mt = 22;
+      const mb = 44;
+      const pw = w - ml - mr;
+      const ph = h - mt - mb;
+      const yMax = maxVal || Math.max(10, ...valid.flatMap((it) => [it.base, it.imp])) * 1.18;
+      const slot = pw / valid.length;
+      const bw = Math.min(28, slot * 0.28);
+      const gap = 5;
+
+      const gridLines = [0, 0.25, 0.5, 0.75, 1.0].map((frac) => {
+        const y = mt + ph - ph * frac;
+        const lbl = (yMax * frac).toFixed(yMax >= 100 ? 0 : digits);
+        return `
+          <line x1="${ml}" y1="${y.toFixed(1)}" x2="${w - mr}" y2="${y.toFixed(1)}" stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="3 3"/>
+          <text x="${ml - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="currentColor" fill-opacity="0.62">${lbl}</text>
+        `;
+      }).join("");
+
+      const bars = valid.map((it, idx) => {
+        const cx = ml + slot * (idx + 0.5);
+        const bh1 = Math.max(2, (Math.max(0, it.base) / yMax) * ph);
+        const bh2 = Math.max(2, (Math.max(0, it.imp) / yMax) * ph);
+        const y1 = mt + ph - bh1;
+        const y2 = mt + ph - bh2;
+        const x1 = cx - bw - gap / 2;
+        const x2 = cx + gap / 2;
+        const fmt = (v) => (digits === 0 ? Math.round(v).toLocaleString("vi-VN") : v.toFixed(digits)) + suffix;
+        return `
+          <rect x="${x1.toFixed(1)}" y="${y1.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh1.toFixed(1)}" rx="4" fill="#94a3b8"/>
+          <text x="${(x1 + bw / 2).toFixed(1)}" y="${(y1 - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" fill="currentColor" fill-opacity="0.72">${escapeHtml(fmt(it.base))}</text>
+          <rect x="${x2.toFixed(1)}" y="${y2.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh2.toFixed(1)}" rx="4" fill="#10b981"/>
+          <text x="${(x2 + bw / 2).toFixed(1)}" y="${(y2 - 5).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#10b981">${escapeHtml(fmt(it.imp))}</text>
+          <text x="${cx.toFixed(1)}" y="${(mt + ph + 17).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="600" fill="currentColor" fill-opacity="0.85">${escapeHtml(it.label)}</text>
+          ${it.sub ? `<text x="${cx.toFixed(1)}" y="${(mt + ph + 31).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="currentColor" fill-opacity="0.58">${escapeHtml(it.sub)}</text>` : ""}
+        `;
+      }).join("");
+
+      container.innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" class="rag-inline-svg" role="img" aria-label="Biểu đồ so sánh">
+          ${gridLines}
+          <line x1="${ml}" y1="${mt + ph}" x2="${w - mr}" y2="${mt + ph}" stroke="currentColor" stroke-opacity="0.28"/>
+          ${bars}
+        </svg>
+      `;
+    };
+
+    if (chartsSubtitle) {
+      chartsSubtitle.textContent = `So sánh công bằng trên cùng ${(run.documents || []).length} tài liệu (${ds.total_queries || 0} câu hỏi) • Đo token đầu ra bằng BPE Tokenizer nội bộ.`;
+    }
+    const pctVal = (k) => (m[k]?.applicable ? Number(m[k].baseline) * 100 : null);
+    const pctImp = (k) => (m[k]?.applicable ? Number(m[k].improved) * 100 : null);
+    const accItems = [
+      { label: "Pass Rate", sub: "Tỷ lệ đạt", base: pctVal("pass_rate"), imp: pctImp("pass_rate") },
+      { label: "Recall@5", sub: "Đúng tài liệu", base: pctVal("recall_at_5"), imp: pctImp("recall_at_5") },
+      { label: "Fact Rec", sub: "Đủ ý chính", base: pctVal("required_fact_recall"), imp: pctImp("required_fact_recall") },
+      {
+        label: "Sạch nguồn",
+        sub: "100% − Trộn TL",
+        base: m.cross_doc_contamination_rate?.applicable ? (1 - Number(m.cross_doc_contamination_rate.baseline)) * 100 : null,
+        imp: m.cross_doc_contamination_rate?.applicable ? (1 - Number(m.cross_doc_contamination_rate.improved)) * 100 : null,
+      },
+      { label: "Chặn OOS", sub: "Refusal Rec", base: pctVal("refusal_recall"), imp: pctImp("refusal_recall") },
+    ];
+    renderGroupedSvgChart(chartAccuracyBox, accItems, { maxVal: 108, suffix: "%", digits: 1 });
+
+    const tokAvgB = m.output_tokens_avg?.applicable ? Number(m.output_tokens_avg.baseline) : null;
+    const tokAvgI = m.output_tokens_avg?.applicable ? Number(m.output_tokens_avg.improved) : null;
+    const tokP50B = m.output_tokens_p50?.applicable ? Number(m.output_tokens_p50.baseline) : null;
+    const tokP50I = m.output_tokens_p50?.applicable ? Number(m.output_tokens_p50.improved) : null;
+    const tokTotB = m.output_tokens_total?.applicable ? Number(m.output_tokens_total.baseline) : null;
+    const tokTotI = m.output_tokens_total?.applicable ? Number(m.output_tokens_total.improved) : null;
+    const qCnt = Math.max(1, Number(ds.total_queries || m.output_tokens_avg?.total_count || 1));
+    const tokScaleDiv = tokTotB != null && Math.max(tokTotB, tokTotI || 0) > Math.max(tokAvgB || 0, tokAvgI || 0) * 3 ? Math.max(10, Math.round(qCnt)) : 1;
+    const tokItems = [
+      { label: "TB / câu", sub: "Mean tokens", base: tokAvgB, imp: tokAvgI },
+      { label: "Trung vị", sub: "p50 tokens", base: tokP50B, imp: tokP50I },
+    ];
+    if (chartTokensBox) {
+      renderGroupedSvgChart(chartTokensBox, tokItems, { maxVal: null, suffix: "", digits: 1 });
+      if (tokTotB != null && tokTotI != null) {
+        const dTot = formatRagDelta(tokTotI - tokTotB, "tokens");
+        const totStrip = document.createElement("div");
+        totStrip.className = "rag-total-tokens-strip";
+        totStrip.innerHTML = `
+          <span><strong>Tổng Token đầu ra (${qCnt} câu):</strong></span>
+          <span>Bản gốc: <strong>${Math.round(tokTotB).toLocaleString("vi-VN")} tok</strong></span>
+          <span>→</span>
+          <span>Cải tiến: <strong>${Math.round(tokTotI).toLocaleString("vi-VN")} tok</strong></span>
+          <span class="rag-delta-pill ${dTot.cls}">${escapeHtml(dTot.text)}</span>
+        `;
+        chartTokensBox.appendChild(totStrip);
+      }
     }
 
     // 3. Full 12-row Visual Bar Table (Bảng 1 — Selected / Device Dataset)
@@ -3627,7 +3779,7 @@ function initRagEvalDashboard() {
     if (allPerDatasetBody) {
       const dsList = suite.per_dataset || [];
       if (dsList.length === 0) {
-        allPerDatasetBody.innerHTML = `<tr><td colspan="8" class="bench-empty-cell">Không có tập dataset nào trong file kết quả.</td></tr>`;
+        allPerDatasetBody.innerHTML = `<tr><td colspan="9" class="bench-empty-cell">Không có tập dataset nào trong file kết quả.</td></tr>`;
       } else {
         allPerDatasetBody.innerHTML = dsList
           .map((d) => {
@@ -3637,11 +3789,16 @@ function initRagEvalDashboard() {
             const r5 = dm.recall_at_5 || {};
             const cont = dm.cross_doc_contamination_rate || {};
             const fact = dm.required_fact_recall || {};
+            const tokAvg = dm.output_tokens_avg || {};
+            const tokTot = dm.output_tokens_total || {};
             const lat = dm.latency_p50_ms || {};
             const fmtPair = (e, u) =>
               e.applicable
                 ? `${formatRagMetricVal(e.baseline, u)} → <strong>${formatRagMetricVal(e.improved, u)}</strong>`
                 : `<span class="rag-na-tag">N/A</span>`;
+            const tokCell = tokAvg.applicable
+              ? `<div>${fmtPair(tokAvg, "tokens")}</div>${tokTot.applicable ? `<div class="rag-cell-sub">Tổng: ${formatRagMetricVal(tokTot.baseline, "tokens")} → ${formatRagMetricVal(tokTot.improved, "tokens")}</div>` : ""}`
+              : `<span class="rag-na-tag">N/A</span>`;
             const bp = pEntry.applicable ? Math.min(100, Number(pEntry.baseline || 0) * 100) : 0;
             const ip = pEntry.applicable ? Math.min(100, Number(pEntry.improved || 0) * 100) : 0;
             const passBarHtml = pEntry.applicable
@@ -3672,6 +3829,7 @@ function initRagEvalDashboard() {
                 <td>${fmtPair(r5, "pct")}</td>
                 <td>${fmtPair(cont, "pct")}</td>
                 <td>${fmtPair(fact, "pct")}</td>
+                <td>${tokCell}</td>
                 <td>${fmtPair(lat, "ms")}</td>
               </tr>
             `;

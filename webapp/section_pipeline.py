@@ -66,6 +66,11 @@ _ROUTE_STOPWORDS = frozenset({
     "giai", "thich", "chi", "tiet", "hay", "neu", "trinh", "bay", "trong", "lieu",
     "nhung", "tom", "luoc", "day", "du", "tron", "file", "cac", "mot", "va", "voi",
     "the", "of", "in", "about", "all", "full", "what", "is", "are", "explain", "describe",
+    "which", "who", "whom", "where", "when", "why", "how", "was", "were",
+    "be", "been", "being", "have", "has", "had", "does", "did", "do",
+    "can", "could", "will", "would", "and", "for", "with", "that", "this",
+    "from", "into", "on", "at", "to", "by", "as", "an", "or", "if",
+    "both", "same", "many", "much", "their", "there", "they", "them", "its", "it",
 })
 
 # Exact Vietnamese accented function words/phrases stripped BEFORE accent-stripping

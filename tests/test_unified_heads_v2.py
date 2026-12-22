@@ -1,0 +1,277 @@
+"""
+Focused Verification Suite for Homegrown AI v2.0 (`UnifiedZeroLLMHeads` v2).
+
+Verifies:
+  1. Checkpoint integrity (< 6 MB, format_version == 2, 100% homegrown Zero-LLM provenance).
+  2. Strict zero-leakage audit recorded in checkpoint & `.research/heads_train_log.json` (`overlap_count == 0`).
+  3. Head 1 (`ContrastiveProjectionHead`): improves EN gold vs distractor cosine separation without degrading VI,
+     and cleanly respects `USE_HEAD1_CONTRASTIVE=0/1`.
+  4. Head 2 (`StructureClassifierHead`): operates on raw frozen embeddings and classifies structure cues.
+  5. Head 3 v2 (`SentenceRefusalHead`): scores EN multi-hop gold > 0.50 and rejects unseen short VI compound OOS
+     queries (`"triết học là gì"`, `"vật lý lượng tử là gì"`) below `refusal_threshold`.
+  6. Head 4 (`DocRouterHead`): `score_documents()` ranks the true gold doc #1 in a 10-doc test,
+     and respects `USE_HEAD4_DOC_ROUTER=0/1`.
+  7. Backward compatibility loading v1 checkpoints (scalar temperature, 2 heads).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.unified_encoder.model import (
+    STRUCTURE_LABELS,
+    UnifiedZeroLLMHeads,
+    extract_doc_router_features,
+)
+from src.unified_encoder.runtime import (
+    DEFAULT_CHECKPOINT_PATH,
+    UnifiedEncoderRuntime,
+    is_head1_enabled,
+    is_head4_enabled,
+)
+from webapp.neural_encoder import get_homegrown_encoder
+
+TRAIN_LOG_PATH = REPO_ROOT / ".research" / "heads_train_log.json"
+
+
+@pytest.fixture(scope="module")
+def runtime() -> UnifiedEncoderRuntime:
+    assert DEFAULT_CHECKPOINT_PATH.is_file(), f"Missing checkpoint: {DEFAULT_CHECKPOINT_PATH}"
+    os.environ["USE_HEAD1_CONTRASTIVE"] = "1"
+    os.environ["USE_HEAD4_DOC_ROUTER"] = "1"
+    rt = UnifiedEncoderRuntime.get_instance(checkpoint_path=DEFAULT_CHECKPOINT_PATH)
+    assert rt is not None
+    return rt
+
+
+def test_checkpoint_metadata_size_and_zero_leakage() -> None:
+    assert DEFAULT_CHECKPOINT_PATH.is_file()
+    size_mb = DEFAULT_CHECKPOINT_PATH.stat().st_size / (1024.0 * 1024.0)
+    assert size_mb < 6.0, f"Checkpoint too large: {size_mb:.2f} MB >= 6.0 MB"
+
+    model, meta = UnifiedZeroLLMHeads.load_checkpoint(DEFAULT_CHECKPOINT_PATH, map_location="cpu")
+    assert meta["format_version"] == 2
+    assert meta["has_contrastive_head"] is True
+    assert meta["has_doc_router_head"] is True
+    assert model.sentence_refusal_head.temperature.numel() == 2
+
+    prov = meta["provenance"]
+    assert prov["external_pretrained_models"] == []
+    assert prov["zero_llm"] is True
+    assert prov["homegrown_100pct"] is True
+
+    # Zero-leakage recorded in checkpoint extra_meta
+    audit = meta["extra_meta"]["leakage_audit"]
+    assert audit["overlap_count"] == 0
+    assert audit["zero_leakage_verified"] is True
+
+    # Zero-leakage recorded in training log
+    assert TRAIN_LOG_PATH.is_file(), f"Missing train log: {TRAIN_LOG_PATH}"
+    log_data = json.loads(TRAIN_LOG_PATH.read_text(encoding="utf-8"))
+    assert log_data["leakage_audit"]["overlap_count"] == 0
+    assert log_data["leakage_audit"]["zero_leakage_verified"] is True
+
+
+def test_head1_contrastive_separation_and_env_toggle(monkeypatch: pytest.MonkeyPatch) -> None:
+    enc = get_homegrown_encoder()
+    enc.ensure_loaded()
+
+    en_query = "What company developed the first radial tires in the United States?"
+    en_gold = (
+        "Radial tire manufacturing: BFGoodrich was an American tire company that became the first "
+        "manufacturer in the United States to introduce radial tires for passenger vehicles."
+    )
+    en_distractor = (
+        "Classical music conservatory: The orchestra performed baroque violin concertos in Milan "
+        "during the winter festival organized by the academy."
+    )
+
+    vi_query = "Kiến trúc mạng nơ-ron học sâu dùng cơ chế chú ý như thế nào?"
+    vi_gold = (
+        "Kiến trúc mạng nơ-ron học sâu hiện đại sử dụng cơ chế chú ý (self-attention) để liên kết "
+        "ngữ cảnh dài giữa các mã thông báo trong văn bản."
+    )
+    vi_distractor = (
+        "Báo cáo doanh thu quý 4 của chuỗi cửa hàng bán lẻ tăng trưởng nhờ chương trình khuyến mãi "
+        "cuối năm tại các siêu thị khu vực phía Nam."
+    )
+
+    # Disabled (raw frozen baseline)
+    monkeypatch.setenv("USE_HEAD1_CONTRASTIVE", "0")
+    assert is_head1_enabled() is False
+    assert enc.info()["head1_contrastive_active"] is False
+    raw_q_en = enc.encode_query(en_query)
+    raw_p_en = enc.encode_passages([en_gold, en_distractor])
+    raw_en_gap = float(np.dot(raw_q_en, raw_p_en[0]) - np.dot(raw_q_en, raw_p_en[1]))
+
+    raw_q_vi = enc.encode_query(vi_query)
+    raw_p_vi = enc.encode_passages([vi_gold, vi_distractor])
+    raw_vi_gap = float(np.dot(raw_q_vi, raw_p_vi[0]) - np.dot(raw_q_vi, raw_p_vi[1]))
+
+    # Enabled (Head 1 contrastive projection)
+    monkeypatch.setenv("USE_HEAD1_CONTRASTIVE", "1")
+    assert is_head1_enabled() is True
+    assert enc.info()["head1_contrastive_active"] is True
+    h1_q_en = enc.encode_query(en_query)
+    h1_p_en = enc.encode_passages([en_gold, en_distractor])
+    h1_en_pos = float(np.dot(h1_q_en, h1_p_en[0]))
+    h1_en_neg = float(np.dot(h1_q_en, h1_p_en[1]))
+    h1_en_gap = h1_en_pos - h1_en_neg
+
+    h1_q_vi = enc.encode_query(vi_query)
+    h1_p_vi = enc.encode_passages([vi_gold, vi_distractor])
+    h1_vi_pos = float(np.dot(h1_q_vi, h1_p_vi[0]))
+    h1_vi_neg = float(np.dot(h1_q_vi, h1_p_vi[1]))
+    h1_vi_gap = h1_vi_pos - h1_vi_neg
+
+    # Verify unit norm and actual projection difference
+    assert np.isclose(np.linalg.norm(h1_q_en), 1.0, atol=1e-4)
+    assert not np.allclose(raw_q_en, h1_q_en, atol=1e-3)
+    # Head 1 improves EN separation and keeps VI separation strong
+    assert h1_en_gap > raw_en_gap, f"Expected Head 1 EN gap ({h1_en_gap:.3f}) > raw ({raw_en_gap:.3f})"
+    assert h1_en_pos > h1_en_neg + 0.15, f"Weak EN separation: pos={h1_en_pos:.3f}, neg={h1_en_neg:.3f}"
+    assert h1_vi_gap >= raw_vi_gap - 0.05 and h1_vi_pos > h1_vi_neg + 0.15, (
+        f"VI separation degraded: h1_gap={h1_vi_gap:.3f} vs raw_gap={raw_vi_gap:.3f}"
+    )
+
+
+def test_head2_structure_classification(runtime: UnifiedEncoderRuntime) -> None:
+    lines = [
+        "CHƯƠNG 1: TỔNG QUAN VỀ HỆ THỐNG TRUY XUẤT",
+        "1.1 Kiến trúc bộ nhớ phân cấp",
+        "- Hỗ trợ xử lý tài liệu PDF và DOCX hoàn toàn ngoại tuyến.",
+        "Hệ thống đánh giá hiệu năng trên tập kiểm thử độc lập với nhiều tiêu chí khác nhau.",
+        "Mục lục tài liệu .................... 12",
+    ]
+    preds = runtime.classify_lines(lines)
+    assert len(preds) == len(lines)
+    for lbl, conf in preds:
+        assert lbl in STRUCTURE_LABELS
+        assert 0.0 <= conf <= 1.0
+    assert preds[0][0] == "CHAPTER"
+    assert preds[4][0] == "TOC_FOOTNOTE"
+
+
+def test_head3_v2_en_multihop_and_vi_oos_refusal(runtime: UnifiedEncoderRuntime) -> None:
+    os.environ["USE_HEAD1_CONTRASTIVE"] = "1"
+
+    # EN multi-hop gold passage (unseen benchmark-style pair)
+    en_q = "Were Scott Derrickson and Ed Wood of the same nationality?"
+    en_gold_passage = (
+        "Scott Derrickson (born July 16, 1966) is an American director, screenwriter and producer. "
+        "Ed Wood is a 1994 American biographical film about American cult filmmaker Ed Wood."
+    )
+    en_wrong_passage = (
+        "The Kyoto Protocol is an international treaty extending the 1992 United Nations Framework "
+        "Convention on Climate Change committing state parties to reduce greenhouse gas emissions."
+    )
+    en_scores = runtime.score_query_texts(en_q, [en_gold_passage, en_wrong_passage])
+    assert en_scores[0][1] > 0.50, f"EN multi-hop gold ans_prob too low: {en_scores[0]}"
+    assert en_scores[0][1] > en_scores[1][1], f"EN gold should outscore distractor: {en_scores}"
+
+    # Unseen short VI compound OOS queries with unigram collisions ("học", "vật", "lý")
+    corpus_passages = [
+        "Học máy và học sâu giúp hệ thống xử lý văn bản tự động với độ chính xác cao và độ trễ thấp.",
+        "Hệ thống quản lý cơ sở dữ liệu phân tán hỗ trợ sao lưu định kỳ và xử lý vật liệu lưu trữ tối ưu.",
+        "Thuật toán tìm kiếm ngữ nghĩa kết hợp BM25 cải thiện chất lượng truy xuất thông tin kỹ thuật.",
+    ]
+    for oos_q in ("triết học là gì", "vật lý lượng tử là gì"):
+        scores = runtime.score_query_texts(oos_q, corpus_passages)
+        max_ans = max(a for _r, a in scores)
+        assert max_ans < runtime.refusal_threshold, (
+            f"OOS query {oos_q!r} falsely accepted: max_ans={max_ans:.4f} >= th={runtime.refusal_threshold:.4f}"
+        )
+
+
+def test_head4_doc_router_ranks_gold_first_in_10_docs(
+    runtime: UnifiedEncoderRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("USE_HEAD1_CONTRASTIVE", "1")
+    monkeypatch.setenv("USE_HEAD4_DOC_ROUTER", "1")
+    assert is_head4_enabled() is True
+
+    query = "Which hospital protocol specifies dosage guidelines for acute hypertension?"
+    doc_candidates = [
+        {
+            "doc_id": f"distractor_{i}",
+            "texts": [
+                f"Document {i} covers industrial supply chain routing, container scheduling, and maritime logistics.",
+                f"Port terminal capacity reached {100 + i * 10} thousand containers per quarter.",
+            ],
+            "headings": ["Maritime Logistics", "Quarterly Throughput"],
+            "bm25_score": float(i % 3) * 0.5,
+        }
+        for i in range(9)
+    ]
+    gold_doc = {
+        "doc_id": "gold_medical_protocol",
+        "texts": [
+            "Acute hypertension emergency management protocol defines intravenous labetalol and nicardipine dosage guidelines for hospital clinicians.",
+            "Target systolic blood pressure reduction should not exceed 25 percent during the first hour of hospitalization.",
+        ],
+        "headings": ["Acute Hypertension Protocol", "Dosage Guidelines"],
+        "bm25_score": 11.4,
+    }
+    # Insert gold at non-zero index (index 6)
+    doc_candidates.insert(6, gold_doc)
+    assert len(doc_candidates) == 10
+
+    probs = runtime.score_documents(query, doc_candidates)
+    assert len(probs) == 10
+    assert all(0.0 <= p <= 1.0 for p in probs)
+    ranked_idx = int(np.argmax(probs))
+    assert doc_candidates[ranked_idx]["doc_id"] == "gold_medical_protocol", (
+        f"Expected gold_medical_protocol ranked #1, got {doc_candidates[ranked_idx]['doc_id']} with probs={probs}"
+    )
+
+    monkeypatch.setenv("USE_HEAD4_DOC_ROUTER", "0")
+    assert is_head4_enabled() is False
+
+
+def test_backward_compat_v1_checkpoint_load(tmp_path: Path) -> None:
+    m = UnifiedZeroLLMHeads()
+    v1_sd = {
+        k: v
+        for k, v in m.state_dict().items()
+        if not k.startswith("contrastive_head.") and not k.startswith("doc_router_head.")
+    }
+    v1_sd["sentence_refusal_head.temperature"] = torch.tensor([1.25], dtype=torch.float32)
+    v1_payload = {
+        "format_version": 1,
+        "config": {
+            "embed_dim": 384,
+            "layout_dim": 12,
+            "lex_dim": 4,
+            "structure_hidden_dim": 128,
+            "structure_dropout": 0.15,
+            "refusal_hidden_dim": 256,
+            "refusal_bottleneck_dim": 64,
+            "refusal_dropout": 0.2,
+        },
+        "thresholds": {"relevance_threshold": 0.5, "refusal_threshold": 0.5, "temperature": 1.25},
+        "provenance": {"external_pretrained_models": [], "zero_llm": True},
+        "state_dict": v1_sd,
+    }
+    v1_path = tmp_path / "v1_heads.pt"
+    torch.save(v1_payload, str(v1_path))
+
+    loaded, meta = UnifiedZeroLLMHeads.load_checkpoint(v1_path, map_location="cpu")
+    assert meta["format_version"] == 1
+    assert meta["has_contrastive_head"] is False
+    assert meta["has_doc_router_head"] is False
+    assert loaded.sentence_refusal_head.temperature.shape == (2,)
+    assert torch.allclose(loaded.sentence_refusal_head.temperature, torch.tensor([1.25, 1.25]))
+    feats = extract_doc_router_features("a b", ["a b c"], ["a"], 2.0, 4.0)
+    assert len(feats) == 6

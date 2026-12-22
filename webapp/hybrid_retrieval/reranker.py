@@ -12,6 +12,7 @@ Responsibilities:
 from __future__ import annotations
 
 import math
+import os
 import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -20,6 +21,21 @@ from webapp.evidence_verifier import EvidenceVerifier, STANDARD_REFUSAL_MESSAGE,
 from webapp.hybrid_retrieval.keyword_retriever import norm_tokens, strip_accents
 from webapp.hybrid_retrieval.metadata_retriever import extract_structural_cues
 from webapp.hybrid_retrieval.models import CorpusView, FusedCandidate, RetrievalRequest
+
+
+def _get_head4_runtime() -> Any:
+    """Lazy loader for trained Head 4 Coarse-to-Fine DocRouter when `USE_HEAD4_DOC_ROUTER` is enabled."""
+    raw = os.environ.get("USE_HEAD4_DOC_ROUTER", "1").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return None
+    try:
+        from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+        if UnifiedEncoderRuntime.is_head4_enabled():
+            return UnifiedEncoderRuntime.get_instance()
+    except Exception:
+        return None
+    return None
 
 _TITLE_STOP = frozenset({
     "cho", "toi", "biet", "tat", "ca", "ve", "phan", "muc", "chuong", "section", "chapter",
@@ -118,12 +134,80 @@ class HybridReranker:
         return reranked
 
     @staticmethod
+    def _apply_head4_doc_router(
+        query: str,
+        candidates: List[FusedCandidate],
+        *,
+        max_docs: int = 12,
+        chunks_per_doc: int = 3,
+    ) -> Dict[str, float]:
+        """Score top candidate docs with Head 4 (`DocRouterHead`) and blend into chunk scores."""
+        if not candidates:
+            return {}
+        doc_buckets: Dict[str, List[FusedCandidate]] = {}
+        for c in candidates:
+            doc_buckets.setdefault(c.chunk.doc_id, []).append(c)
+        if len(doc_buckets) < 2:
+            return {}
+
+        head4_rt = _get_head4_runtime()
+        if head4_rt is None:
+            return {}
+
+        # Rank docs by current top chunk score (tie-break by BM25) and cap to max_docs so latency stays <15 ms
+        doc_items = sorted(
+            doc_buckets.items(),
+            key=lambda kv: (
+                kv[1][0].final_score,
+                max((float(c.channel_scores.get("bm25", 0.0)) for c in kv[1]), default=0.0),
+            ),
+            reverse=True,
+        )[:max_docs]
+
+        doc_candidates: List[Dict[str, Any]] = []
+        for did, d_chs in doc_items:
+            top_chs = d_chs[:chunks_per_doc]
+            bm25_best = max((float(c.channel_scores.get("bm25", 0.0)) for c in d_chs), default=0.0)
+            doc_candidates.append(
+                {
+                    "doc_id": did,
+                    "texts": [getattr(c.chunk, "text", "") or "" for c in top_chs],
+                    "headings": [getattr(c.chunk, "section", "") or "" for c in top_chs],
+                    "bm25_score": bm25_best,
+                }
+            )
+
+        try:
+            probs = head4_rt.score_documents(query, doc_candidates)
+        except Exception:
+            return {}
+
+        if len(probs) != len(doc_candidates):
+            return {}
+
+        doc_router_probs: Dict[str, float] = {
+            dc["doc_id"]: float(p) for dc, p in zip(doc_candidates, probs)
+        }
+        for c in candidates:
+            p_doc = doc_router_probs.get(c.chunk.doc_id)
+            if p_doc is not None:
+                c.final_score = float(c.final_score) * (0.75 + 0.50 * p_doc)
+                c.channel_scores["doc_router"] = round(p_doc, 4)
+                c.matched_signals.append(f"doc_router:{p_doc:.2f}")
+            else:
+                c.final_score = float(c.final_score) * 0.75
+
+        candidates.sort(key=lambda c: c.final_score, reverse=True)
+        return doc_router_probs
+
+    @staticmethod
     def _select_doc_scoped_top(
         candidates: List[FusedCandidate],
         base_k: int,
         *,
         explicit_multidoc: bool,
         mentioned_doc_ids: Set[str],
+        doc_router_probs: Optional[Dict[str, float]] = None,
     ) -> List[FusedCandidate]:
         if not candidates:
             return []
@@ -141,13 +225,40 @@ class HybridReranker:
                 if only_did in doc_buckets:
                     return doc_buckets[only_did][:base_k]
             top1_did, top1_chs = doc_ranked[0]
+            top2_did, top2_chs = doc_ranked[1]
             s1 = top1_chs[0].final_score
-            s2 = doc_ranked[1][1][0].final_score
+            s2 = top2_chs[0].final_score
             if s1 >= 1.18 * max(s2, 1e-9):
                 return top1_chs[:base_k]
-            allowed_top2 = {top1_did, doc_ranked[1][0]}
-            tight = [c for c in candidates if c.chunk.doc_id in allowed_top2 and c.final_score >= 0.80 * s1]
-            return (tight or top1_chs)[:base_k]
+
+            allow_doc2 = s2 >= 0.88 * s1
+            if not allow_doc2 and doc_router_probs:
+                p1 = float(doc_router_probs.get(top1_did, 0.0))
+                p2 = float(doc_router_probs.get(top2_did, 0.0))
+                if p1 > 0.0 and p2 >= 0.82 * p1 and p2 >= 0.45:
+                    allow_doc2 = True
+
+            # Keep up to max(3, base_k - 1) chunks from top1_did down to 0.58 * s1
+            # so 2nd-hop supporting chunks of the winning doc stay together.
+            top1_limit = max(3, base_k - 1) if allow_doc2 else base_k
+            picked: List[FusedCandidate] = [top1_chs[0]]
+            for c in top1_chs[1:]:
+                if len(picked) >= top1_limit:
+                    break
+                if c.final_score >= 0.58 * s1:
+                    picked.append(c)
+
+            if allow_doc2:
+                added_d2 = 0
+                for c in top2_chs:
+                    if added_d2 >= 2:
+                        break
+                    if c.final_score >= 0.72 * s1:
+                        picked.append(c)
+                        added_d2 += 1
+
+            picked.sort(key=lambda c: c.final_score, reverse=True)
+            return picked[:base_k]
 
         best_doc_score = doc_ranked[0][1][0].final_score
         selected_docs = [
@@ -266,7 +377,12 @@ class HybridReranker:
                 sec_no_paren = re.sub(r"\([^)]{1,60}\)", " ", sec_clean).strip()
                 sec_toks = {t for t in norm_tokens(sec_clean) if t not in _TITLE_STOP}
                 sec_toks_core = {t for t in norm_tokens(sec_no_paren) if t not in _TITLE_STOP} or sec_toks
-                if len(sec_toks) < 2 and len(sec_toks_core) < 2:
+                paren_groups = [
+                    {t for t in norm_tokens(pg) if t not in _TITLE_STOP}
+                    for pg in re.findall(r"\(([^)]{2,60})\)", sec_clean)
+                ]
+                paren_groups = [pg for pg in paren_groups if len(pg) >= 2]
+                if len(sec_toks) < 2 and len(sec_toks_core) < 2 and not paren_groups:
                     continue
                 matched_t = _diacritic_consistent_tokens(req.resolved_query, ch.section or "", sec_toks & q_core_set)
                 matched_core = _diacritic_consistent_tokens(req.resolved_query, ch.section or "", sec_toks_core & q_core_set)
@@ -276,6 +392,10 @@ class HybridReranker:
                     len(matched_t) / max(1, len(sec_toks)),
                     len(matched_core) / max(1, len(sec_toks_core)),
                 )
+                for pg in paren_groups:
+                    matched_pg = _diacritic_consistent_tokens(req.resolved_query, ch.section or "", pg & q_core_set)
+                    if len(matched_pg) >= 2:
+                        H = max(H, len(matched_pg) / max(1, len(pg)))
                 R = q_core_set - matched_t
                 if H >= 0.50:
                     # Prefer higher title coverage H, more matched title tokens, and smaller residual R
@@ -333,6 +453,11 @@ class HybridReranker:
                     return exact_sec, True, False
                 return exact_sec[:12], True, True
 
+        # Apply Head 4 Coarse-to-Fine DocRouter when >= 2 candidate docs exist (non-compare / non-overview)
+        doc_router_probs: Dict[str, float] = {}
+        if not explicit_multidoc and not multi_doc_overview and not req.is_compare and not req.is_overview:
+            doc_router_probs = cls._apply_head4_doc_router(req.resolved_query, reranked)
+
         # Route B (Scoped Detail inside Section — SA-CMS Level 1): query names section (H >= 0.50) AND asks specific detail (R bounded, same winning doc)
         top_reranked_doc = reranked[0].chunk.doc_id if reranked else None
         if (
@@ -362,6 +487,7 @@ class HybridReranker:
             req.top_k,
             explicit_multidoc=explicit_multidoc,
             mentioned_doc_ids=mentioned_doc_ids,
+            doc_router_probs=doc_router_probs,
         )
 
         if cfg.enable_multipage_continuation and top and not multi_doc_overview and not req.is_compare:

@@ -364,6 +364,7 @@ class EvidenceVerifier:
         is_def_q = any(cue in q_norm for cue in _DEFINITION_QUERY_CUES)
 
         raw_pairs: List[Tuple[EvidenceAssessment, Dict[str, Any], Tuple[Any, float]]] = []
+        pair_meta: List[Dict[str, Any]] = []
         max_ret_score = max((float(sc) for _, sc in hits), default=1.0) or 1.0
 
         for chunk, ret_score in hits:
@@ -389,6 +390,7 @@ class EvidenceVerifier:
                     reason="Ngoài phạm vi tài liệu đang hoạt động.",
                 )
                 raw_pairs.append((ass, f, (chunk, float(ret_score))))
+                pair_meta.append({"matched_set": set(), "heading_cov": 0.0, "phrase_bonus": 0.0, "diac_ratio": 0.0, "has_num": False})
                 continue
 
             if _is_toc_or_noise(text):
@@ -407,11 +409,13 @@ class EvidenceVerifier:
                     reason="Chỉ là mục lục hoặc đoạn quá ngắn không mang nội dung.",
                 )
                 raw_pairs.append((ass, f, (chunk, float(ret_score))))
+                pair_meta.append({"matched_set": set(), "heading_cov": 0.0, "phrase_bonus": 0.0, "diac_ratio": 0.0, "has_num": False})
                 continue
 
             c_tokens = _norm_tokens(full_combo)
             c_token_set = set(c_tokens)
             sec_token_set = set(_norm_tokens(sec_combo))
+            sec_content_set = {t for t in _content_tokens(sec_combo) if not t.isdigit()} or sec_token_set
             c_diac = _diacritic_tokens(full_combo)
             c_bigrams = _bigrams(_content_tokens(full_combo))
             text_norm = _strip_accents(text.lower())
@@ -423,18 +427,30 @@ class EvidenceVerifier:
             subj_cov = len(subj_matched) / max(1, len(subj_set)) if subj_set else kw_cov
 
             sec_subj_cov = len(subj_set & sec_token_set) / max(1, len(subj_set)) if subj_set else 0.0
+            heading_hits = subj_set & sec_content_set if subj_set else set()
+            heading_cov = (
+                len(heading_hits) / max(1, len(sec_content_set))
+                if len(sec_content_set) >= 2
+                else 0.0
+            )
             bg_cov = len(subj_bigrams & c_bigrams) / max(1, len(subj_bigrams)) if subj_bigrams else kw_cov
 
-            # Diacritic fidelity check for accented Vietnamese queries
+            # Diacritic fidelity check for accented Vietnamese queries (and subject-scoped diacritics)
             diac_match_ratio = 1.0
             if q_diac:
                 q_diac_content = {w for w in q_diac if _strip_accents(w) not in _STOPWORDS}
                 if q_diac_content:
                     diac_match_ratio = len(q_diac_content & c_diac) / len(q_diac_content)
+            subj_diac_ratio = diac_match_ratio
+            if subject:
+                s_diac = _diacritic_tokens(subject)
+                s_diac_content = {w for w in s_diac if _strip_accents(w) not in _STOPWORDS}
+                subj_diac_ratio = (len(s_diac_content & c_diac) / len(s_diac_content)) if s_diac_content else 1.0
 
             # Intent alignment check
             intent_bonus = 0.0
             intent_penalty = 0.0
+            has_num = False
             if is_numeric_q:
                 has_num = bool(_NUM_UNIT_RE.search(text) or _YEAR_RE.search(text) or re.search(r"\b\d+(?:[.,]\d+)?\b", text))
                 if has_num:
@@ -453,6 +469,15 @@ class EvidenceVerifier:
                 if subj_norm in text_norm or subj_norm in _strip_accents(sec_combo.lower()):
                     phrase_bonus += 0.18
 
+            heading_match_ok = (
+                len(subj_set) >= 3
+                and heading_cov >= 0.85
+                and len(heading_hits) >= 2
+                and kw_cov >= 0.30
+                and (not q_diac or diac_match_ratio >= 0.65)
+            )
+            heading_bonus = 0.08 if heading_match_ok else 0.0
+
             norm_ret = min(1.0, max(0.0, float(ret_score) / max_ret_score))
             ev_score = (
                 0.34 * subj_cov
@@ -462,6 +487,7 @@ class EvidenceVerifier:
                 + 0.14 * norm_ret
                 + intent_bonus
                 + phrase_bonus
+                + heading_bonus
                 - intent_penalty
             )
             ev_score = max(0.0, min(1.0, ev_score))
@@ -483,7 +509,7 @@ class EvidenceVerifier:
                     has_core_match = (
                         subj_cov >= 0.99
                         and (bg_cov > 0.0 or phrase_bonus > 0.0 or sec_subj_cov >= 0.99)
-                        and diac_match_ratio >= 0.50
+                        and subj_diac_ratio >= 0.50
                     )
                 elif 3 <= len(subj_set) <= 4 and bg_cov == 0.0 and phrase_bonus == 0.0:
                     has_core_match = (
@@ -491,12 +517,14 @@ class EvidenceVerifier:
                         and (
                             (subj_cov >= 0.99 and kw_cov >= 0.75)
                             or (sec_subj_cov >= 0.75 and kw_cov >= 0.50)
+                            or heading_match_ok
                         )
                     )
                 else:
                     has_core_match = (
                         (subj_cov >= 0.50 and (kw_cov >= 0.45 or bg_cov >= 0.34 or phrase_bonus > 0))
                         or (sec_subj_cov >= 0.65 and kw_cov >= 0.35)
+                        or heading_match_ok
                         or (len(q_content_set) == 1 and kw_cov == 1.0 and diac_match_ratio >= 0.50)
                     )
                 # Guard: numeric questions without any numbers in text cannot be direct_answer alone
@@ -532,6 +560,72 @@ class EvidenceVerifier:
                 reason=reason,
             )
             raw_pairs.append((ass, f, (chunk, float(ret_score))))
+            pair_meta.append(
+                {
+                    "matched_set": set(matched_terms),
+                    "heading_cov": heading_cov,
+                    "phrase_bonus": phrase_bonus,
+                    "diac_ratio": diac_match_ratio,
+                    "has_num": has_num or (not is_numeric_q),
+                }
+            )
+
+        # Multi-hop same-doc 2-chunk complement (ONLY for long queries >= 6 content tokens when no single chunk reached direct_answer)
+        if (
+            not section_scoped
+            and not overview_mode
+            and len(q_content_set) >= 6
+            and not any(a.label == "direct_answer" for a, _, _ in raw_pairs)
+        ):
+            by_doc_idx: Dict[str, List[int]] = {}
+            for idx_p, (ass, _, _) in enumerate(raw_pairs):
+                if ass.label == "irrelevant" and ass.evidence_score <= 0.05:
+                    continue
+                if ass.doc_id:
+                    by_doc_idx.setdefault(ass.doc_id, []).append(idx_p)
+            best_mh_pair: Optional[Tuple[int, int]] = None
+            best_mh_score: Tuple[float, float] = (0.0, 0.0)
+            for idxs in by_doc_idx.values():
+                if len(idxs) < 2:
+                    continue
+                for a_pos in range(len(idxs)):
+                    i = idxs[a_pos]
+                    ass_i = raw_pairs[i][0]
+                    m_i = pair_meta[i]
+                    ok_i = (
+                        (ass_i.bigram_coverage > 0.0 or m_i["phrase_bonus"] > 0.0 or m_i["heading_cov"] >= 0.85)
+                        and (not q_diac or m_i["diac_ratio"] >= 0.65)
+                    )
+                    if not ok_i:
+                        continue
+                    for b_pos in range(a_pos + 1, len(idxs)):
+                        j = idxs[b_pos]
+                        ass_j = raw_pairs[j][0]
+                        m_j = pair_meta[j]
+                        ok_j = (
+                            (ass_j.bigram_coverage > 0.0 or m_j["phrase_bonus"] > 0.0 or m_j["heading_cov"] >= 0.85)
+                            and (not q_diac or m_j["diac_ratio"] >= 0.65)
+                        )
+                        if not ok_j:
+                            continue
+                        if is_numeric_q and not (m_i["has_num"] or m_j["has_num"]):
+                            continue
+                        t_i = m_i["matched_set"]
+                        t_j = m_j["matched_set"]
+                        if not (t_i - t_j) or not (t_j - t_i):
+                            continue
+                        union_cov = len(t_i | t_j) / len(q_content_set)
+                        if union_cov >= 0.58:
+                            cand_sc = (union_cov, ass_i.evidence_score + ass_j.evidence_score)
+                            if cand_sc > best_mh_score:
+                                best_mh_score = cand_sc
+                                best_mh_pair = (i, j)
+            if best_mh_pair is not None:
+                for idx_p in best_mh_pair:
+                    ass = raw_pairs[idx_p][0]
+                    ass.label = "direct_answer"
+                    ass.evidence_score = max(ass.evidence_score, 0.48)
+                    ass.reason = f"{ass.reason} [Multi-hop 2-chunk complement union={best_mh_score[0]:.2f}]"
 
         # Optional trained Head 3 (Sentence Relevance & Calibrated Refusal Gate) integration
         if not section_scoped and not overview_mode:
@@ -576,8 +670,18 @@ class EvidenceVerifier:
                             )
 
                             # 1) Rescue borderline true technical/bilingual/paraphrase answers
+                            # Preserve short 2-4 word accented VI compound OOS guard (require bigram/phrase or high diac+subj)
+                            m_p = pair_meta[idx_p]
+                            vi_short_oos_block = (
+                                bool(q_diac)
+                                and 2 <= len(subj_set) <= 4
+                                and ass.bigram_coverage == 0.0
+                                and m_p["phrase_bonus"] == 0.0
+                                and not (m_p["diac_ratio"] >= 0.65 and ass.subject_coverage >= 0.75)
+                            )
                             if (
-                                ass.label in ("supporting", "weak")
+                                not vi_short_oos_block
+                                and ass.label in ("supporting", "weak")
                                 and ans_p >= ans_thr
                                 and rel_p >= rel_thr
                                 and has_num_ok
@@ -596,12 +700,13 @@ class EvidenceVerifier:
                         # 2) Strict refusal guard when BOTH Head 3 AND lexical verification are weak/borderline
                         max_ans_p = max((a for _, a in h3_scores), default=0.0)
                         max_rel_p = max((r for r, _ in h3_scores), default=0.0)
+                        lex_override_thr = 0.58 if q_diac else 0.48
                         if max_ans_p < ans_thr * 0.65 and max_rel_p < rel_thr * 0.65:
                             for idx_p in cand_indices:
                                 ass = raw_pairs[idx_p][0]
                                 if (
                                     ass.label == "direct_answer"
-                                    and lex_ev_by_idx.get(idx_p, 0.0) < 0.58
+                                    and lex_ev_by_idx.get(idx_p, 0.0) < lex_override_thr
                                     and ass.bigram_coverage < 0.25
                                     and ass.keyword_coverage < 0.55
                                 ):
@@ -623,12 +728,22 @@ class EvidenceVerifier:
                             best_doc = best_ass.doc_id
                             best_lex_ev = lex_ev_by_idx.get(best_idx, best_ass.evidence_score)
                             if best_doc and (best_rel >= rel_thr or best_ass.evidence_score >= 0.55 or best_lex_ev >= 0.55):
+                                rank1_idx = cand_indices[0]
                                 for idx_p in cand_indices:
                                     if idx_p == best_idx:
                                         continue
                                     ass = raw_pairs[idx_p][0]
                                     rel_p, ans_p = h3_by_idx[idx_p]
                                     if ass.doc_id != best_doc:
+                                        # Guard: never demote a Rank-1 strong lexical direct_answer for a lower-lexical distractor
+                                        if (
+                                            idx_p == rank1_idx
+                                            and ass.label == "direct_answer"
+                                            and lex_ev_by_idx.get(idx_p, 0.0) >= 0.55
+                                            and ass.keyword_coverage >= 0.50
+                                            and best_lex_ev < lex_ev_by_idx.get(idx_p, 0.0)
+                                        ):
+                                            continue
                                         if (
                                             rel_p < rel_thr * 0.85
                                             or ans_p < ans_thr * 0.75

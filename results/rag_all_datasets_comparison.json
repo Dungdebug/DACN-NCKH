@@ -1,17 +1,17 @@
 {
-  "suite_id": "suite_20261222_075903_df4aa7",
+  "suite_id": "suite_20261222_124949_920d1f",
   "data_origin": "measured_run",
   "result_file": "results/rag_all_datasets_comparison.json",
-  "created_at": "2026-12-22T00:59:03+00:00",
-  "duration_sec": 12.35,
+  "created_at": "2026-12-22T05:49:49+00:00",
+  "duration_sec": 60.48,
   "seed": 42,
   "max_per_large_dataset": 60,
   "top_k": 5,
-  "dataset_count": 5,
-  "total_evaluated_queries": 234,
-  "total_source_rows": 4971,
-  "total_documents": 234,
-  "total_chunks": 482,
+  "dataset_count": 3,
+  "total_evaluated_queries": 114,
+  "total_source_rows": 154,
+  "total_documents": 69,
+  "total_chunks": 285,
   "profile": {
     "id": "full_architecture",
     "name": "Bản gốc (Legacy SA-CMS + Hash) vs Bản cải tiến (Hybrid RRF + Struct-HOPE + Heads)",
@@ -32,117 +32,125 @@
       "retrieval_engine": "legacy_sa_cms_rag (đơn luồng)",
       "section_routing": false,
       "out_of_scope_guard": false,
+      "use_head1_requested": false,
+      "use_head1_active": false,
       "use_head2_requested": false,
       "use_head2_active": false,
       "use_head3_requested": false,
       "use_head3_active": false,
+      "use_head4_requested": false,
+      "use_head4_active": false,
       "heads_fallback_reason": null,
       "top_k": 5,
-      "setup_ms": 272.93,
-      "total_chunks": 151,
-      "doc_count": 147
+      "setup_ms": 916.43,
+      "total_chunks": 240,
+      "doc_count": 60
     },
     "improved": {
-      "label": "Bản cải tiến (Improved Hybrid + Struct-HOPE + Heads)",
+      "label": "Bản cải tiến (Improved Hybrid + Struct-HOPE v2.0 + 4 Heads)",
       "requested_embed_backend": "struct_hope",
-      "actual_embed_backend": "hash",
-      "embed_model": "local_blake2b_hash",
-      "embed_device": "cpu",
-      "embed_fallback_reason": "FileNotFoundError: From-scratch Struct-HOPE checkpoint not found: C:\\Users\\ACER\\Downloads\\DACN-NCKH-feat-zero-llm-unified-encoder\\DACN-NCKH-feat-zero-llm-unified-encoder\\checkpoints\\struct_hope\\best.pt",
+      "actual_embed_backend": "struct_hope",
+      "embed_model": "struct_hope_homegrown(struct_hope_sft/best.pt+local_hash)",
+      "embed_device": "cuda",
+      "embed_fallback_reason": null,
       "vector_store_backend": "numpy_local",
       "mode": "hybrid_sa_cms",
       "use_hybrid_retrieval": true,
       "retrieval_engine": "hybrid_retrieval_rrf (4 kênh + RRF + Reranker)",
       "section_routing": true,
       "out_of_scope_guard": true,
+      "use_head1_requested": true,
+      "use_head1_active": true,
       "use_head2_requested": true,
-      "use_head2_active": false,
+      "use_head2_active": true,
       "use_head3_requested": true,
-      "use_head3_active": false,
-      "heads_fallback_reason": "Thiếu backbone Struct-HOPE (best.pt) nên Head 2/3 tự hạ về rule-based",
+      "use_head3_active": true,
+      "use_head4_requested": true,
+      "use_head4_active": true,
+      "heads_fallback_reason": null,
       "top_k": 5,
-      "setup_ms": 276.55,
-      "total_chunks": 151,
-      "doc_count": 147
+      "setup_ms": 4663.77,
+      "total_chunks": 240,
+      "doc_count": 60
     }
   },
   "aggregate_metrics": {
     "pass_rate": {
       "applicable": true,
-      "labeled_count": 234,
-      "total_count": 234,
+      "labeled_count": 114,
+      "total_count": 114,
       "unit": "ratio",
       "higher_is_better": true,
       "reason": "",
-      "baseline": 0.5769,
-      "improved": 0.5085,
-      "delta": -0.0684,
-      "improved_better": false
+      "baseline": 0.5526,
+      "improved": 0.6842,
+      "delta": 0.1316,
+      "improved_better": true
     },
     "recall_at_5": {
       "applicable": true,
-      "labeled_count": 202,
-      "total_count": 234,
+      "labeled_count": 102,
+      "total_count": 114,
       "unit": "ratio",
       "higher_is_better": true,
       "reason": "",
-      "baseline": 0.7723,
-      "improved": 0.703,
-      "delta": -0.0693,
-      "improved_better": false
+      "baseline": 0.8725,
+      "improved": 0.951,
+      "delta": 0.0785,
+      "improved_better": true
     },
     "mrr": {
       "applicable": true,
-      "labeled_count": 202,
-      "total_count": 234,
+      "labeled_count": 102,
+      "total_count": 114,
       "unit": "ratio",
       "higher_is_better": true,
       "reason": "",
-      "baseline": 0.8218,
-      "improved": 0.7327,
-      "delta": -0.0891,
-      "improved_better": false
+      "baseline": 0.8725,
+      "improved": 0.951,
+      "delta": 0.0785,
+      "improved_better": true
     },
     "ndcg_at_5": {
       "applicable": true,
-      "labeled_count": 202,
-      "total_count": 234,
+      "labeled_count": 102,
+      "total_count": 114,
       "unit": "ratio",
       "higher_is_better": true,
       "reason": "",
-      "baseline": 0.7835,
-      "improved": 0.7089,
-      "delta": -0.0746,
-      "improved_better": false
+      "baseline": 0.8725,
+      "improved": 0.951,
+      "delta": 0.0785,
+      "improved_better": true
     },
     "cross_doc_contamination_rate": {
       "applicable": true,
-      "labeled_count": 202,
-      "total_count": 234,
+      "labeled_count": 102,
+      "total_count": 114,
       "unit": "ratio",
       "higher_is_better": false,
       "reason": "",
-      "baseline": 0.0495,
-      "improved": 0.1188,
-      "delta": 0.0693,
+      "baseline": 0.0,
+      "improved": 0.0196,
+      "delta": 0.0196,
       "improved_better": false
     },
     "token_f1": {
       "applicable": true,
-      "labeled_count": 202,
-      "total_count": 234,
+      "labeled_count": 102,
+      "total_count": 114,
       "unit": "ratio",
       "higher_is_better": true,
       "reason": "",
-      "baseline": 0.1128,
-      "improved": 0.0909,
-      "delta": -0.0219,
+      "baseline": 0.1544,
+      "improved": 0.134,
+      "delta": -0.0204,
       "improved_better": false
     },
     "exact_match": {
       "applicable": true,
-      "labeled_count": 202,
-      "total_count": 234,
+      "labeled_count": 102,
+      "total_count": 114,
       "unit": "ratio",
       "higher_is_better": true,
       "reason": "",
@@ -153,95 +161,127 @@
     },
     "required_fact_recall": {
       "applicable": true,
-      "labeled_count": 157,
-      "total_count": 234,
+      "labeled_count": 96,
+      "total_count": 114,
       "unit": "ratio",
       "higher_is_better": true,
       "reason": "",
-      "baseline": 0.5873,
-      "improved": 0.6226,
-      "delta": 0.0353,
+      "baseline": 0.4872,
+      "improved": 0.6111,
+      "delta": 0.1239,
       "improved_better": true
     },
     "refusal_precision": {
       "applicable": true,
-      "labeled_count": 234,
-      "total_count": 234,
+      "labeled_count": 114,
+      "total_count": 114,
       "unit": "ratio",
       "higher_is_better": true,
       "reason": "",
-      "baseline": 0.3023,
-      "improved": 0.2222,
-      "delta": -0.0801,
-      "improved_better": false
+      "baseline": 0.4583,
+      "improved": 0.7059,
+      "delta": 0.2476,
+      "improved_better": true
     },
     "refusal_recall": {
       "applicable": true,
-      "labeled_count": 32,
-      "total_count": 234,
+      "labeled_count": 12,
+      "total_count": 114,
       "unit": "ratio",
       "higher_is_better": true,
       "reason": "",
-      "baseline": 0.4062,
-      "improved": 0.4375,
-      "delta": 0.0313,
+      "baseline": 0.9167,
+      "improved": 1.0,
+      "delta": 0.0833,
       "improved_better": true
     },
     "latency_p50_ms": {
       "applicable": true,
-      "labeled_count": 234,
-      "total_count": 234,
+      "labeled_count": 114,
+      "total_count": 114,
       "unit": "ms",
       "higher_is_better": false,
       "reason": "",
-      "baseline": 9.29,
-      "improved": 26.5,
-      "delta": 17.21,
+      "baseline": 94.06,
+      "improved": 365.39,
+      "delta": 271.33,
       "improved_better": false
     },
     "latency_p95_ms": {
       "applicable": true,
-      "labeled_count": 234,
-      "total_count": 234,
+      "labeled_count": 114,
+      "total_count": 114,
       "unit": "ms",
       "higher_is_better": false,
       "reason": "",
-      "baseline": 23.33,
-      "improved": 54.85,
-      "delta": 31.52,
+      "baseline": 147.29,
+      "improved": 600.18,
+      "delta": 452.89,
+      "improved_better": false
+    },
+    "output_tokens_avg": {
+      "applicable": true,
+      "labeled_count": 114,
+      "total_count": 114,
+      "unit": "tokens",
+      "higher_is_better": false,
+      "reason": "",
+      "baseline": 254.7,
+      "improved": 398.2,
+      "delta": 143.5,
+      "improved_better": false
+    },
+    "output_tokens_p50": {
+      "applicable": true,
+      "labeled_count": 114,
+      "total_count": 114,
+      "unit": "tokens",
+      "higher_is_better": false,
+      "reason": "",
+      "baseline": 184.0,
+      "improved": 294.5,
+      "delta": 110.5,
+      "improved_better": false
+    },
+    "output_tokens_total": {
+      "applicable": true,
+      "labeled_count": 114,
+      "total_count": 114,
+      "unit": "tokens",
+      "higher_is_better": false,
+      "reason": "",
+      "baseline": 29040.0,
+      "improved": 45391.0,
+      "delta": 16351.0,
       "improved_better": false
     }
   },
   "aggregate_refusal_counts": {
     "baseline": {
-      "tp": 13,
-      "fp": 30,
-      "fn": 19,
-      "tn": 172,
-      "labeled": 234
+      "tp": 11,
+      "fp": 13,
+      "fn": 1,
+      "tn": 89,
+      "labeled": 114
     },
     "improved": {
-      "tp": 14,
-      "fp": 49,
-      "fn": 18,
-      "tn": 153,
-      "labeled": 234
+      "tp": 12,
+      "fp": 5,
+      "fn": 0,
+      "tn": 97,
+      "labeled": 114
     }
   },
   "aggregate_error_counts": {
     "baseline": {
-      "incomplete_answer": 40,
-      "missed_refusal": 19,
-      "false_refusal": 30,
-      "cross_doc_leakage": 4,
-      "retrieval_miss": 6
+      "incomplete_answer": 37,
+      "missed_refusal": 1,
+      "false_refusal": 13
     },
     "improved": {
-      "cross_doc_leakage": 19,
-      "incomplete_answer": 24,
-      "false_refusal": 49,
-      "retrieval_miss": 5,
-      "missed_refusal": 18
+      "incomplete_answer": 29,
+      "cross_doc_leakage": 2,
+      "false_refusal": 5
     }
   },
   "per_dataset": [
@@ -253,7 +293,7 @@
       "evaluated_queries": 36,
       "doc_count": 5,
       "total_chunks": 33,
-      "duration_sec": 1.74,
+      "duration_sec": 16.38,
       "metrics": {
         "pass_rate": {
           "applicable": true,
@@ -262,9 +302,9 @@
           "unit": "ratio",
           "higher_is_better": true,
           "reason": "",
-          "baseline": 0.8333,
-          "improved": 0.9167,
-          "delta": 0.0834,
+          "baseline": 0.8056,
+          "improved": 1.0,
+          "delta": 0.1944,
           "improved_better": true
         },
         "recall_at_5": {
@@ -311,9 +351,9 @@
           "higher_is_better": false,
           "reason": "",
           "baseline": 0.0,
-          "improved": 0.1,
-          "delta": 0.1,
-          "improved_better": false
+          "improved": 0.0,
+          "delta": 0.0,
+          "improved_better": null
         },
         "token_f1": {
           "applicable": true,
@@ -322,9 +362,9 @@
           "unit": "ratio",
           "higher_is_better": true,
           "reason": "",
-          "baseline": 0.2933,
-          "improved": 0.2055,
-          "delta": -0.0878,
+          "baseline": 0.3386,
+          "improved": 0.2753,
+          "delta": -0.0633,
           "improved_better": false
         },
         "exact_match": {
@@ -346,9 +386,9 @@
           "unit": "ratio",
           "higher_is_better": true,
           "reason": "",
-          "baseline": 0.84,
-          "improved": 0.9583,
-          "delta": 0.1183,
+          "baseline": 0.7589,
+          "improved": 0.9222,
+          "delta": 0.1633,
           "improved_better": true
         },
         "refusal_precision": {
@@ -382,9 +422,9 @@
           "unit": "ms",
           "higher_is_better": false,
           "reason": "",
-          "baseline": 5.26,
-          "improved": 17.66,
-          "delta": 12.4,
+          "baseline": 86.43,
+          "improved": 271.35,
+          "delta": 184.92,
           "improved_better": false
         },
         "latency_p95_ms": {
@@ -394,9 +434,45 @@
           "unit": "ms",
           "higher_is_better": false,
           "reason": "",
-          "baseline": 9.39,
-          "improved": 27.68,
-          "delta": 18.29,
+          "baseline": 112.48,
+          "improved": 503.07,
+          "delta": 390.59,
+          "improved_better": false
+        },
+        "output_tokens_avg": {
+          "applicable": true,
+          "labeled_count": 36,
+          "total_count": 36,
+          "unit": "tokens",
+          "higher_is_better": false,
+          "reason": "",
+          "baseline": 459.1,
+          "improved": 695.8,
+          "delta": 236.7,
+          "improved_better": false
+        },
+        "output_tokens_p50": {
+          "applicable": true,
+          "labeled_count": 36,
+          "total_count": 36,
+          "unit": "tokens",
+          "higher_is_better": false,
+          "reason": "",
+          "baseline": 382.5,
+          "improved": 684.0,
+          "delta": 301.5,
+          "improved_better": false
+        },
+        "output_tokens_total": {
+          "applicable": true,
+          "labeled_count": 36,
+          "total_count": 36,
+          "unit": "tokens",
+          "higher_is_better": false,
+          "reason": "",
+          "baseline": 16528.0,
+          "improved": 25049.0,
+          "delta": 8521.0,
           "improved_better": false
         }
       },
@@ -418,12 +494,10 @@
       },
       "error_counts": {
         "baseline": {
-          "incomplete_answer": 5,
+          "incomplete_answer": 6,
           "missed_refusal": 1
         },
-        "improved": {
-          "cross_doc_leakage": 3
-        }
+        "improved": {}
       }
     },
     {
@@ -434,7 +508,7 @@
       "evaluated_queries": 18,
       "doc_count": 4,
       "total_chunks": 12,
-      "duration_sec": 0.19,
+      "duration_sec": 5.4,
       "metrics": {
         "pass_rate": {
           "applicable": true,
@@ -444,9 +518,9 @@
           "higher_is_better": true,
           "reason": "",
           "baseline": 1.0,
-          "improved": 0.9444,
-          "delta": -0.0556,
-          "improved_better": false
+          "improved": 1.0,
+          "delta": 0.0,
+          "improved_better": null
         },
         "recall_at_5": {
           "applicable": true,
@@ -492,9 +566,9 @@
           "higher_is_better": false,
           "reason": "",
           "baseline": 0.0,
-          "improved": 0.0833,
-          "delta": 0.0833,
-          "improved_better": false
+          "improved": 0.0,
+          "delta": 0.0,
+          "improved_better": null
         },
         "token_f1": {
           "applicable": true,
@@ -504,9 +578,9 @@
           "higher_is_better": true,
           "reason": "",
           "baseline": 0.3828,
-          "improved": 0.3601,
-          "delta": -0.0227,
-          "improved_better": false
+          "improved": 0.3862,
+          "delta": 0.0034,
+          "improved_better": true
         },
         "exact_match": {
           "applicable": true,
@@ -563,9 +637,9 @@
           "unit": "ms",
           "higher_is_better": false,
           "reason": "",
-          "baseline": 2.39,
-          "improved": 4.98,
-          "delta": 2.59,
+          "baseline": 82.48,
+          "improved": 156.93,
+          "delta": 74.45,
           "improved_better": false
         },
         "latency_p95_ms": {
@@ -575,9 +649,45 @@
           "unit": "ms",
           "higher_is_better": false,
           "reason": "",
-          "baseline": 3.02,
-          "improved": 7.01,
-          "delta": 3.99,
+          "baseline": 117.02,
+          "improved": 300.98,
+          "delta": 183.96,
+          "improved_better": false
+        },
+        "output_tokens_avg": {
+          "applicable": true,
+          "labeled_count": 18,
+          "total_count": 18,
+          "unit": "tokens",
+          "higher_is_better": false,
+          "reason": "",
+          "baseline": 153.1,
+          "improved": 156.7,
+          "delta": 3.6,
+          "improved_better": false
+        },
+        "output_tokens_p50": {
+          "applicable": true,
+          "labeled_count": 18,
+          "total_count": 18,
+          "unit": "tokens",
+          "higher_is_better": false,
+          "reason": "",
+          "baseline": 155.5,
+          "improved": 155.5,
+          "delta": 0.0,
+          "improved_better": null
+        },
+        "output_tokens_total": {
+          "applicable": true,
+          "labeled_count": 18,
+          "total_count": 18,
+          "unit": "tokens",
+          "higher_is_better": false,
+          "reason": "",
+          "baseline": 2755.0,
+          "improved": 2821.0,
+          "delta": 66.0,
           "improved_better": false
         }
       },
@@ -599,9 +709,7 @@
       },
       "error_counts": {
         "baseline": {},
-        "improved": {
-          "cross_doc_leakage": 1
-        }
+        "improved": {}
       }
     },
     {
@@ -612,7 +720,7 @@
       "evaluated_queries": 60,
       "doc_count": 60,
       "total_chunks": 240,
-      "duration_sec": 4.77,
+      "duration_sec": 38.49,
       "metrics": {
         "pass_rate": {
           "applicable": true,
@@ -622,8 +730,8 @@
           "higher_is_better": true,
           "reason": "",
           "baseline": 0.2667,
-          "improved": 0.35,
-          "delta": 0.0833,
+          "improved": 0.4,
+          "delta": 0.1333,
           "improved_better": true
         },
         "recall_at_5": {
@@ -634,9 +742,9 @@
           "higher_is_better": true,
           "reason": "",
           "baseline": 0.7833,
-          "improved": 0.6833,
-          "delta": -0.1,
-          "improved_better": false
+          "improved": 0.9167,
+          "delta": 0.1334,
+          "improved_better": true
         },
         "mrr": {
           "applicable": true,
@@ -646,9 +754,9 @@
           "higher_is_better": true,
           "reason": "",
           "baseline": 0.7833,
-          "improved": 0.6833,
-          "delta": -0.1,
-          "improved_better": false
+          "improved": 0.9167,
+          "delta": 0.1334,
+          "improved_better": true
         },
         "ndcg_at_5": {
           "applicable": true,
@@ -658,9 +766,9 @@
           "higher_is_better": true,
           "reason": "",
           "baseline": 0.7833,
-          "improved": 0.6833,
-          "delta": -0.1,
-          "improved_better": false
+          "improved": 0.9167,
+          "delta": 0.1334,
+          "improved_better": true
         },
         "cross_doc_contamination_rate": {
           "applicable": true,
@@ -670,8 +778,8 @@
           "higher_is_better": false,
           "reason": "",
           "baseline": 0.0,
-          "improved": 0.0167,
-          "delta": 0.0167,
+          "improved": 0.0333,
+          "delta": 0.0333,
           "improved_better": false
         },
         "token_f1": {
@@ -681,9 +789,9 @@
           "unit": "ratio",
           "higher_is_better": true,
           "reason": "",
-          "baseline": 0.0156,
-          "improved": 0.0095,
-          "delta": -0.0061,
+          "baseline": 0.0166,
+          "improved": 0.0129,
+          "delta": -0.0037,
           "improved_better": false
         },
         "exact_match": {
@@ -706,8 +814,8 @@
           "higher_is_better": true,
           "reason": "",
           "baseline": 0.2222,
-          "improved": 0.3148,
-          "delta": 0.0926,
+          "improved": 0.3519,
+          "delta": 0.1297,
           "improved_better": true
         },
         "refusal_precision": {
@@ -741,9 +849,9 @@
           "unit": "ms",
           "higher_is_better": false,
           "reason": "",
-          "baseline": 12.2,
-          "improved": 46.55,
-          "delta": 34.35,
+          "baseline": 105.59,
+          "improved": 395.65,
+          "delta": 290.06,
           "improved_better": false
         },
         "latency_p95_ms": {
@@ -753,9 +861,45 @@
           "unit": "ms",
           "higher_is_better": false,
           "reason": "",
-          "baseline": 36.8,
-          "improved": 71.68,
-          "delta": 34.88,
+          "baseline": 158.49,
+          "improved": 737.58,
+          "delta": 579.09,
+          "improved_better": false
+        },
+        "output_tokens_avg": {
+          "applicable": true,
+          "labeled_count": 60,
+          "total_count": 60,
+          "unit": "tokens",
+          "higher_is_better": false,
+          "reason": "",
+          "baseline": 162.6,
+          "improved": 292.0,
+          "delta": 129.4,
+          "improved_better": false
+        },
+        "output_tokens_p50": {
+          "applicable": true,
+          "labeled_count": 60,
+          "total_count": 60,
+          "unit": "tokens",
+          "higher_is_better": false,
+          "reason": "",
+          "baseline": 143.0,
+          "improved": 283.5,
+          "delta": 140.5,
+          "improved_better": false
+        },
+        "output_tokens_total": {
+          "applicable": true,
+          "labeled_count": 60,
+          "total_count": 60,
+          "unit": "tokens",
+          "higher_is_better": false,
+          "reason": "",
+          "baseline": 9757.0,
+          "improved": 17521.0,
+          "delta": 7764.0,
           "improved_better": false
         }
       },
@@ -769,9 +913,9 @@
         },
         "improved": {
           "tp": 0,
-          "fp": 19,
+          "fp": 5,
           "fn": 0,
-          "tn": 41,
+          "tn": 55,
           "labeled": 60
         }
       },
@@ -781,382 +925,9 @@
           "false_refusal": 13
         },
         "improved": {
-          "incomplete_answer": 19,
-          "false_refusal": 19,
-          "cross_doc_leakage": 1
-        }
-      }
-    },
-    {
-      "dataset_id": "uit_viquad2_val",
-      "name": "UIT-ViQuAD 2.0 Validation (VI)",
-      "source_file": "data/external_vi_qa/uit_viquad2_val.jsonl",
-      "source_total_rows": 3814,
-      "evaluated_queries": 60,
-      "doc_count": 18,
-      "total_chunks": 46,
-      "duration_sec": 2.37,
-      "metrics": {
-        "pass_rate": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.6,
-          "improved": 0.4167,
-          "delta": -0.1833,
-          "improved_better": false
-        },
-        "recall_at_5": {
-          "applicable": true,
-          "labeled_count": 40,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.875,
-          "improved": 0.75,
-          "delta": -0.125,
-          "improved_better": false
-        },
-        "mrr": {
-          "applicable": true,
-          "labeled_count": 40,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.875,
-          "improved": 0.75,
-          "delta": -0.125,
-          "improved_better": false
-        },
-        "ndcg_at_5": {
-          "applicable": true,
-          "labeled_count": 40,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.875,
-          "improved": 0.75,
-          "delta": -0.125,
-          "improved_better": false
-        },
-        "cross_doc_contamination_rate": {
-          "applicable": true,
-          "labeled_count": 40,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": false,
-          "reason": "",
-          "baseline": 0.05,
-          "improved": 0.225,
-          "delta": 0.175,
-          "improved_better": false
-        },
-        "token_f1": {
-          "applicable": true,
-          "labeled_count": 40,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.0659,
-          "improved": 0.0581,
-          "delta": -0.0078,
-          "improved_better": false
-        },
-        "exact_match": {
-          "applicable": true,
-          "labeled_count": 40,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.0,
-          "improved": 0.0,
-          "delta": 0.0,
-          "improved_better": null
-        },
-        "required_fact_recall": {
-          "applicable": true,
-          "labeled_count": 29,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.8276,
-          "improved": 0.7241,
-          "delta": -0.1035,
-          "improved_better": false
-        },
-        "refusal_precision": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.3333,
-          "improved": 0.2222,
-          "delta": -0.1111,
-          "improved_better": false
-        },
-        "refusal_recall": {
-          "applicable": true,
-          "labeled_count": 20,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.1,
-          "improved": 0.1,
-          "delta": 0.0,
-          "improved_better": null
-        },
-        "latency_p50_ms": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ms",
-          "higher_is_better": false,
-          "reason": "",
-          "baseline": 8.43,
-          "improved": 23.9,
-          "delta": 15.47,
-          "improved_better": false
-        },
-        "latency_p95_ms": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ms",
-          "higher_is_better": false,
-          "reason": "",
-          "baseline": 13.59,
-          "improved": 36.34,
-          "delta": 22.75,
-          "improved_better": false
-        }
-      },
-      "refusal_counts": {
-        "baseline": {
-          "tp": 2,
-          "fp": 4,
-          "fn": 18,
-          "tn": 36,
-          "labeled": 60
-        },
-        "improved": {
-          "tp": 2,
-          "fp": 7,
-          "fn": 18,
-          "tn": 33,
-          "labeled": 60
-        }
-      },
-      "error_counts": {
-        "baseline": {
-          "false_refusal": 4,
-          "cross_doc_leakage": 1,
-          "retrieval_miss": 1,
-          "missed_refusal": 18
-        },
-        "improved": {
-          "false_refusal": 7,
-          "retrieval_miss": 3,
-          "cross_doc_leakage": 6,
-          "incomplete_answer": 1,
-          "missed_refusal": 18
-        }
-      }
-    },
-    {
-      "dataset_id": "vimqa_val",
-      "name": "ViMQA Validation (Multi-hop VI)",
-      "source_file": "data/external_vi_qa/vimqa_val.jsonl",
-      "source_total_rows": 1003,
-      "evaluated_queries": 60,
-      "doc_count": 147,
-      "total_chunks": 151,
-      "duration_sec": 3.18,
-      "metrics": {
-        "pass_rate": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.5833,
-          "improved": 0.3833,
-          "delta": -0.2,
-          "improved_better": false
-        },
-        "recall_at_5": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.5333,
-          "improved": 0.4833,
-          "delta": -0.05,
-          "improved_better": false
-        },
-        "mrr": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.7,
-          "improved": 0.5833,
-          "delta": -0.1167,
-          "improved_better": false
-        },
-        "ndcg_at_5": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.571,
-          "improved": 0.5035,
-          "delta": -0.0675,
-          "improved_better": false
-        },
-        "cross_doc_contamination_rate": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": false,
-          "reason": "",
-          "baseline": 0.1333,
-          "improved": 0.1667,
-          "delta": 0.0334,
-          "improved_better": false
-        },
-        "token_f1": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.0969,
-          "improved": 0.0829,
-          "delta": -0.014,
-          "improved_better": false
-        },
-        "exact_match": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.0,
-          "improved": 0.0,
-          "delta": 0.0,
-          "improved_better": null
-        },
-        "required_fact_recall": {
-          "applicable": true,
-          "labeled_count": 32,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "",
-          "baseline": 0.5938,
-          "improved": 0.5938,
-          "delta": 0.0,
-          "improved_better": null
-        },
-        "refusal_precision": {
-          "applicable": false,
-          "labeled_count": 0,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "Cần nhãn should_refuse kèm ít nhất 1 câu ngoài phạm vi (true)",
-          "baseline": null,
-          "improved": null,
-          "delta": null,
-          "improved_better": null
-        },
-        "refusal_recall": {
-          "applicable": false,
-          "labeled_count": 0,
-          "total_count": 60,
-          "unit": "ratio",
-          "higher_is_better": true,
-          "reason": "Cần nhãn should_refuse kèm ít nhất 1 câu ngoài phạm vi (true)",
-          "baseline": null,
-          "improved": null,
-          "delta": null,
-          "improved_better": null
-        },
-        "latency_p50_ms": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ms",
-          "higher_is_better": false,
-          "reason": "",
-          "baseline": 16.77,
-          "improved": 27.44,
-          "delta": 10.67,
-          "improved_better": false
-        },
-        "latency_p95_ms": {
-          "applicable": true,
-          "labeled_count": 60,
-          "total_count": 60,
-          "unit": "ms",
-          "higher_is_better": false,
-          "reason": "",
-          "baseline": 20.74,
-          "improved": 36.72,
-          "delta": 15.98,
-          "improved_better": false
-        }
-      },
-      "refusal_counts": {
-        "baseline": {
-          "tp": 0,
-          "fp": 13,
-          "fn": 0,
-          "tn": 47,
-          "labeled": 60
-        },
-        "improved": {
-          "tp": 0,
-          "fp": 23,
-          "fn": 0,
-          "tn": 37,
-          "labeled": 60
-        }
-      },
-      "error_counts": {
-        "baseline": {
-          "false_refusal": 13,
-          "cross_doc_leakage": 3,
-          "retrieval_miss": 5,
-          "incomplete_answer": 4
-        },
-        "improved": {
-          "false_refusal": 23,
-          "cross_doc_leakage": 8,
-          "retrieval_miss": 2,
-          "incomplete_answer": 4
+          "incomplete_answer": 29,
+          "cross_doc_leakage": 2,
+          "false_refusal": 5
         }
       }
     }

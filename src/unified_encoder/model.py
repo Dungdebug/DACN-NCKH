@@ -1,14 +1,19 @@
 """
-Unified Zero-LLM Homegrown Multi-Task Heads built on frozen from-scratch `Struct-HOPE` + `embed_text_local`.
+Unified Zero-LLM Homegrown Multi-Task Heads (v2.0) built on frozen from-scratch `Struct-HOPE` + `embed_text_local`.
 
 Provenance (100% Homegrown — ZERO External Pretrained AI Models):
   - Frozen Backbone: `checkpoints/struct_hope_sft/best.pt` (from-scratch 15.16M Struct-HOPE)
     fused with deterministic `webapp.vector_store.embed_text_local(dim=384)` -> 384-d vector.
   - Custom Trained Heads (PyTorch, this module):
+      * Head 1 (`ContrastiveProjectionHead`): residual MLP projecting frozen 384-d vectors
+        into a symmetric contrastive retrieval space `[B, 384] -> [B, 384]` (L2-normalized).
       * Head 2 (`StructureClassifierHead`): 6-class document line structure classifier
-        combining 384-d homegrown embedding + 12 deterministic layout/surface features -> [B, 6].
-      * Head 3 (`SentenceRefusalHead`): bi-encoder interaction & refusal verification head
-        over `[u, v, |u - v|, u * v, lex_4]` ([B, 1540]) -> `[relevance_logit, answerable_logit]`
+        combining raw frozen 384-d embedding + 12 deterministic layout/surface features -> `[B, 6]`.
+      * Head 3 v2 (`SentenceRefusalHead`): bi-encoder interaction & refusal verification head
+        over Head-1 projected `[u, v, |u - v|, u * v, lex_4]` (`[B, 1540]`) -> `[relevance_logit, answerable_logit]`
+        with separate validation-calibrated temperatures `[T_rel, T_ans]`.
+      * Head 4 (`DocRouterHead`): coarse-to-fine SA-CMS Level-3 document router over
+        `[u * d_max, |u - d_max|, u * d_mean, cos_max, cos_mean, doc_lex_6]` (`[B, 1160]`) -> `[B]`
         with validation-calibrated temperature scaling.
 """
 
@@ -25,10 +30,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 EMBED_DIM: int = 384
 LAYOUT_FEATURE_DIM: int = 12
 PAIR_LEXICAL_FEATURE_DIM: int = 4
+DOC_ROUTER_LEX_DIM: int = 6
 
 STRUCTURE_LABELS: List[str] = [
     "CHAPTER",
@@ -48,7 +55,12 @@ DEFAULT_PROVENANCE: Dict[str, Any] = {
     "external_pretrained_models": [],
     "zero_llm": True,
     "homegrown_100pct": True,
-    "trained_heads": ["structure_classifier", "sentence_refusal_gate"],
+    "trained_heads": [
+        "contrastive_projection",
+        "structure_classifier",
+        "sentence_refusal_gate",
+        "doc_router",
+    ],
 }
 
 # Pre-compiled surface regexes (Vietnamese & English academic/technical docs)
@@ -255,6 +267,162 @@ def extract_pair_lexical_features(query: str, text: str) -> List[float]:
     return [float(token_cov), float(bigram_cov), float(exact_hit), float(len_ratio)]
 
 
+def extract_doc_router_features(
+    query: str,
+    chunks_texts: Sequence[str],
+    chunks_headings: Sequence[str],
+    bm25_score: float,
+    top1_bm25: float,
+) -> List[float]:
+    """
+    Extract 6 deterministic, bounded float32 document-level features for Head 4 (`DocRouterHead`).
+
+    Feature order (dim = 6):
+      0. max_chunk_kw_cov     : max over chunks of unique query content token coverage in [0, 1]
+      1. union_top2_kw_cov    : query content token coverage of the union of top-2 chunks in [0, 1]
+      2. max_bigram_cov       : max over chunks of query word bigram coverage in [0, 1]
+      3. heading_exact_hit    : 1.0 if normalized heading/query phrase exact substring match;
+                                0.5 if >=50% heading content tokens hit in query; else 0.0
+      4. bm25_norm            : bm25_score / max(top1_bm25, 1e-6) clamped to [0, 1] (0.0 if top1_bm25 <= 0)
+      5. bm25_margin_vs_top1  : tanh((bm25_score - top1_bm25) / 5.0) in [-1, 1] (0.0 when tied with top-1)
+    """
+    q_norm = normalize_vi_ascii(query)
+    q_toks = _TOKEN_RE.findall(q_norm)
+    q_content = [tok for tok in q_toks if tok not in _VI_EN_STOPWORDS]
+    if not q_content:
+        q_content = q_toks
+    q_unique = set(q_content)
+    q_bigrams = (
+        {(q_toks[i], q_toks[i + 1]) for i in range(len(q_toks) - 1)}
+        if len(q_toks) >= 2
+        else set()
+    )
+    q_joined = " ".join(q_toks)
+    q_content_joined = " ".join(q_content)
+
+    n_chunks = max(len(chunks_texts), len(chunks_headings))
+    max_chunk_kw_cov = 0.0
+    max_bigram_cov = 0.0
+    chunk_hits: List[Tuple[float, set]] = []
+
+    if q_unique and n_chunks > 0:
+        for i in range(n_chunks):
+            txt = chunks_texts[i] if i < len(chunks_texts) else ""
+            hd = chunks_headings[i] if i < len(chunks_headings) else ""
+            combined = f"{hd} {txt}".strip() if hd else txt
+            c_toks = _TOKEN_RE.findall(normalize_vi_ascii(combined))
+            if not c_toks:
+                continue
+            c_set = set(c_toks)
+            matched = q_unique & c_set
+            cov = len(matched) / max(len(q_unique), 1)
+            if cov > max_chunk_kw_cov:
+                max_chunk_kw_cov = cov
+            chunk_hits.append((cov, matched))
+
+            if q_bigrams:
+                c_bigrams = {(c_toks[j], c_toks[j + 1]) for j in range(len(c_toks) - 1)}
+                bg_cov = len(q_bigrams & c_bigrams) / max(len(q_bigrams), 1)
+            elif q_toks:
+                bg_cov = 1.0 if q_toks[0] in c_set else 0.0
+            else:
+                bg_cov = 0.0
+            if bg_cov > max_bigram_cov:
+                max_bigram_cov = bg_cov
+
+    if chunk_hits and q_unique:
+        chunk_hits.sort(key=lambda item: item[0], reverse=True)
+        union_matched = set(chunk_hits[0][1])
+        if len(chunk_hits) >= 2:
+            union_matched |= chunk_hits[1][1]
+        union_top2_kw_cov = len(union_matched) / max(len(q_unique), 1)
+    else:
+        union_top2_kw_cov = 0.0
+
+    heading_exact_hit = 0.0
+    if q_toks and chunks_headings:
+        for hd in chunks_headings:
+            h_norm = normalize_vi_ascii(hd)
+            h_toks = _TOKEN_RE.findall(h_norm)
+            if not h_toks:
+                continue
+            h_joined = " ".join(h_toks)
+            if len(h_joined) >= 3 and (
+                h_joined in q_joined
+                or (len(q_joined) >= 4 and q_joined in h_joined)
+                or (len(q_content_joined) >= 4 and q_content_joined in h_joined)
+            ):
+                heading_exact_hit = 1.0
+                break
+            h_content = [t for t in h_toks if t not in _VI_EN_STOPWORDS] or h_toks
+            h_set = set(h_content)
+            if len(h_set) >= 1 and q_unique:
+                ov_h = len(h_set & q_unique) / len(h_set)
+                ov_q = len(h_set & q_unique) / len(q_unique)
+                if ov_h >= 0.5 or ov_q >= 0.5:
+                    heading_exact_hit = max(heading_exact_hit, 0.5)
+
+    s_bm25 = float(bm25_score) if (bm25_score is not None and math.isfinite(float(bm25_score))) else 0.0
+    t1_bm25 = float(top1_bm25) if (top1_bm25 is not None and math.isfinite(float(top1_bm25))) else 0.0
+    s_bm25 = max(0.0, s_bm25)
+    t1_bm25 = max(0.0, t1_bm25)
+
+    bm25_norm = min(1.0, s_bm25 / max(t1_bm25, 1e-6)) if t1_bm25 > 1e-6 else 0.0
+    bm25_margin_vs_top1 = float(math.tanh((s_bm25 - t1_bm25) / 5.0)) if t1_bm25 > 1e-6 else 0.0
+
+    return [
+        float(max_chunk_kw_cov),
+        float(union_top2_kw_cov),
+        float(max_bigram_cov),
+        float(heading_exact_hit),
+        float(bm25_norm),
+        float(bm25_margin_vs_top1),
+    ]
+
+
+class ContrastiveProjectionHead(nn.Module):
+    """
+    Head 1: Symmetric Contrastive Retrieval Projection Head.
+
+    Projects frozen 384-d homegrown vectors into a high-separation contrastive retrieval space:
+      h = Linear(384, 512) -> GELU -> Dropout(0.10) -> Linear(512, 384) applied to LayerNorm(x)
+      z = F.normalize(x + clamp(res_scale, 0, 2) * h, p=2, dim=-1, eps=1e-12)
+    Exact zero vectors (blank strings) remain zero vectors.
+    """
+
+    def __init__(
+        self,
+        embed_dim: int = EMBED_DIM,
+        hidden_dim: int = 512,
+        dropout: float = 0.10,
+    ) -> None:
+        super().__init__()
+        self.embed_dim = int(embed_dim)
+        self.hidden_dim = int(hidden_dim)
+        self.dropout_p = float(dropout)
+
+        self.ln = nn.LayerNorm(self.embed_dim)
+        self.fc1 = nn.Linear(self.embed_dim, self.hidden_dim)
+        self.act = nn.GELU()
+        self.drop = nn.Dropout(self.dropout_p)
+        self.fc2 = nn.Linear(self.hidden_dim, self.embed_dim)
+        # Small residual initialization so initial space stays close to frozen homegrown backbone
+        nn.init.normal_(self.fc2.weight, mean=0.0, std=1e-2)
+        nn.init.zeros_(self.fc2.bias)
+        self.res_scale = nn.Parameter(torch.tensor(0.25, dtype=torch.float32))
+
+    def effective_res_scale(self) -> torch.Tensor:
+        return self.res_scale.clamp(min=0.0, max=2.0)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.ndim != 2 or x.shape[1] != self.embed_dim:
+            raise ValueError(f"Expected x shape [B, {self.embed_dim}], got {tuple(x.shape)}")
+        nonzero = (x.norm(p=2, dim=-1, keepdim=True) > 1e-8).to(dtype=x.dtype)
+        h = self.fc2(self.drop(self.act(self.fc1(self.ln(x)))))  # [B, 384]
+        z = F.normalize(x + self.effective_res_scale() * h, p=2, dim=-1, eps=1e-12)  # [B, 384]
+        return z * nonzero
+
+
 class StructureClassifierHead(nn.Module):
     """
     Head 2: Document Line Structure Classifier.
@@ -363,7 +531,7 @@ class SentenceRefusalHead(nn.Module):
             nn.GELU(),
             nn.Linear(self.bottleneck_dim, 2),
         )
-        self.temperature = nn.Parameter(torch.ones(1, dtype=torch.float32))
+        self.temperature = nn.Parameter(torch.ones(2, dtype=torch.float32))
 
     def build_interaction(
         self,
@@ -413,9 +581,118 @@ class SentenceRefusalHead(nn.Module):
         return torch.sigmoid(scaled_logits)
 
 
+class DocRouterHead(nn.Module):
+    """
+    Head 4: Coarse-to-Fine SA-CMS Level-3 Document Router.
+
+    Inputs:
+      - u:       Tensor[B, 384] (query Head-1 embedding)
+      - d_max:   Tensor[B, 384] (best-chunk Head-1 embedding of candidate doc)
+      - d_mean:  Tensor[B, 384] (mean / Level-3 summary Head-1 embedding of candidate doc)
+      - doc_lex: Tensor[B, 6]   (from `extract_doc_router_features`)
+    Feature interaction:
+      cos_max  = (u * d_max).sum(-1, keepdim=True)
+      cos_mean = (u * d_mean).sum(-1, keepdim=True)
+      x = cat([u * d_max, |u - d_max|, u * d_mean, cos_max, cos_mean, doc_lex], dim=-1) -> [B, 1160]
+    Architecture:
+      [B, 1160] -> Linear(1160, 192) -> LayerNorm(192) -> GELU -> Dropout(0.15)
+                -> Linear(192, 64) -> GELU -> Linear(64, 1)
+    Output:
+      - logits: Tensor[B]
+    Calibration:
+      - Learnable scalar `temperature` parameter (clamped to [0.05, 10.0]).
+    """
+
+    def __init__(
+        self,
+        embed_dim: int = EMBED_DIM,
+        doc_lex_dim: int = DOC_ROUTER_LEX_DIM,
+        hidden_dim: int = 192,
+        bottleneck_dim: int = 64,
+        dropout: float = 0.15,
+    ) -> None:
+        super().__init__()
+        self.embed_dim = int(embed_dim)
+        self.doc_lex_dim = int(doc_lex_dim)
+        self.input_dim = self.embed_dim * 3 + 2 + self.doc_lex_dim  # 1160
+        self.hidden_dim = int(hidden_dim)
+        self.bottleneck_dim = int(bottleneck_dim)
+        self.dropout_p = float(dropout)
+
+        self.net = nn.Sequential(
+            nn.Linear(self.input_dim, self.hidden_dim),
+            nn.LayerNorm(self.hidden_dim),
+            nn.GELU(),
+            nn.Dropout(self.dropout_p),
+            nn.Linear(self.hidden_dim, self.bottleneck_dim),
+            nn.GELU(),
+            nn.Linear(self.bottleneck_dim, 1),
+        )
+        self.temperature = nn.Parameter(torch.ones(1, dtype=torch.float32))
+
+    def build_interaction(
+        self,
+        u: torch.Tensor,
+        d_max: torch.Tensor,
+        d_mean: torch.Tensor,
+        doc_lex: torch.Tensor,
+    ) -> torch.Tensor:
+        if u.ndim != 2 or u.shape[1] != self.embed_dim:
+            raise ValueError(f"Expected u shape [B, {self.embed_dim}], got {tuple(u.shape)}")
+        if d_max.ndim != 2 or d_max.shape[1] != self.embed_dim:
+            raise ValueError(f"Expected d_max shape [B, {self.embed_dim}], got {tuple(d_max.shape)}")
+        if d_mean.ndim != 2 or d_mean.shape[1] != self.embed_dim:
+            raise ValueError(f"Expected d_mean shape [B, {self.embed_dim}], got {tuple(d_mean.shape)}")
+        if doc_lex.ndim != 2 or doc_lex.shape[1] != self.doc_lex_dim:
+            raise ValueError(f"Expected doc_lex shape [B, {self.doc_lex_dim}], got {tuple(doc_lex.shape)}")
+        if not (u.shape[0] == d_max.shape[0] == d_mean.shape[0] == doc_lex.shape[0]):
+            raise ValueError(
+                f"Batch size mismatch: u={u.shape[0]}, d_max={d_max.shape[0]}, "
+                f"d_mean={d_mean.shape[0]}, doc_lex={doc_lex.shape[0]}"
+            )
+        cos_max = (u * d_max).sum(dim=-1, keepdim=True)  # [B, 1]
+        cos_mean = (u * d_mean).sum(dim=-1, keepdim=True)  # [B, 1]
+        return torch.cat(
+            [u * d_max, torch.abs(u - d_max), u * d_mean, cos_max, cos_mean, doc_lex],
+            dim=-1,
+        )  # [B, 1160]
+
+    def effective_temperature(self) -> torch.Tensor:
+        return self.temperature.clamp(min=0.05, max=10.0)
+
+    def forward(
+        self,
+        u: torch.Tensor,
+        d_max: torch.Tensor,
+        d_mean: torch.Tensor,
+        doc_lex: torch.Tensor,
+        *,
+        apply_temperature: bool = False,
+    ) -> torch.Tensor:
+        x = self.build_interaction(u, d_max, d_mean, doc_lex)  # [B, 1160]
+        logits = self.net(x).squeeze(-1)  # [B]
+        if apply_temperature:
+            logits = logits / self.effective_temperature()
+        return logits
+
+    def predict_proba(
+        self,
+        u: torch.Tensor,
+        d_max: torch.Tensor,
+        d_mean: torch.Tensor,
+        doc_lex: torch.Tensor,
+    ) -> torch.Tensor:
+        """Return temperature-calibrated document routing probabilities `[B]` in `[0, 1]`."""
+        return torch.sigmoid(self.forward(u, d_max, d_mean, doc_lex, apply_temperature=True))
+
+
 class UnifiedZeroLLMHeads(nn.Module):
     """
-    Container module packaging Head 2 (`StructureClassifierHead`) and Head 3 (`SentenceRefusalHead`)
+    Container module packaging all 4 Homegrown AI v2.0 trained heads:
+      - Head 1: `ContrastiveProjectionHead`
+      - Head 2: `StructureClassifierHead`
+      - Head 3 v2: `SentenceRefusalHead`
+      - Head 4: `DocRouterHead`
     along with calibrated thresholds, label maps, config, and strict provenance metadata.
     """
 
@@ -425,11 +702,17 @@ class UnifiedZeroLLMHeads(nn.Module):
         embed_dim: int = EMBED_DIM,
         layout_dim: int = LAYOUT_FEATURE_DIM,
         lex_dim: int = PAIR_LEXICAL_FEATURE_DIM,
+        doc_lex_dim: int = DOC_ROUTER_LEX_DIM,
+        contrastive_hidden_dim: int = 512,
+        contrastive_dropout: float = 0.10,
         structure_hidden_dim: int = 128,
         structure_dropout: float = 0.15,
         refusal_hidden_dim: int = 256,
         refusal_bottleneck_dim: int = 64,
         refusal_dropout: float = 0.2,
+        doc_router_hidden_dim: int = 192,
+        doc_router_bottleneck_dim: int = 64,
+        doc_router_dropout: float = 0.15,
         relevance_threshold: float = 0.5,
         refusal_threshold: float = 0.5,
         provenance: Optional[Dict[str, Any]] = None,
@@ -439,12 +722,23 @@ class UnifiedZeroLLMHeads(nn.Module):
             "embed_dim": int(embed_dim),
             "layout_dim": int(layout_dim),
             "lex_dim": int(lex_dim),
+            "doc_lex_dim": int(doc_lex_dim),
+            "contrastive_hidden_dim": int(contrastive_hidden_dim),
+            "contrastive_dropout": float(contrastive_dropout),
             "structure_hidden_dim": int(structure_hidden_dim),
             "structure_dropout": float(structure_dropout),
             "refusal_hidden_dim": int(refusal_hidden_dim),
             "refusal_bottleneck_dim": int(refusal_bottleneck_dim),
             "refusal_dropout": float(refusal_dropout),
+            "doc_router_hidden_dim": int(doc_router_hidden_dim),
+            "doc_router_bottleneck_dim": int(doc_router_bottleneck_dim),
+            "doc_router_dropout": float(doc_router_dropout),
         }
+        self.contrastive_head = ContrastiveProjectionHead(
+            embed_dim=embed_dim,
+            hidden_dim=contrastive_hidden_dim,
+            dropout=contrastive_dropout,
+        )
         self.structure_head = StructureClassifierHead(
             embed_dim=embed_dim,
             layout_dim=layout_dim,
@@ -459,6 +753,15 @@ class UnifiedZeroLLMHeads(nn.Module):
             bottleneck_dim=refusal_bottleneck_dim,
             dropout=refusal_dropout,
         )
+        self.doc_router_head = DocRouterHead(
+            embed_dim=embed_dim,
+            doc_lex_dim=doc_lex_dim,
+            hidden_dim=doc_router_hidden_dim,
+            bottleneck_dim=doc_router_bottleneck_dim,
+            dropout=doc_router_dropout,
+        )
+        self.has_contrastive_head: bool = True
+        self.has_doc_router_head: bool = True
         self.relevance_threshold: float = float(relevance_threshold)
         self.refusal_threshold: float = float(refusal_threshold)
         self.structure_labels: List[str] = list(STRUCTURE_LABELS)
@@ -467,6 +770,10 @@ class UnifiedZeroLLMHeads(nn.Module):
         self.provenance: Dict[str, Any] = dict(DEFAULT_PROVENANCE)
         if provenance:
             self.provenance.update(provenance)
+
+    def project_contrastive(self, x: torch.Tensor) -> torch.Tensor:
+        """Project frozen `[B, 384]` embeddings into Head-1 contrastive retrieval space `[B, 384]`."""
+        return self.contrastive_head(x)
 
     def classify_structure(
         self,
@@ -488,6 +795,19 @@ class UnifiedZeroLLMHeads(nn.Module):
         logits = self.sentence_refusal_head(u, v, lex_feats, apply_temperature=apply_temperature)
         return torch.sigmoid(logits)
 
+    def score_doc_router(
+        self,
+        u: torch.Tensor,
+        d_max: torch.Tensor,
+        d_mean: torch.Tensor,
+        doc_lex: torch.Tensor,
+        *,
+        apply_temperature: bool = True,
+    ) -> torch.Tensor:
+        """Predict `[B]` calibrated document routing probabilities in `[0, 1]`."""
+        logits = self.doc_router_head(u, d_max, d_mean, doc_lex, apply_temperature=apply_temperature)
+        return torch.sigmoid(logits)
+
     def save_checkpoint(
         self,
         path: Union[str, Path],
@@ -497,13 +817,20 @@ class UnifiedZeroLLMHeads(nn.Module):
     ) -> Path:
         ckpt_path = Path(path)
         ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+        temps = self.sentence_refusal_head.effective_temperature().detach().cpu().tolist()
+        t_rel = float(temps[0])
+        t_ans = float(temps[1]) if len(temps) > 1 else t_rel
+        t_doc = float(self.doc_router_head.effective_temperature().item())
         payload: Dict[str, Any] = {
-            "format_version": 1,
+            "format_version": 2,
             "config": dict(self.config),
             "thresholds": {
                 "relevance_threshold": float(self.relevance_threshold),
                 "refusal_threshold": float(self.refusal_threshold),
-                "temperature": float(self.sentence_refusal_head.effective_temperature().item()),
+                "temperature": [t_rel, t_ans],
+                "temperature_rel": t_rel,
+                "temperature_ans": t_ans,
+                "doc_router_temperature": t_doc,
             },
             "label_maps": {
                 "structure_labels": list(self.structure_labels),
@@ -528,25 +855,50 @@ class UnifiedZeroLLMHeads(nn.Module):
     ) -> Tuple["UnifiedZeroLLMHeads", Dict[str, Any]]:
         ckpt_path = Path(path)
         payload = torch.load(str(ckpt_path), map_location=map_location, weights_only=False)
+        fmt_ver = int(payload.get("format_version", 1))
         cfg = payload["config"]
         thresholds = payload.get("thresholds", {})
         model = cls(
             embed_dim=cfg["embed_dim"],
             layout_dim=cfg["layout_dim"],
             lex_dim=cfg["lex_dim"],
+            doc_lex_dim=cfg.get("doc_lex_dim", DOC_ROUTER_LEX_DIM),
+            contrastive_hidden_dim=cfg.get("contrastive_hidden_dim", 512),
+            contrastive_dropout=cfg.get("contrastive_dropout", 0.10),
             structure_hidden_dim=cfg["structure_hidden_dim"],
             structure_dropout=cfg["structure_dropout"],
             refusal_hidden_dim=cfg["refusal_hidden_dim"],
             refusal_bottleneck_dim=cfg["refusal_bottleneck_dim"],
             refusal_dropout=cfg["refusal_dropout"],
+            doc_router_hidden_dim=cfg.get("doc_router_hidden_dim", 192),
+            doc_router_bottleneck_dim=cfg.get("doc_router_bottleneck_dim", 64),
+            doc_router_dropout=cfg.get("doc_router_dropout", 0.15),
             relevance_threshold=thresholds.get("relevance_threshold", 0.5),
             refusal_threshold=thresholds.get("refusal_threshold", 0.5),
             provenance=payload.get("provenance"),
         )
-        model.load_state_dict(payload["state_dict"], strict=True)
+        sd = dict(payload["state_dict"])
+        # Backward compatibility: v1 scalar temperature (1,) -> v2 per-head temperature (2,)
+        t_key = "sentence_refusal_head.temperature"
+        if t_key in sd and isinstance(sd[t_key], torch.Tensor) and sd[t_key].numel() == 1:
+            sd[t_key] = sd[t_key].reshape(1).repeat(2)
+
+        has_c = any(k.startswith("contrastive_head.") for k in sd)
+        has_d = any(k.startswith("doc_router_head.") for k in sd)
+        model.has_contrastive_head = has_c
+        model.has_doc_router_head = has_d
+
+        if fmt_ver >= 2 and has_c and has_d:
+            model.load_state_dict(sd, strict=True)
+        else:
+            model.load_state_dict(sd, strict=False)
+
         model.to(map_location)
         model.eval()
         meta = {
+            "format_version": fmt_ver,
+            "has_contrastive_head": has_c,
+            "has_doc_router_head": has_d,
             "thresholds": thresholds,
             "label_maps": payload.get("label_maps", {}),
             "provenance": payload.get("provenance", {}),

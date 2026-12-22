@@ -1,15 +1,18 @@
 """
-GPU Training & Calibration Pipeline for 100% Homegrown Zero-LLM Multi-Task Heads (Milestones 2 & 3).
+GPU Training & Calibration Pipeline for 100% Homegrown AI v2.0 Multi-Task Heads (`UnifiedZeroLLMHeads` v2).
 
-Trains across multiple deterministic seeds (default: 42, 123, 2026):
-  - Head 2 (`StructureClassifierHead`): 6-class document line structure classifier
-  - Head 3 (`SentenceRefusalHead`): sentence relevance + refusal verification gate
-on cached 384-d embeddings from frozen 100% homegrown `StructHopeHomegrownEncoder`
-(`checkpoints/struct_hope_sft/best.pt` + `embed_text_local`).
+Trains across multiple deterministic seeds (default: 42, 123, 2026) on frozen 100% homegrown
+`StructHopeHomegrownEncoder` (`checkpoints/struct_hope_sft/best.pt` + `embed_text_local`):
+  - Head 1 (`ContrastiveProjectionHead`): symmetric InfoNCE + hard-negative margin retrieval projection
+  - Head 2 (`StructureClassifierHead`): 6-class document line structure classifier (on raw frozen embeddings)
+  - Head 3 v2 (`SentenceRefusalHead`): relevance + refusal verification gate (on Head-1 embeddings)
+    with Pairwise Margin Ranking Loss and separate `[T_rel, T_ans]` temperature calibration
+  - Head 4 (`DocRouterHead`): coarse-to-fine SA-CMS Level-3 document router (on Head-1 embeddings)
+    with Listwise CE + BCE loss and calibrated temperature
 
 Outputs:
-  - Checkpoint: `checkpoints/unified_zero_llm/heads.pt` (< 5 MB)
-  - Train log:  `.research/heads_train_log.json` (per-seed metrics + mean +/- std)
+  - Checkpoint: `checkpoints/unified_zero_llm/heads.pt` (`format_version: 2`, < 5 MB)
+  - Train log:  `.research/heads_train_log.json` (per-seed metrics, mean +/- std, leakage audit)
 """
 
 from __future__ import annotations
@@ -17,9 +20,9 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -29,6 +32,8 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from src.unified_encoder.dataset_builder import (
     REPO_ROOT,
+    ContrastiveSample,
+    DocRouterEpisode,
     PairSample,
     StructureSample,
     build_datasets,
@@ -38,6 +43,7 @@ from src.unified_encoder.model import (
     NUM_STRUCTURE_LABELS,
     STRUCTURE_LABELS,
     UnifiedZeroLLMHeads,
+    extract_doc_router_features,
     set_deterministic_seed,
 )
 from webapp.neural_encoder import (
@@ -118,14 +124,7 @@ def compute_refusal_metrics(
     ans_prob: np.ndarray,
     threshold: float,
     pair_types: Sequence[str] = (),
-) -> Dict[str, float]:
-    """
-    Evaluate refusal gate at `threshold`:
-      - Answer if `ans_prob >= threshold`, Refuse if `ans_prob < threshold`.
-      - FAR (False Answer Rate) = P(pred_ans=1 | ans_true=0)
-      - FRR (False Refusal Rate) = P(pred_ans=0 | ans_true=1)
-      - Refusal F1 treats `refuse` (`ans==0`) as the positive detection class.
-    """
+) -> Dict[str, Any]:
     pred_ans = (ans_prob >= threshold).astype(np.int64)
     ans_stats = compute_binary_f1(ans_true, pred_ans)
 
@@ -160,42 +159,371 @@ def compute_refusal_metrics(
 
 
 # ---------------------------------------------------------------------------
-# Embedding caching helpers (frozen homegrown Struct-HOPE + local_hash)
+# Master Raw Embedding Table (frozen backbone encoded ONCE across all 4 heads)
 # ---------------------------------------------------------------------------
 
-def _encode_unique(
-    encoder: StructHopeHomegrownEncoder,
-    texts: Sequence[str],
-    mode: str,
-    batch_size: int = 64,
-    max_length: int = HOMEGROWN_MAX_LENGTH,
+class RawEmbeddingTable:
+    """Encodes all unique strings ONCE with frozen `encode_raw_embeddings` and supports fast Head-1 projection."""
+
+    def __init__(self, texts: Sequence[str], vecs: np.ndarray) -> None:
+        self.text_to_idx: Dict[str, int] = {t: i for i, t in enumerate(texts)}
+        self.raw_vecs: np.ndarray = vecs.astype(np.float32, copy=False)  # [V, 384]
+
+    @classmethod
+    def build(
+        cls,
+        encoder: StructHopeHomegrownEncoder,
+        texts: Sequence[str],
+        *,
+        batch_size: int = 64,
+        max_length: int = HOMEGROWN_MAX_LENGTH,
+    ) -> "RawEmbeddingTable":
+        unique_texts: List[str] = []
+        seen: Dict[str, int] = {}
+        for t in texts:
+            if t not in seen:
+                seen[t] = len(unique_texts)
+                unique_texts.append(t)
+        # Sort by length before batching to minimize causal padding waste (mathematically identical)
+        order = sorted(range(len(unique_texts)), key=lambda i: len(unique_texts[i]))
+        sorted_texts = [unique_texts[i] for i in order]
+        sorted_vecs = encoder.encode_raw_embeddings(
+            sorted_texts,
+            batch_size=batch_size,
+            max_length=max_length,
+            normalize=True,
+        )
+        vecs = np.empty_like(sorted_vecs)
+        for pos, orig_i in enumerate(order):
+            vecs[orig_i] = sorted_vecs[pos]
+        return cls(unique_texts, vecs)
+
+    def indices(self, texts: Sequence[str]) -> np.ndarray:
+        return np.fromiter((self.text_to_idx[t] for t in texts), dtype=np.int64, count=len(texts))
+
+    def lookup_raw(self, texts: Sequence[str]) -> np.ndarray:
+        return self.raw_vecs[self.indices(texts)]
+
+    def project_all_head1(
+        self,
+        model: UnifiedZeroLLMHeads,
+        device: torch.device,
+        batch_size: int = 1024,
+    ) -> np.ndarray:
+        """Project all cached raw vectors `[V, 384]` through frozen Head 1 -> `[V, 384]` float32."""
+        model.contrastive_head.eval()
+        n = self.raw_vecs.shape[0]
+        out = np.empty_like(self.raw_vecs)
+        with torch.inference_mode():
+            for start in range(0, n, batch_size):
+                end = min(start + batch_size, n)
+                x_t = torch.from_numpy(self.raw_vecs[start:end]).to(device=device, dtype=torch.float32)
+                z_t = model.project_contrastive(x_t)
+                out[start:end] = z_t.cpu().numpy()
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Head 1: Contrastive Projection Head (Symmetric InfoNCE + Hard-Neg Margin)
+# ---------------------------------------------------------------------------
+
+def _eval_contrastive_split(
+    q_vecs: np.ndarray,
+    pos_vecs: np.ndarray,
+    hneg_vecs: np.ndarray,
+    doc_ids: Sequence[str],
+) -> Dict[str, float]:
+    """Compute pos/neg/wrong-doc cosine, margin, and retrieval MRR@5 on a language val split."""
+    n = len(doc_ids)
+    if n == 0:
+        return {"pos_cos": 0.0, "hard_neg_cos": 0.0, "wrong_doc_cos": 0.0, "margin": 0.0, "mrr_at_5": 0.0}
+
+    pos_cos = np.sum(q_vecs * pos_vecs, axis=1)
+    hneg_cos = np.sum(q_vecs * hneg_vecs, axis=1)
+
+    # Full similarity matrix against all positive passages in this val split
+    sims = np.matmul(q_vecs, pos_vecs.T)  # [N, N]
+    doc_arr = np.asarray(doc_ids)
+    same_doc_mask = doc_arr[:, None] == doc_arr[None, :]
+
+    wrong_doc_vals = sims[~same_doc_mask]
+    wrong_doc_cos = float(np.mean(wrong_doc_vals)) if wrong_doc_vals.size > 0 else float(np.mean(hneg_cos))
+
+    # Retrieval MRR@5 (deduplicating passages by exact pos_vecs or ranking against full pool)
+    mrr_sum = 0.0
+    top1_hits = 0
+    for i in range(n):
+        row = sims[i]
+        # Rank descending; any passage from the same gold doc counts as a hit
+        order = np.argsort(-row)[:5]
+        rr = 0.0
+        for rank_idx, j in enumerate(order, start=1):
+            if doc_ids[int(j)] == doc_ids[i]:
+                rr = 1.0 / rank_idx
+                if rank_idx == 1:
+                    top1_hits += 1
+                break
+        mrr_sum += rr
+
+    return {
+        "pos_cos": round(float(np.mean(pos_cos)), 4),
+        "hard_neg_cos": round(float(np.mean(hneg_cos)), 4),
+        "wrong_doc_cos": round(wrong_doc_cos, 4),
+        "margin": round(float(np.mean(pos_cos)) - wrong_doc_cos, 4),
+        "hard_margin": round(float(np.mean(pos_cos - hneg_cos)), 4),
+        "mrr_at_5": round(mrr_sum / n, 4),
+        "top1_acc": round(top1_hits / n, 4),
+    }
+
+
+def _mine_cross_doc_hard_negs(
+    q_vecs: np.ndarray,
+    p_vecs: np.ndarray,
+    doc_ids: Sequence[str],
 ) -> np.ndarray:
-    """Encode a list of texts by deduplicating identical strings first -> [N, 384] float32."""
-    unique_texts: List[str] = []
-    text_to_idx: Dict[str, int] = {}
-    map_idx = np.empty(len(texts), dtype=np.int64)
-    for i, t in enumerate(texts):
-        idx = text_to_idx.get(t)
-        if idx is None:
-            idx = len(unique_texts)
-            text_to_idx[t] = idx
-            unique_texts.append(t)
-        map_idx[i] = idx
+    """For each sample i, find index j with highest raw cosine where doc_ids[j] != doc_ids[i]."""
+    n = len(doc_ids)
+    out = np.zeros(n, dtype=np.int64)
+    if n <= 1:
+        return out
+    doc_arr = np.asarray(doc_ids)
+    # Chunked matmul to keep peak memory tiny
+    chunk = 512
+    for start in range(0, n, chunk):
+        end = min(start + chunk, n)
+        sims = np.matmul(q_vecs[start:end], p_vecs.T)  # [C, N]
+        same_mask = doc_arr[start:end, None] == doc_arr[None, :]
+        sims[same_mask] = -1e9
+        out[start:end] = np.argmax(sims, axis=1)
+    return out
 
-    if mode == "raw":
-        u_vecs = encoder.encode_raw_embeddings(unique_texts, batch_size=batch_size, max_length=max_length, normalize=True)
-    elif mode == "query":
-        u_vecs = encoder.encode_queries(unique_texts, batch_size=batch_size, max_length=max_length)
-    elif mode == "passage":
-        u_vecs = encoder.encode_passages(unique_texts, batch_size=batch_size, max_length=max_length)
-    else:
-        raise ValueError(f"Unknown encode mode: {mode}")
 
-    return u_vecs[map_idx]
+def train_head1_contrastive(
+    model: UnifiedZeroLLMHeads,
+    train_samples: Sequence[ContrastiveSample],
+    val_samples: Sequence[ContrastiveSample],
+    emb_table: RawEmbeddingTable,
+    *,
+    device: torch.device,
+    epochs: int = 18,
+    batch_size: int = 128,
+    lr: float = 2.5e-4,
+    weight_decay: float = 0.10,
+    tau: float = 0.07,
+    margin: float = 0.25,
+    anchor_weight: float = 2.0,
+    patience: int = 6,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    head = model.contrastive_head.to(device)
+
+    # Separate VI & EN train samples and oversample VI (~3x..5x) so VI and EN stay ~50/50 balanced
+    vi_train = [s for s in train_samples if s.lang == "vi"]
+    en_train = [s for s in train_samples if s.lang == "en"]
+    vi_mult = max(3, min(5, int(round(len(en_train) / max(len(vi_train), 1))))) if en_train else 1
+    balanced_train: List[ContrastiveSample] = (vi_train * vi_mult) + en_train
+
+    rng_np = np.random.default_rng(seed)
+    perm = rng_np.permutation(len(balanced_train))
+    balanced_train = [balanced_train[int(i)] for i in perm]
+
+    tr_q_raw = emb_table.lookup_raw([s.query for s in balanced_train])
+    tr_p_raw = emb_table.lookup_raw([s.pos_text for s in balanced_train])
+    tr_hn_raw = emb_table.lookup_raw([s.hard_neg_text for s in balanced_train])
+    tr_doc_ids = [s.doc_id for s in balanced_train]
+    doc_to_int: Dict[str, int] = {}
+    tr_doc_int = np.empty(len(tr_doc_ids), dtype=np.int64)
+    for i, did in enumerate(tr_doc_ids):
+        if did not in doc_to_int:
+            doc_to_int[did] = len(doc_to_int)
+        tr_doc_int[i] = doc_to_int[did]
+
+    # Also mine top-1 cross-doc raw hard negatives within each language of train split
+    tr_cneg_raw = tr_hn_raw.copy()
+    for lang_tag in ("vi", "en"):
+        idxs = [i for i, s in enumerate(balanced_train) if s.lang == lang_tag]
+        if len(idxs) > 10:
+            # Deduplicate by (query, pos) to speed up mining
+            sub_q = tr_q_raw[idxs]
+            sub_p = tr_p_raw[idxs]
+            sub_d = [tr_doc_ids[i] for i in idxs]
+            mined_local = _mine_cross_doc_hard_negs(sub_q, sub_p, sub_d)
+            for loc_i, orig_i in enumerate(idxs):
+                tr_cneg_raw[orig_i] = sub_p[int(mined_local[loc_i])]
+
+    # Prepare VI Val & EN Val separately for balanced model selection
+    vi_val = [s for s in val_samples if s.lang == "vi"]
+    en_val = [s for s in val_samples if s.lang == "en"]
+
+    def _pack_val(items: Sequence[ContrastiveSample]) -> Tuple[np.ndarray, np.ndarray, np.ndarray, List[str]]:
+        if not items:
+            z = np.zeros((0, emb_table.raw_vecs.shape[1]), dtype=np.float32)
+            return z, z, z, []
+        return (
+            emb_table.lookup_raw([s.query for s in items]),
+            emb_table.lookup_raw([s.pos_text for s in items]),
+            emb_table.lookup_raw([s.hard_neg_text for s in items]),
+            [s.doc_id for s in items],
+        )
+
+    vi_vq, vi_vp, vi_vh, vi_vd = _pack_val(vi_val)
+    en_vq, en_vp, en_vh, en_vd = _pack_val(en_val)
+
+    raw_vi_metrics = _eval_contrastive_split(vi_vq, vi_vp, vi_vh, vi_vd)
+    raw_en_metrics = _eval_contrastive_split(en_vq, en_vp, en_vh, en_vd)
+
+    optimizer = torch.optim.AdamW(head.parameters(), lr=lr, weight_decay=weight_decay)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-5)
+
+    g = torch.Generator()
+    g.manual_seed(seed)
+    train_ds = TensorDataset(
+        torch.from_numpy(tr_q_raw).float(),
+        torch.from_numpy(tr_p_raw).float(),
+        torch.from_numpy(tr_hn_raw).float(),
+        torch.from_numpy(tr_cneg_raw).float(),
+        torch.from_numpy(tr_doc_int).long(),
+    )
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, generator=g, drop_last=False)
+
+    vi_vq_t = torch.from_numpy(vi_vq).float().to(device)
+    vi_vp_t = torch.from_numpy(vi_vp).float().to(device)
+    vi_vh_t = torch.from_numpy(vi_vh).float().to(device)
+    en_vq_t = torch.from_numpy(en_vq).float().to(device)
+    en_vp_t = torch.from_numpy(en_vp).float().to(device)
+    en_vh_t = torch.from_numpy(en_vh).float().to(device)
+
+    best_score = -1e9
+    best_epoch = 0
+    best_state: Dict[str, torch.Tensor] = {}
+    best_vi_m: Dict[str, float] = raw_vi_metrics
+    best_en_m: Dict[str, float] = raw_en_metrics
+    no_improve = 0
+    final_train_loss = 0.0
+
+    for epoch in range(1, epochs + 1):
+        head.train()
+        total_loss = 0.0
+        n_batches = 0
+        for bq, bp, bhn, bcn, bdoc in train_loader:
+            bq = bq.to(device)
+            bp = bp.to(device)
+            bhn = bhn.to(device)
+            bcn = bcn.to(device)
+            bdoc = bdoc.to(device)
+            bsz = bq.shape[0]
+            if bsz < 2:
+                continue
+
+            optimizer.zero_grad(set_to_none=True)
+            zq = head(bq)  # [B, 384]
+            zp = head(bp)  # [B, 384]
+            zhn = head(bhn)  # [B, 384]
+            zcn = head(bcn)  # [B, 384]
+
+            # Symmetric InfoNCE with hard negatives & false-negative same-doc masking
+            keys = torch.cat([zp, zhn, zcn], dim=0)  # [3B, 384]
+            logits_q2p = torch.matmul(zq, keys.T) / tau  # [B, 3B]
+            same_doc = (bdoc.unsqueeze(1) == bdoc.unsqueeze(0))  # [B, B]
+            eye = torch.eye(bsz, dtype=torch.bool, device=device)
+            fn_mask = same_doc & (~eye)
+            logits_q2p[:, :bsz] = logits_q2p[:, :bsz].masked_fill(fn_mask, -1e4)
+
+            logits_p2q = torch.matmul(zp, zq.T) / tau  # [B, B]
+            logits_p2q = logits_p2q.masked_fill(fn_mask, -1e4)
+
+            targets = torch.arange(bsz, dtype=torch.long, device=device)
+            loss_nce = 0.5 * (F.cross_entropy(logits_q2p, targets) + F.cross_entropy(logits_p2q, targets))
+
+            # Explicit Hard-Negative Margin Loss (same-doc + cross-doc hard negatives)
+            pos_sim = (zq * zp).sum(dim=-1)
+            hn_sim = (zq * zhn).sum(dim=-1)
+            cn_sim = (zq * zcn).sum(dim=-1)
+            loss_margin = 0.5 * (
+                F.relu(margin - pos_sim + hn_sim).mean() + F.relu(margin - pos_sim + cn_sim).mean()
+            )
+            # Identity-preservation anchor prevents MLP from overwriting unseen entity hash coordinates
+            loss_anchor = 0.5 * (
+                (1.0 - (zq * bq).sum(dim=-1)).mean() + (1.0 - (zp * bp).sum(dim=-1)).mean()
+            )
+
+            loss = loss_nce + 1.0 * loss_margin + anchor_weight * loss_anchor
+            if not torch.isfinite(loss):
+                raise RuntimeError(f"Non-finite Head 1 loss at epoch {epoch}: {loss.item()}")
+            loss.backward()
+            grad_norm = torch.nn.utils.clip_grad_norm_(head.parameters(), max_norm=1.0)
+            if not torch.isfinite(grad_norm):
+                raise RuntimeError(f"Non-finite Head 1 grad_norm at epoch {epoch}")
+            optimizer.step()
+            total_loss += float(loss.item())
+            n_batches += 1
+
+        scheduler.step()
+
+        head.eval()
+        with torch.inference_mode():
+            vi_m = (
+                _eval_contrastive_split(
+                    head(vi_vq_t).cpu().numpy(),
+                    head(vi_vp_t).cpu().numpy(),
+                    head(vi_vh_t).cpu().numpy(),
+                    vi_vd,
+                )
+                if len(vi_vd) > 0
+                else raw_vi_metrics
+            )
+            en_m = (
+                _eval_contrastive_split(
+                    head(en_vq_t).cpu().numpy(),
+                    head(en_vp_t).cpu().numpy(),
+                    head(en_vh_t).cpu().numpy(),
+                    en_vd,
+                )
+                if len(en_vd) > 0
+                else raw_en_metrics
+            )
+
+        # Balanced bilingual selection score prioritizing MRR@5 + cosine margin on BOTH VI and EN
+        score = 0.40 * vi_m["mrr_at_5"] + 0.40 * en_m["mrr_at_5"] + 0.10 * vi_m["margin"] + 0.10 * en_m["margin"]
+        if score > best_score + 1e-4:
+            best_score = score
+            best_epoch = epoch
+            best_state = {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}
+            best_vi_m = vi_m
+            best_en_m = en_m
+            final_train_loss = total_loss / max(n_batches, 1)
+            no_improve = 0
+        else:
+            no_improve += 1
+            if no_improve >= patience:
+                break
+
+    head.load_state_dict(best_state)
+    head.eval()
+    for p in head.parameters():
+        p.requires_grad_(False)
+
+    return {
+        "best_epoch": best_epoch,
+        "vi_oversample_mult": vi_mult,
+        "train_samples_balanced": len(balanced_train),
+        "final_train_loss": round(final_train_loss, 4),
+        "res_scale": round(float(head.effective_res_scale().item()), 4),
+        "raw_vi_val": raw_vi_metrics,
+        "raw_en_val": raw_en_metrics,
+        "vi_val": best_vi_m,
+        "en_val": best_en_m,
+        "vi_mrr_at_5": best_vi_m["mrr_at_5"],
+        "en_mrr_at_5": best_en_m["mrr_at_5"],
+        "vi_margin": best_vi_m["margin"],
+        "en_margin": best_en_m["margin"],
+        "en_pos_cos": best_en_m["pos_cos"],
+        "en_wrong_doc_cos": best_en_m["wrong_doc_cos"],
+    }
 
 
 # ---------------------------------------------------------------------------
-# Head 2 & Head 3 training loops
+# Head 2: Structure Classifier (on raw frozen embeddings + 12 layout feats)
 # ---------------------------------------------------------------------------
 
 def train_head2_structure(
@@ -217,7 +545,6 @@ def train_head2_structure(
 ) -> Dict[str, Any]:
     head = model.structure_head.to(device)
 
-    # Smooth inverse-frequency class weights normalized to mean 1.0
     counts = np.bincount(train_y, minlength=NUM_STRUCTURE_LABELS).astype(np.float64)
     counts = np.maximum(counts, 1.0)
     raw_w = (len(train_y) / (NUM_STRUCTURE_LABELS * counts)) ** 0.75
@@ -271,7 +598,7 @@ def train_head2_structure(
 
         head.eval()
         with torch.inference_mode():
-            val_logits = head(val_emb_t, val_layout_t)  # [N_val, 6]
+            val_logits = head(val_emb_t, val_layout_t)
             val_preds = val_logits.argmax(dim=-1).cpu().numpy()
         val_m = compute_multiclass_metrics(val_y, val_preds, STRUCTURE_LABELS)
         train_loss = total_loss / max(n_batches, 1)
@@ -299,29 +626,68 @@ def train_head2_structure(
     return final_metrics
 
 
+# ---------------------------------------------------------------------------
+# Head 3 v2: Sentence Relevance & Refusal Gate (Head-1 embeddings + Pairwise Margin)
+# ---------------------------------------------------------------------------
+
 def train_head3_sentence_refusal(
     model: UnifiedZeroLLMHeads,
-    train_u: np.ndarray,
-    train_v: np.ndarray,
-    train_lex: np.ndarray,
-    train_y: np.ndarray,  # [N, 2] float32 -> [rel, ans]
-    val_u: np.ndarray,
-    val_v: np.ndarray,
-    val_lex: np.ndarray,
-    val_y: np.ndarray,  # [N_val, 2] float32
-    val_pair_types: Sequence[str],
+    train_pairs: Sequence[PairSample],
+    val_pairs: Sequence[PairSample],
+    emb_table: RawEmbeddingTable,
+    head1_vecs: np.ndarray,
     *,
     device: torch.device,
-    epochs: int = 45,
-    batch_size: int = 64,
+    epochs: int = 40,
+    batch_size: int = 96,
     lr: float = 1.5e-3,
     weight_decay: float = 2e-2,
-    patience: int = 12,
+    rank_margin: float = 0.25,
+    patience: int = 10,
     seed: int = 42,
 ) -> Dict[str, Any]:
     head = model.sentence_refusal_head.to(device)
 
-    # Positive class weights for balanced BCE
+    # Balance VI (~50%) and EN (~50%) in training by oversampling VI pairs (preserving all OOS hard negatives)
+    vi_tr = [p for p in train_pairs if p.lang == "vi"]
+    en_tr = [p for p in train_pairs if p.lang == "en"]
+    vi_mult = max(2, min(5, int(round(len(en_tr) / max(len(vi_tr), 1))))) if en_tr else 1
+    bal_train: List[PairSample] = (vi_tr * vi_mult) + en_tr
+
+    train_u = head1_vecs[emb_table.indices([p.query for p in bal_train])]
+    train_v = head1_vecs[emb_table.indices([p.candidate for p in bal_train])]
+    train_lex = np.asarray([p.lex_features for p in bal_train], dtype=np.float32)
+    train_y = np.asarray([[p.rel_label, p.ans_label] for p in bal_train], dtype=np.float32)
+
+    # Build query-shared (pos_idx, neg_idx) pairs for Pairwise Margin Ranking Loss
+    by_q_pos: Dict[str, List[int]] = defaultdict(list)
+    by_q_neg: Dict[str, List[int]] = defaultdict(list)
+    for i, p in enumerate(bal_train):
+        if p.ans_label == 1:
+            by_q_pos[p.query].append(i)
+        else:
+            by_q_neg[p.query].append(i)
+    rank_pos_idx: List[int] = []
+    rank_neg_idx: List[int] = []
+    rng_py = np.random.default_rng(seed + 7)
+    for q_str, pids in by_q_pos.items():
+        nids = by_q_neg.get(q_str)
+        if not nids:
+            continue
+        for pi in pids:
+            ni = nids[int(rng_py.integers(0, len(nids)))]
+            rank_pos_idx.append(pi)
+            rank_neg_idx.append(ni)
+    rank_pos_arr = np.asarray(rank_pos_idx, dtype=np.int64)
+    rank_neg_arr = np.asarray(rank_neg_idx, dtype=np.int64)
+
+    val_u = head1_vecs[emb_table.indices([p.query for p in val_pairs])]
+    val_v = head1_vecs[emb_table.indices([p.candidate for p in val_pairs])]
+    val_lex = np.asarray([p.lex_features for p in val_pairs], dtype=np.float32)
+    val_y = np.asarray([[p.rel_label, p.ans_label] for p in val_pairs], dtype=np.float32)
+    val_pair_types = [p.pair_type for p in val_pairs]
+    val_langs = np.asarray([p.lang for p in val_pairs])
+
     pos_rel = max(float(np.sum(train_y[:, 0] == 1)), 1.0)
     neg_rel = max(float(np.sum(train_y[:, 0] == 0)), 1.0)
     pos_ans = max(float(np.sum(train_y[:, 1] == 1)), 1.0)
@@ -332,20 +698,23 @@ def train_head3_sentence_refusal(
     bce_rel = nn.BCEWithLogitsLoss(pos_weight=pw_rel)
     bce_ans = nn.BCEWithLogitsLoss(pos_weight=pw_ans)
 
-    # Optimize MLP weights only during main loop; temperature is calibrated afterward on Val
     mlp_params = [p for name, p in head.named_parameters() if name != "temperature"]
     optimizer = torch.optim.AdamW(mlp_params, lr=lr, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-5)
 
     g = torch.Generator()
     g.manual_seed(seed + 1)
-    train_ds = TensorDataset(
-        torch.from_numpy(train_u).float(),
-        torch.from_numpy(train_v).float(),
-        torch.from_numpy(train_lex).float(),
-        torch.from_numpy(train_y).float(),
+    tr_u_t = torch.from_numpy(train_u).float()
+    tr_v_t = torch.from_numpy(train_v).float()
+    tr_lex_t = torch.from_numpy(train_lex).float()
+    tr_y_t = torch.from_numpy(train_y).float()
+
+    train_loader = DataLoader(
+        TensorDataset(tr_u_t, tr_v_t, tr_lex_t, tr_y_t),
+        batch_size=batch_size,
+        shuffle=True,
+        generator=g,
     )
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, generator=g)
 
     val_u_t = torch.from_numpy(val_u).float().to(device)
     val_v_t = torch.from_numpy(val_v).float().to(device)
@@ -359,20 +728,50 @@ def train_head3_sentence_refusal(
     no_improve = 0
     history: List[Dict[str, float]] = []
 
+    n_rank = len(rank_pos_arr)
+
     for epoch in range(1, epochs + 1):
         head.train()
         total_loss = 0.0
         n_batches = 0
         for bu, bv, blex, by in train_loader:
             bu, bv, blex, by = bu.to(device), bv.to(device), blex.to(device), by.to(device)
-            # Subtle lexical-feature dropout (15% of batch) so Head 3 relies on neural representations too
-            drop_mask = (torch.rand((blex.shape[0], 1), device=device) < 0.15).float()
-            blex_aug = blex * (1.0 - 0.75 * drop_mask)
+            # Mild lexical dropout (12%) so Head 3 leverages Head-1 neural geometry too
+            drop_mask = (torch.rand((blex.shape[0], 1), device=device) < 0.12).float()
+            blex_aug = blex * (1.0 - 0.70 * drop_mask)
+
             optimizer.zero_grad(set_to_none=True)
             logits = head(bu, bv, blex_aug, apply_temperature=False)  # [B, 2]
             loss_rel = bce_rel(logits[:, 0:1], by[:, 0:1])
             loss_ans = bce_ans(logits[:, 1:2], by[:, 1:2])
             loss = loss_rel + 1.25 * loss_ans
+
+            # Pairwise Margin Ranking Loss (margin=0.25) on query-matched (pos, neg) pairs
+            if n_rank > 0:
+                r_take = min(batch_size, n_rank)
+                r_sel = rng_py.integers(0, n_rank, size=r_take)
+                pi = rank_pos_arr[r_sel]
+                ni = rank_neg_arr[r_sel]
+                up = tr_u_t[pi].to(device)
+                vp = tr_v_t[pi].to(device)
+                lp = tr_lex_t[pi].to(device)
+                un = tr_u_t[ni].to(device)
+                vn = tr_v_t[ni].to(device)
+                ln = tr_lex_t[ni].to(device)
+                log_p = head(up, vp, lp, apply_temperature=False)
+                log_n = head(un, vn, ln, apply_temperature=False)
+                prob_p = torch.sigmoid(log_p)
+                prob_n = torch.sigmoid(log_n)
+                loss_rank_prob = (
+                    F.relu(rank_margin - (prob_p[:, 0] - prob_n[:, 0])).mean()
+                    + F.relu(rank_margin - (prob_p[:, 1] - prob_n[:, 1])).mean()
+                )
+                loss_rank_logit = (
+                    F.relu(rank_margin - (log_p[:, 0] - log_n[:, 0])).mean()
+                    + F.relu(rank_margin - (log_p[:, 1] - log_n[:, 1])).mean()
+                )
+                loss = loss + 1.0 * loss_rank_prob + 0.15 * loss_rank_logit
+
             if not torch.isfinite(loss):
                 raise RuntimeError(f"Non-finite Head 3 loss at epoch {epoch}: {loss.item()}")
             loss.backward()
@@ -387,12 +786,12 @@ def train_head3_sentence_refusal(
 
         head.eval()
         with torch.inference_mode():
-            v_logits = head(val_u_t, val_v_t, val_lex_t, apply_temperature=False)  # [N_val, 2]
+            v_logits = head(val_u_t, val_v_t, val_lex_t, apply_temperature=False)
             v_probs = torch.sigmoid(v_logits).cpu().numpy()
 
         rel_f1 = compute_binary_f1(val_rel_true, (v_probs[:, 0] >= 0.5).astype(np.int64))["f1"]
-        ref_m = compute_refusal_metrics(val_ans_true, v_probs[:, 1], threshold=0.5)
-        composite = 0.45 * rel_f1 + 0.55 * ref_m["refusal_f1"]
+        ref_m = compute_refusal_metrics(val_ans_true, v_probs[:, 1], threshold=0.5, pair_types=val_pair_types)
+        composite = 0.40 * rel_f1 + 0.40 * ref_m["refusal_f1"] + 0.20 * ref_m["answerable_f1"]
         train_loss = total_loss / max(n_batches, 1)
         history.append(
             {
@@ -401,6 +800,7 @@ def train_head3_sentence_refusal(
                 "val_rel_f1": rel_f1,
                 "val_refusal_f1": ref_m["refusal_f1"],
                 "val_far": ref_m["far"],
+                "val_frr": ref_m["frr"],
             }
         )
 
@@ -417,14 +817,14 @@ def train_head3_sentence_refusal(
     head.load_state_dict(best_state)
     head.eval()
 
-    # --- Post-hoc Validation Temperature Calibration (minimizing Val NLL) ---
+    # --- Post-hoc Separate 2-Element Temperature Calibration [T_rel, T_ans] on Combined Val ---
     with torch.no_grad():
         raw_val_logits = head(val_u_t, val_v_t, val_lex_t, apply_temperature=False).detach().clone()
     val_y_t = torch.from_numpy(val_y).float().to(device)
     nll_before = float(F.binary_cross_entropy_with_logits(raw_val_logits, val_y_t).item())
 
     head.temperature.data.fill_(1.0)
-    temp_opt = torch.optim.LBFGS([head.temperature], lr=0.25, max_iter=50)
+    temp_opt = torch.optim.LBFGS([head.temperature], lr=0.25, max_iter=60)
 
     def _closure() -> torch.Tensor:
         temp_opt.zero_grad()
@@ -440,8 +840,7 @@ def train_head3_sentence_refusal(
         nll_after = float(F.binary_cross_entropy_with_logits(cal_logits, val_y_t).item())
         cal_probs = torch.sigmoid(cal_logits).cpu().numpy()
 
-    # --- Validation Threshold Calibration ---
-    # 1) Relevance threshold maximizing Val Relevance F1
+    # --- Threshold Calibration ---
     best_rel_th = 0.5
     best_rel_f1 = -1.0
     for th in np.linspace(0.20, 0.80, 61):
@@ -450,24 +849,26 @@ def train_head3_sentence_refusal(
             best_rel_f1 = f1
             best_rel_th = float(th)
 
-    # 2) Refusal threshold maximizing Val Refusal F1 subject to FAR <= 10%
-    #    Bounded to [0.30, 0.75] with mild calibration prior toward 0.50 to avoid extreme cutoff overfitting
+    # Search refusal_threshold with explicit constraint FAR <= 0.08 AND FRR <= 0.10
     best_ref_th = 0.5
-    best_ref_score = -1.0
+    best_feasible_score = -1e9
     best_fallback_th = 0.5
-    best_fallback_far = 1.1
-    for th in np.linspace(0.30, 0.75, 46):
+    best_fallback_key = (1e9, -1e9)
+    for th in np.linspace(0.25, 0.75, 101):
         m = compute_refusal_metrics(val_ans_true, cal_probs[:, 1], threshold=float(th), pair_types=val_pair_types)
-        if m["far"] <= 0.10:
-            score = m["refusal_f1"] + 0.05 * m["answerable_f1"] - 0.015 * ((float(th) - 0.50) ** 2)
-            if score > best_ref_score:
-                best_ref_score = score
+        oos_far = float(m.get("oos_hard_far", 0.0) or 0.0)
+        score = m["refusal_f1"] + 0.5 * m["answerable_f1"] - 0.15 * oos_far - 0.01 * ((float(th) - 0.50) ** 2)
+        if m["far"] <= 0.08 and m["frr"] <= 0.10:
+            if score > best_feasible_score:
+                best_feasible_score = score
                 best_ref_th = float(th)
-        if m["far"] < best_fallback_far:
-            best_fallback_far = m["far"]
+        viol = max(0.0, m["far"] - 0.08) + max(0.0, m["frr"] - 0.10)
+        key = (round(viol, 5), -score)
+        if key < best_fallback_key:
+            best_fallback_key = key
             best_fallback_th = float(th)
 
-    if best_ref_score < 0.0:
+    if best_feasible_score < -1e8:
         best_ref_th = best_fallback_th
 
     model.relevance_threshold = round(best_rel_th, 4)
@@ -476,11 +877,30 @@ def train_head3_sentence_refusal(
     rel_final = compute_binary_f1(val_rel_true, (cal_probs[:, 0] >= best_rel_th).astype(np.int64))
     ref_final = compute_refusal_metrics(val_ans_true, cal_probs[:, 1], threshold=best_ref_th, pair_types=val_pair_types)
 
+    # Per-language Val breakdown (VI Val vs EN Val)
+    per_lang: Dict[str, Any] = {}
+    for lang_tag in ("vi", "en"):
+        mask = val_langs == lang_tag
+        if np.any(mask):
+            l_rel = compute_binary_f1(val_rel_true[mask], (cal_probs[mask, 0] >= best_rel_th).astype(np.int64))
+            l_pts = [pt for pt, keep in zip(val_pair_types, mask.tolist()) if keep]
+            l_ref = compute_refusal_metrics(val_ans_true[mask], cal_probs[mask, 1], threshold=best_ref_th, pair_types=l_pts)
+            per_lang[lang_tag] = {
+                "count": int(np.sum(mask)),
+                "relevance_f1": l_rel["f1"],
+                **l_ref,
+            }
+
+    t_list = head.effective_temperature().detach().cpu().tolist()
     return {
         "best_epoch": best_epoch,
         "epochs_run": len(history),
+        "vi_oversample_mult": vi_mult,
+        "train_samples_balanced": len(bal_train),
+        "pairwise_rank_pairs": n_rank,
         "final_train_loss": history[best_epoch - 1]["train_loss"] if best_epoch > 0 else 0.0,
-        "temperature": round(float(head.effective_temperature().item()), 4),
+        "temperature_rel": round(float(t_list[0]), 4),
+        "temperature_ans": round(float(t_list[1]), 4),
         "val_nll_before_cal": round(nll_before, 4),
         "val_nll_after_cal": round(nll_after, 4),
         "relevance_threshold": round(best_rel_th, 4),
@@ -489,6 +909,315 @@ def train_head3_sentence_refusal(
         "relevance_recall": rel_final["recall"],
         "relevance_accuracy": rel_final["accuracy"],
         **ref_final,
+        "by_language": per_lang,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Head 4: Coarse-to-Fine SA-CMS Level-3 DocRouter (on Head-1 embeddings)
+# ---------------------------------------------------------------------------
+
+def _featurize_doc_router_episodes(
+    episodes: Sequence[DocRouterEpisode],
+    emb_table: RawEmbeddingTable,
+    head1_vecs: np.ndarray,
+) -> Dict[str, Any]:
+    """Convert DocRouterEpisodes into episode-grouped arrays for fast vectorized GPU training/eval."""
+    dim = head1_vecs.shape[1]
+    ep_u: List[np.ndarray] = []
+    ep_dmax: List[np.ndarray] = []
+    ep_dmean: List[np.ndarray] = []
+    ep_lex: List[np.ndarray] = []
+    ep_gold: List[int] = []
+    ep_langs: List[str] = []
+
+    for ep in episodes:
+        k = len(ep.candidates)
+        if k < 2:
+            continue
+        u_vec = head1_vecs[emb_table.text_to_idx[ep.query]]  # (384,)
+        top1_bm25 = max((c.bm25_score for c in ep.candidates), default=0.0)
+
+        u_mat = np.broadcast_to(u_vec[None, :], (k, dim)).copy()
+        dmax_mat = np.zeros((k, dim), dtype=np.float32)
+        dmean_mat = np.zeros((k, dim), dtype=np.float32)
+        lex_mat = np.zeros((k, 6), dtype=np.float32)
+        gold_idx = -1
+
+        for ci, cand in enumerate(ep.candidates):
+            if cand.is_gold == 1:
+                gold_idx = ci
+            lex_mat[ci] = extract_doc_router_features(
+                ep.query, cand.texts, cand.headings, cand.bm25_score, top1_bm25
+            )
+            if cand.texts:
+                c_idxs = [emb_table.text_to_idx[t] for t in cand.texts]
+                c_vecs = head1_vecs[c_idxs]  # [M, 384]
+                sims = np.matmul(c_vecs, u_vec)
+                dmax_mat[ci] = c_vecs[int(np.argmax(sims))]
+                mv = np.mean(c_vecs, axis=0)
+                norm = float(np.linalg.norm(mv))
+                dmean_mat[ci] = (mv / norm) if norm > 1e-12 else mv
+
+        if gold_idx < 0:
+            continue
+        ep_u.append(u_mat)
+        ep_dmax.append(dmax_mat)
+        ep_dmean.append(dmean_mat)
+        ep_lex.append(lex_mat)
+        ep_gold.append(gold_idx)
+        ep_langs.append(ep.lang)
+
+    return {
+        "u": ep_u,
+        "d_max": ep_dmax,
+        "d_mean": ep_dmean,
+        "lex": ep_lex,
+        "gold": ep_gold,
+        "langs": ep_langs,
+    }
+
+
+def _eval_doc_router_episodes(
+    head: nn.Module,
+    packed: Dict[str, Any],
+    device: torch.device,
+    *,
+    apply_temperature: bool = False,
+) -> Tuple[Dict[str, Any], torch.Tensor, torch.Tensor]:
+    """Evaluate DocRouter episodes -> overall + VI + EN Top-1 Acc, Top-3 Recall, MRR, plus flat logits/labels."""
+    n_ep = len(packed["gold"])
+    if n_ep == 0:
+        empty = {"count": 0, "top1_acc": 0.0, "top3_recall": 0.0, "mrr": 0.0}
+        return {"overall": empty, "vi": empty, "en": empty}, torch.zeros(0, device=device), torch.zeros(0, device=device)
+
+    all_logits: List[torch.Tensor] = []
+    all_labels: List[torch.Tensor] = []
+    stats_by_group: Dict[str, List[Tuple[int, int, float]]] = {"overall": [], "vi": [], "en": []}
+
+    head.eval()
+    with torch.inference_mode():
+        # Group episodes of identical candidate count K for fast batched GPU forward
+        by_k: Dict[int, List[int]] = defaultdict(list)
+        for i in range(n_ep):
+            by_k[packed["u"][i].shape[0]].append(i)
+
+        for k, idxs in by_k.items():
+            u_b = torch.from_numpy(np.stack([packed["u"][i] for i in idxs], axis=0)).float().to(device)  # [M, K, 384]
+            dmax_b = torch.from_numpy(np.stack([packed["d_max"][i] for i in idxs], axis=0)).float().to(device)
+            dmean_b = torch.from_numpy(np.stack([packed["d_mean"][i] for i in idxs], axis=0)).float().to(device)
+            lex_b = torch.from_numpy(np.stack([packed["lex"][i] for i in idxs], axis=0)).float().to(device)
+            m = len(idxs)
+            logits_flat = head(
+                u_b.reshape(m * k, -1),
+                dmax_b.reshape(m * k, -1),
+                dmean_b.reshape(m * k, -1),
+                lex_b.reshape(m * k, -1),
+                apply_temperature=apply_temperature,
+            )  # [M*K]
+            logits_ep = logits_flat.view(m, k)  # [M, K]
+
+            labels_ep = torch.zeros((m, k), dtype=torch.float32, device=device)
+            scores_np = logits_ep.cpu().numpy()
+            for loc_i, orig_i in enumerate(idxs):
+                g_idx = packed["gold"][orig_i]
+                labels_ep[loc_i, g_idx] = 1.0
+                order = np.argsort(-scores_np[loc_i])
+                rank = int(np.where(order == g_idx)[0][0]) + 1
+                tup = (1 if rank == 1 else 0, 1 if rank <= 3 else 0, 1.0 / rank)
+                stats_by_group["overall"].append(tup)
+                lang_tag = packed["langs"][orig_i]
+                if lang_tag in stats_by_group:
+                    stats_by_group[lang_tag].append(tup)
+
+            all_logits.append(logits_flat)
+            all_labels.append(labels_ep.reshape(-1))
+
+    summary: Dict[str, Any] = {}
+    for grp, rows in stats_by_group.items():
+        if not rows:
+            summary[grp] = {"count": 0, "top1_acc": 0.0, "top3_recall": 0.0, "mrr": 0.0}
+        else:
+            arr = np.asarray(rows, dtype=np.float64)
+            summary[grp] = {
+                "count": len(rows),
+                "top1_acc": round(float(np.mean(arr[:, 0])), 4),
+                "top3_recall": round(float(np.mean(arr[:, 1])), 4),
+                "mrr": round(float(np.mean(arr[:, 2])), 4),
+            }
+
+    return summary, torch.cat(all_logits, dim=0), torch.cat(all_labels, dim=0)
+
+
+def train_head4_doc_router(
+    model: UnifiedZeroLLMHeads,
+    train_episodes: Sequence[DocRouterEpisode],
+    val_episodes: Sequence[DocRouterEpisode],
+    emb_table: RawEmbeddingTable,
+    head1_vecs: np.ndarray,
+    *,
+    device: torch.device,
+    epochs: int = 35,
+    batch_size: int = 32,
+    lr: float = 1.5e-3,
+    weight_decay: float = 2e-2,
+    patience: int = 10,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    head = model.doc_router_head.to(device)
+
+    # Balance VI and EN episodes in train (oversample VI ~3x..5x so VI and EN stay balanced)
+    vi_eps = [e for e in train_episodes if e.lang == "vi"]
+    en_eps = [e for e in train_episodes if e.lang == "en"]
+    vi_mult = max(2, min(5, int(round(len(en_eps) / max(len(vi_eps), 1))))) if en_eps else 1
+    bal_train_eps = (vi_eps * vi_mult) + en_eps
+
+    tr_packed = _featurize_doc_router_episodes(bal_train_eps, emb_table, head1_vecs)
+    val_packed = _featurize_doc_router_episodes(val_episodes, emb_table, head1_vecs)
+
+    # All episodes should have uniform K (typically 10); group by K for clean batching
+    n_tr = len(tr_packed["gold"])
+    k_counts = Counter(arr.shape[0] for arr in tr_packed["u"])
+    main_k = k_counts.most_common(1)[0][0]
+    keep_idx = [i for i in range(n_tr) if tr_packed["u"][i].shape[0] == main_k]
+
+    u_arr = np.stack([tr_packed["u"][i] for i in keep_idx], axis=0)  # [N_ep, K, 384]
+    dmax_arr = np.stack([tr_packed["d_max"][i] for i in keep_idx], axis=0)
+    dmean_arr = np.stack([tr_packed["d_mean"][i] for i in keep_idx], axis=0)
+    lex_arr = np.stack([tr_packed["lex"][i] for i in keep_idx], axis=0)  # [N_ep, K, 6]
+    gold_arr = np.asarray([tr_packed["gold"][i] for i in keep_idx], dtype=np.int64)  # [N_ep]
+
+    mlp_params = [p for name, p in head.named_parameters() if name != "temperature"]
+    optimizer = torch.optim.AdamW(mlp_params, lr=lr, weight_decay=weight_decay)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-5)
+    bce_doc = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([float(main_k - 1) * 0.5], device=device))
+
+    g = torch.Generator()
+    g.manual_seed(seed + 11)
+    train_ds = TensorDataset(
+        torch.from_numpy(u_arr).float(),
+        torch.from_numpy(dmax_arr).float(),
+        torch.from_numpy(dmean_arr).float(),
+        torch.from_numpy(lex_arr).float(),
+        torch.from_numpy(gold_arr).long(),
+    )
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, generator=g)
+
+    best_score = -1.0
+    best_epoch = 0
+    best_state: Dict[str, torch.Tensor] = {}
+    no_improve = 0
+    final_train_loss = 0.0
+
+    for epoch in range(1, epochs + 1):
+        head.train()
+        total_loss = 0.0
+        n_batches = 0
+        for bu, bdmax, bdmean, blex, bgold in train_loader:
+            bu = bu.to(device)
+            bdmax = bdmax.to(device)
+            bdmean = bdmean.to(device)
+            blex = blex.to(device)
+            bgold = bgold.to(device)
+            bsz, k_len, _ = bu.shape
+
+            # Subtle BM25 dropout (15% of episodes) so DocRouter fuses semantic + lexical signals cleanly
+            bm25_drop = (torch.rand((bsz, 1, 1), device=device) < 0.15).float()
+            blex_aug = blex.clone()
+            blex_aug[:, :, 4:6] = blex_aug[:, :, 4:6] * (1.0 - bm25_drop)
+
+            optimizer.zero_grad(set_to_none=True)
+            logits_flat = head(
+                bu.reshape(bsz * k_len, -1),
+                bdmax.reshape(bsz * k_len, -1),
+                bdmean.reshape(bsz * k_len, -1),
+                blex_aug.reshape(bsz * k_len, -1),
+                apply_temperature=False,
+            )  # [B*K]
+            logits_ep = logits_flat.view(bsz, k_len)  # [B, K]
+            loss_ce = F.cross_entropy(logits_ep, bgold)
+
+            labels_ep = torch.zeros_like(logits_ep)
+            labels_ep.scatter_(1, bgold.unsqueeze(1), 1.0)
+            loss_bce = bce_doc(logits_flat, labels_ep.reshape(-1))
+
+            loss = loss_ce + 0.5 * loss_bce
+            if not torch.isfinite(loss):
+                raise RuntimeError(f"Non-finite Head 4 loss at epoch {epoch}: {loss.item()}")
+            loss.backward()
+            grad_norm = torch.nn.utils.clip_grad_norm_(mlp_params, max_norm=1.0)
+            if not torch.isfinite(grad_norm):
+                raise RuntimeError(f"Non-finite Head 4 grad_norm at epoch {epoch}")
+            optimizer.step()
+            total_loss += float(loss.item())
+            n_batches += 1
+
+        scheduler.step()
+
+        val_summary, _, _ = _eval_doc_router_episodes(head, val_packed, device, apply_temperature=False)
+        vi_mrr = val_summary["vi"]["mrr"]
+        en_mrr = val_summary["en"]["mrr"]
+        vi_t1 = val_summary["vi"]["top1_acc"]
+        en_t1 = val_summary["en"]["top1_acc"]
+        score = 0.25 * (vi_mrr + en_mrr + vi_t1 + en_t1)
+
+        if score > best_score + 1e-4:
+            best_score = score
+            best_epoch = epoch
+            best_state = {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}
+            final_train_loss = total_loss / max(n_batches, 1)
+            no_improve = 0
+        else:
+            no_improve += 1
+            if no_improve >= patience:
+                break
+
+    head.load_state_dict(best_state)
+    head.eval()
+
+    # Post-hoc scalar temperature calibration on Val episodes minimizing BCE NLL
+    _, raw_val_logits, val_labels = _eval_doc_router_episodes(head, val_packed, device, apply_temperature=False)
+    nll_before = float(F.binary_cross_entropy_with_logits(raw_val_logits, val_labels).item()) if raw_val_logits.numel() > 0 else 0.0
+
+    head.temperature.data.fill_(1.0)
+    if raw_val_logits.numel() > 0:
+        temp_opt = torch.optim.LBFGS([head.temperature], lr=0.25, max_iter=50)
+
+        def _closure() -> torch.Tensor:
+            temp_opt.zero_grad()
+            t_val = head.temperature.clamp(min=0.25, max=5.0)
+            loss_cal = F.binary_cross_entropy_with_logits(raw_val_logits / t_val, val_labels)
+            loss_cal.backward()
+            return loss_cal
+
+        temp_opt.step(_closure)
+        with torch.no_grad():
+            head.temperature.data.clamp_(min=0.25, max=5.0)
+            cal_logits = raw_val_logits / head.effective_temperature()
+            nll_after = float(F.binary_cross_entropy_with_logits(cal_logits, val_labels).item())
+    else:
+        nll_after = 0.0
+
+    final_summary, _, _ = _eval_doc_router_episodes(head, val_packed, device, apply_temperature=True)
+    return {
+        "best_epoch": best_epoch,
+        "vi_oversample_mult": vi_mult,
+        "train_episodes_balanced": len(keep_idx),
+        "final_train_loss": round(final_train_loss, 4),
+        "temperature": round(float(head.effective_temperature().item()), 4),
+        "val_nll_before_cal": round(nll_before, 4),
+        "val_nll_after_cal": round(nll_after, 4),
+        "overall": final_summary["overall"],
+        "vi_val": final_summary["vi"],
+        "en_val": final_summary["en"],
+        "vi_top1_acc": final_summary["vi"]["top1_acc"],
+        "vi_top3_recall": final_summary["vi"]["top3_recall"],
+        "vi_mrr": final_summary["vi"]["mrr"],
+        "en_top1_acc": final_summary["en"]["top1_acc"],
+        "en_top3_recall": final_summary["en"]["top3_recall"],
+        "en_mrr": final_summary["en"]["mrr"],
+        "overall_top1_acc": final_summary["overall"]["top1_acc"],
+        "overall_mrr": final_summary["overall"]["mrr"],
     }
 
 
@@ -509,18 +1238,18 @@ def _aggregate_seed_metrics(runs: Sequence[Dict[str, Any]], keys: Sequence[str])
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Train 100% Homegrown Zero-LLM Multi-Task Heads on GTX 1650 Ti.")
-    ap.add_argument("--seeds", type=str, default="42,123,2026", help="Comma-separated training seeds for mean +/- std.")
-    ap.add_argument("--dataset-seed", type=int, default=42, help="Fixed seed for doc-disjoint dataset construction.")
-    ap.add_argument("--epochs", type=int, default=45)
-    ap.add_argument("--batch-size", type=int, default=64)
+    ap = argparse.ArgumentParser(description="Train 100% Homegrown AI v2.0 Multi-Task Heads (4 Heads) on CUDA.")
+    ap.add_argument("--seeds", type=str, default="42,123,2026", help="Comma-separated training seeds.")
+    ap.add_argument("--dataset-seed", type=int, default=42, help="Fixed seed for doc-disjoint dataset split.")
+    ap.add_argument("--epochs", type=int, default=40)
+    ap.add_argument("--batch-size", type=int, default=96)
     ap.add_argument("--embed-batch-size", type=int, default=64)
     ap.add_argument("--max-length", type=int, default=HOMEGROWN_MAX_LENGTH)
     ap.add_argument("--oos-top-k", type=int, default=3)
-    ap.add_argument("--include-vi-qa", action="store_true", help="Include prepared UIT-ViQuAD2.0 + ViMQA Head 3 pairs from data/external_vi_qa/.")
+    ap.add_argument("--sft-max-qa-docs", type=int, default=2200)
+    ap.add_argument("--sft-max-refusal-docs", type=int, default=550)
+    ap.add_argument("--include-vi-qa", action="store_true")
     ap.add_argument("--vi-qa-dir", type=str, default="data/external_vi_qa")
-    ap.add_argument("--vi-qa-max-train-pairs", type=int, default=8000)
-    ap.add_argument("--vi-qa-max-val-pairs", type=int, default=1600)
     ap.add_argument("--ckpt-path", type=str, default="checkpoints/unified_zero_llm/heads.pt")
     ap.add_argument("--log-path", type=str, default=".research/heads_train_log.json")
     args = ap.parse_args()
@@ -536,9 +1265,9 @@ def main() -> None:
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
-    print(f"[Homegrown-Zero-LLM] Device={device} | Seeds={seeds} | max_length={args.max_length}")
+    print(f"[Homegrown-AI-v2.0] Device={device} | Seeds={seeds} | max_length={args.max_length}")
 
-    # 1. Build doc-disjoint datasets (fixed dataset_seed so all training seeds evaluate on identical Val split)
+    # 1. Build leak-free doc-disjoint datasets for all 4 heads
     t_ds = time.perf_counter()
     vi_qa_path = Path(args.vi_qa_dir)
     if not vi_qa_path.is_absolute():
@@ -548,97 +1277,97 @@ def main() -> None:
         seed=args.dataset_seed,
         include_vi_qa=bool(args.include_vi_qa),
         vi_qa_dir=vi_qa_path,
-        vi_qa_max_train_pairs=int(args.vi_qa_max_train_pairs),
-        vi_qa_max_val_pairs=int(args.vi_qa_max_val_pairs),
+        include_sft_en=True,
+        sft_max_qa_docs=int(args.sft_max_qa_docs),
+        sft_max_refusal_docs=int(args.sft_max_refusal_docs),
     )
+    leakage_audit = ds["leakage_audit"]
+    assert leakage_audit["overlap_count"] == 0, f"Leakage audit failed: {leakage_audit}"
+
+    c_train: List[ContrastiveSample] = ds["contrastive_train"]
+    c_val: List[ContrastiveSample] = ds["contrastive_val"]
     s_train: List[StructureSample] = ds["structure_train"]
     s_val: List[StructureSample] = ds["structure_val"]
-    p_train: List[PairSample] = list(ds["pairs_train"])
-    p_val: List[PairSample] = list(ds["pairs_val"])
+    p_train_base: List[PairSample] = list(ds["pairs_train"])
+    p_val_base: List[PairSample] = list(ds["pairs_val"])
+    ep_train: List[DocRouterEpisode] = ds["doc_router_train"]
+    ep_val: List[DocRouterEpisode] = ds["doc_router_val"]
+
     print(
-        f"[Dataset] Doc-disjoint: train_docs={len(ds['doc_ids_by_split']['train'])}, "
-        f"val_docs={len(ds['doc_ids_by_split']['val'])} | "
-        f"Head2 train={len(s_train)}, val={len(s_val)} | "
-        f"Head3 pre-OOS train={len(p_train)}, val={len(p_val)} ({time.perf_counter()-t_ds:.2f}s)"
+        f"[Dataset] Zero-Leakage VERIFIED (overlap=0) | "
+        f"Head1 train={len(c_train)} val={len(c_val)} | "
+        f"Head2 train={len(s_train)} val={len(s_val)} | "
+        f"Head3 base train={len(p_train_base)} val={len(p_val_base)} | "
+        f"Head4 ep train={len(ep_train)} val={len(ep_val)} ({time.perf_counter()-t_ds:.2f}s)"
     )
 
-    # 2. Load frozen 100% homegrown Struct-HOPE + local_hash encoder & precompute embeddings
+    # 2. Load frozen 100% homegrown Struct-HOPE + local_hash encoder & encode ALL unique texts ONCE
     t_enc = time.perf_counter()
     encoder = get_homegrown_encoder(device=str(device))
     encoder.ensure_loaded()
     enc_info = encoder.info()
     print(f"[Backbone] {enc_info}")
 
-    # Mine top-K OOS hard negatives strictly within each split's own document pool
-    oos_cos_stats: Dict[str, float] = {}
-    for sp, target_list in (("train", p_train), ("val", p_val)):
-        oos_qs = ds["oos_queries_by_split"][sp]
-        passages = ds["passages_by_split"][sp]
-        q_vecs = _encode_unique(
-            encoder, oos_qs, mode="query", batch_size=args.embed_batch_size, max_length=args.max_length
-        )
-        p_vecs = _encode_unique(
-            encoder, [p[1] for p in passages], mode="passage", batch_size=args.embed_batch_size, max_length=args.max_length
-        )
-        sims = np.matmul(q_vecs, p_vecs.T)
-        top1_cos = np.max(sims, axis=1)
-        oos_cos_stats[f"{sp}_oos_top1_cos_mean"] = round(float(np.mean(top1_cos)), 4)
-        oos_cos_stats[f"{sp}_oos_top1_cos_p90"] = round(float(np.percentile(top1_cos, 90)), 4)
-        mined = mine_oos_hard_negatives(oos_qs, passages, q_vecs, p_vecs, split=sp, top_k=args.oos_top_k)
-        target_list.extend(mined)
+    all_texts: List[str] = []
+    for c in c_train + c_val:
+        all_texts.extend((c.query, c.pos_text, c.hard_neg_text))
+    for s in s_train + s_val:
+        all_texts.append(s.text)
+    for p in p_train_base + p_val_base:
+        all_texts.extend((p.query, p.candidate))
+    for sp in ("train", "val"):
+        all_texts.extend(ds["oos_queries_by_split"][sp])
+        all_texts.extend(txt for _did, txt in ds["passages_by_split"][sp])
+    for ep in ep_train + ep_val:
+        all_texts.append(ep.query)
+        for cand in ep.candidates:
+            all_texts.extend(cand.texts)
 
-    # Cache Head 2 embeddings (raw normalized homegrown embeddings)
-    h2_train_emb = _encode_unique(
-        encoder, [s.text for s in s_train], mode="raw", batch_size=args.embed_batch_size, max_length=args.max_length
+    emb_table = RawEmbeddingTable.build(
+        encoder, all_texts, batch_size=args.embed_batch_size, max_length=args.max_length
     )
-    h2_val_emb = _encode_unique(
-        encoder, [s.text for s in s_val], mode="raw", batch_size=args.embed_batch_size, max_length=args.max_length
-    )
+    embed_sec = time.perf_counter() - t_enc
+    print(f"[Raw Embeddings Cached] {emb_table.raw_vecs.shape[0]} unique texts in {embed_sec:.2f}s")
+
+    # Head 2 tensors (raw frozen embeddings — identical across seeds)
+    h2_train_emb = emb_table.lookup_raw([s.text for s in s_train])
+    h2_val_emb = emb_table.lookup_raw([s.text for s in s_val])
     h2_train_lay = np.asarray([s.layout_features for s in s_train], dtype=np.float32)
     h2_val_lay = np.asarray([s.layout_features for s in s_val], dtype=np.float32)
     h2_train_y = np.asarray([s.label_id for s in s_train], dtype=np.int64)
     h2_val_y = np.asarray([s.label_id for s in s_val], dtype=np.int64)
 
-    # Cache Head 3 embeddings (`encode_queries` for u, `encode_passages` for v)
-    h3_train_u = _encode_unique(
-        encoder, [p.query for p in p_train], mode="query", batch_size=args.embed_batch_size, max_length=args.max_length
-    )
-    h3_train_v = _encode_unique(
-        encoder, [p.candidate for p in p_train], mode="passage", batch_size=args.embed_batch_size, max_length=args.max_length
-    )
-    h3_train_lex = np.asarray([p.lex_features for p in p_train], dtype=np.float32)
-    h3_train_y = np.asarray([[p.rel_label, p.ans_label] for p in p_train], dtype=np.float32)
-
-    h3_val_u = _encode_unique(
-        encoder, [p.query for p in p_val], mode="query", batch_size=args.embed_batch_size, max_length=args.max_length
-    )
-    h3_val_v = _encode_unique(
-        encoder, [p.candidate for p in p_val], mode="passage", batch_size=args.embed_batch_size, max_length=args.max_length
-    )
-    h3_val_lex = np.asarray([p.lex_features for p in p_val], dtype=np.float32)
-    h3_val_y = np.asarray([[p.rel_label, p.ans_label] for p in p_val], dtype=np.float32)
-    h3_val_types = [p.pair_type for p in p_val]
-
-    embed_sec = time.perf_counter() - t_enc
-    print(
-        f"[Embeddings Cached] {embed_sec:.2f}s | Head3 final train={len(p_train)}, val={len(p_val)} | "
-        f"OOS top-1 cosine floor={oos_cos_stats}"
-    )
-
-    # 3. Train both heads across all seeds and retain the best Val composite checkpoint
+    # 3. Train ALL 4 heads across all seeds and retain the best Val composite checkpoint
     per_seed_results: List[Dict[str, Any]] = []
-    best_model: UnifiedZeroLLMHeads | None = None
+    best_model: Optional[UnifiedZeroLLMHeads] = None
     best_seed: int = seeds[0]
     best_composite: float = -1.0
-    best_h2_metrics: Dict[str, Any] = {}
-    best_h3_metrics: Dict[str, Any] = {}
-    total_h2_sec = 0.0
-    total_h3_sec = 0.0
+    best_metrics_pack: Dict[str, Any] = {}
+    timings = {"head1": 0.0, "head2": 0.0, "head3": 0.0, "head4": 0.0}
 
     for seed in seeds:
         set_deterministic_seed(seed)
         model = UnifiedZeroLLMHeads().to(device)
 
+        # Stage A: Train & freeze Head 1 (Contrastive Projection)
+        t_h1 = time.perf_counter()
+        head1_m = train_head1_contrastive(
+            model,
+            c_train,
+            c_val,
+            emb_table,
+            device=device,
+            epochs=min(args.epochs, 18),
+            batch_size=max(args.batch_size, 128),
+            seed=seed,
+        )
+        h1_sec = time.perf_counter() - t_h1
+        timings["head1"] += h1_sec
+
+        # Project entire vocabulary through frozen Head 1 for Head 3 v2 & Head 4
+        head1_vecs = emb_table.project_all_head1(model, device=device)
+
+        # Stage B: Train Head 2 (Structure Classifier on RAW frozen embeddings)
         t_h2 = time.perf_counter()
         head2_m = train_head2_structure(
             model,
@@ -650,62 +1379,117 @@ def main() -> None:
             h2_val_y,
             device=device,
             epochs=args.epochs,
-            batch_size=args.batch_size,
+            batch_size=64,
             seed=seed,
         )
         h2_sec = time.perf_counter() - t_h2
-        total_h2_sec += h2_sec
+        timings["head2"] += h2_sec
 
+        # Mine OOS hard negatives using Head-1 projected embeddings (matching Head 3 v2 runtime!)
+        p_train_seed = list(p_train_base)
+        p_val_seed = list(p_val_base)
+        oos_cos_stats: Dict[str, float] = {}
+        for sp, target_list in (("train", p_train_seed), ("val", p_val_seed)):
+            oos_qs = ds["oos_queries_by_split"][sp]
+            passages = ds["passages_by_split"][sp]
+            q_vecs = head1_vecs[emb_table.indices(oos_qs)]
+            p_vecs = head1_vecs[emb_table.indices([p[1] for p in passages])]
+            sims = np.matmul(q_vecs, p_vecs.T)
+            top1_cos = np.max(sims, axis=1)
+            oos_cos_stats[f"{sp}_oos_top1_cos_mean"] = round(float(np.mean(top1_cos)), 4)
+            oos_cos_stats[f"{sp}_oos_top1_cos_p90"] = round(float(np.percentile(top1_cos, 90)), 4)
+            mined = mine_oos_hard_negatives(
+                oos_qs,
+                passages,
+                q_vecs,
+                p_vecs,
+                split=sp,
+                top_k=args.oos_top_k,
+                include_unigram_collision=True,
+            )
+            target_list.extend(mined)
+
+        # Stage C: Train Head 3 v2 (Sentence Relevance & Refusal Gate on Head-1 embeddings)
         t_h3 = time.perf_counter()
         head3_m = train_head3_sentence_refusal(
             model,
-            h3_train_u,
-            h3_train_v,
-            h3_train_lex,
-            h3_train_y,
-            h3_val_u,
-            h3_val_v,
-            h3_val_lex,
-            h3_val_y,
-            h3_val_types,
+            p_train_seed,
+            p_val_seed,
+            emb_table,
+            head1_vecs,
             device=device,
             epochs=args.epochs,
             batch_size=args.batch_size,
             seed=seed,
         )
         h3_sec = time.perf_counter() - t_h3
-        total_h3_sec += h3_sec
+        timings["head3"] += h3_sec
+        head3_m["oos_cosine_floor"] = oos_cos_stats
+
+        # Stage D: Train Head 4 (Coarse-to-Fine DocRouter on Head-1 embeddings)
+        t_h4 = time.perf_counter()
+        head4_m = train_head4_doc_router(
+            model,
+            ep_train,
+            ep_val,
+            emb_table,
+            head1_vecs,
+            device=device,
+            epochs=min(args.epochs, 35),
+            batch_size=32,
+            seed=seed,
+        )
+        h4_sec = time.perf_counter() - t_h4
+        timings["head4"] += h4_sec
 
         composite = (
-            0.40 * float(head2_m["macro_f1"])
-            + 0.30 * float(head3_m["relevance_f1"])
-            + 0.30 * float(head3_m["refusal_f1"])
+            0.25 * (0.5 * head1_m["vi_mrr_at_5"] + 0.5 * head1_m["en_mrr_at_5"])
+            + 0.20 * float(head2_m["macro_f1"])
+            + 0.30 * (0.45 * float(head3_m["relevance_f1"]) + 0.55 * float(head3_m["refusal_f1"]))
+            + 0.25 * (0.5 * float(head4_m["vi_top1_acc"]) + 0.5 * float(head4_m["en_top1_acc"]))
         )
         print(
-            f"[Seed {seed}] Head2 Macro-F1={head2_m['macro_f1']} (Acc={head2_m['accuracy']}) | "
-            f"Head3 Rel-F1={head3_m['relevance_f1']} Ref-F1={head3_m['refusal_f1']} "
-            f"FAR={head3_m['far']} OOS-FAR={head3_m.get('oos_hard_far')} "
-            f"T={head3_m['temperature']} th_ref={head3_m['refusal_threshold']} | comp={composite:.4f}"
+            f"[Seed {seed}] "
+            f"H1(VI MRR5={head1_m['vi_mrr_at_5']}, EN pos={head1_m['en_pos_cos']}/neg={head1_m['en_wrong_doc_cos']}/MRR5={head1_m['en_mrr_at_5']}) | "
+            f"H2(MacroF1={head2_m['macro_f1']}) | "
+            f"H3(RelF1={head3_m['relevance_f1']}, RefF1={head3_m['refusal_f1']}, FAR={head3_m['far']}, FRR={head3_m['frr']}, OOS_FAR={head3_m.get('oos_hard_far')}, T=[{head3_m['temperature_rel']},{head3_m['temperature_ans']}], th={head3_m['refusal_threshold']}) | "
+            f"H4(VI Top1={head4_m['vi_top1_acc']}/MRR={head4_m['vi_mrr']}, EN Top1={head4_m['en_top1_acc']}/MRR={head4_m['en_mrr']}) | "
+            f"comp={composite:.4f}"
         )
+
         per_seed_results.append(
             {
                 "seed": seed,
                 "composite_score": round(composite, 4),
-                "head2_train_sec": round(h2_sec, 2),
-                "head3_train_sec": round(h3_sec, 2),
+                "train_sec": {
+                    "head1": round(h1_sec, 2),
+                    "head2": round(h2_sec, 2),
+                    "head3": round(h3_sec, 2),
+                    "head4": round(h4_sec, 2),
+                },
+                "head1_contrastive": head1_m,
                 "head2_structure": head2_m,
                 "head3_sentence_refusal": head3_m,
+                "head4_doc_router": head4_m,
             }
         )
         if composite > best_composite:
             best_composite = composite
             best_seed = seed
             best_model = model
-            best_h2_metrics = head2_m
-            best_h3_metrics = head3_m
+            best_metrics_pack = {
+                "head1_contrastive": head1_m,
+                "head2_structure": head2_m,
+                "head3_sentence_refusal": head3_m,
+                "head4_doc_router": head4_m,
+            }
 
     assert best_model is not None
 
+    head1_summary = _aggregate_seed_metrics(
+        [r["head1_contrastive"] for r in per_seed_results],
+        ["vi_mrr_at_5", "en_mrr_at_5", "vi_margin", "en_margin", "en_pos_cos", "en_wrong_doc_cos", "res_scale"],
+    )
     head2_summary = _aggregate_seed_metrics(
         [r["head2_structure"] for r in per_seed_results],
         ["macro_f1", "weighted_f1", "accuracy"],
@@ -721,60 +1505,71 @@ def main() -> None:
             "far",
             "frr",
             "oos_hard_far",
-            "temperature",
+            "temperature_rel",
+            "temperature_ans",
             "refusal_threshold",
         ],
     )
+    head4_summary = _aggregate_seed_metrics(
+        [r["head4_doc_router"] for r in per_seed_results],
+        ["vi_top1_acc", "vi_top3_recall", "vi_mrr", "en_top1_acc", "en_top3_recall", "en_mrr", "overall_top1_acc", "overall_mrr", "temperature"],
+    )
 
-    # 4. Save best checkpoint & verify clean reload
+    # 4. Save best checkpoint (`format_version: 2`) & verify exact roundtrip reload
     ckpt_path = REPO_ROOT / args.ckpt_path
     total_params = sum(p.numel() for p in best_model.parameters())
     extra_meta = {
+        "format_version": 2,
         "seeds": seeds,
         "selected_seed": best_seed,
         "dataset_seed": args.dataset_seed,
         "max_length": args.max_length,
         "fusion_alpha": encoder.fusion_alpha,
+        "head1_encoding": f"encode_raw_embeddings(max_length={args.max_length}, normalize=True) -> ContrastiveProjectionHead",
         "head2_encoding": f"encode_raw_embeddings(max_length={args.max_length}, normalize=True)",
-        "head3_encoding": f"encode_queries / encode_passages (max_length={args.max_length})",
+        "head3_encoding": f"Head-1 projected encode_queries / encode_passages (max_length={args.max_length})",
+        "head4_encoding": f"Head-1 projected (u, d_max, d_mean) + extract_doc_router_features(6-d)",
         "total_head_params": total_params,
+        "leakage_audit": leakage_audit,
     }
     best_model.save_checkpoint(
         ckpt_path,
         metrics={
             "selected_seed": best_seed,
-            "head2_structure": best_h2_metrics,
-            "head3_sentence_refusal": best_h3_metrics,
+            **best_metrics_pack,
             "multi_seed_summary": {
+                "head1_contrastive": head1_summary,
                 "head2_structure": head2_summary,
                 "head3_sentence_refusal": head3_summary,
+                "head4_doc_router": head4_summary,
             },
         },
         extra_meta=extra_meta,
     )
     ckpt_mb = ckpt_path.stat().st_size / (1024.0 * 1024.0)
 
-    # Roundtrip verification on Val tensors
-    reloaded, _ = UnifiedZeroLLMHeads.load_checkpoint(ckpt_path, map_location=device)
+    # Roundtrip reload verification across all 4 heads
+    reloaded, reload_meta = UnifiedZeroLLMHeads.load_checkpoint(ckpt_path, map_location=device)
+    assert reload_meta["format_version"] == 2
     best_model.eval()
     with torch.inference_mode():
-        c1 = best_model.classify_structure(
-            torch.from_numpy(h2_val_emb[:16]).to(device), torch.from_numpy(h2_val_lay[:16]).to(device)
-        )
-        c2 = reloaded.classify_structure(
-            torch.from_numpy(h2_val_emb[:16]).to(device), torch.from_numpy(h2_val_lay[:16]).to(device)
-        )
-        r1 = best_model.score_sentence_refusal(
-            torch.from_numpy(h3_val_u[:16]).to(device),
-            torch.from_numpy(h3_val_v[:16]).to(device),
-            torch.from_numpy(h3_val_lex[:16]).to(device),
-        )
-        r2 = reloaded.score_sentence_refusal(
-            torch.from_numpy(h3_val_u[:16]).to(device),
-            torch.from_numpy(h3_val_v[:16]).to(device),
-            torch.from_numpy(h3_val_lex[:16]).to(device),
-        )
-        if not (torch.allclose(c1, c2, atol=1e-6) and torch.allclose(r1, r2, atol=1e-6)):
+        x_chk = torch.from_numpy(h2_val_emb[:16]).to(device)
+        z1 = best_model.project_contrastive(x_chk)
+        z2 = reloaded.project_contrastive(x_chk)
+        c1 = best_model.classify_structure(x_chk, torch.from_numpy(h2_val_lay[:16]).to(device))
+        c2 = reloaded.classify_structure(x_chk, torch.from_numpy(h2_val_lay[:16]).to(device))
+        lex4 = torch.rand((16, 4), device=device)
+        r1 = best_model.score_sentence_refusal(z1, z1, lex4)
+        r2 = reloaded.score_sentence_refusal(z2, z2, lex4)
+        lex6 = torch.rand((16, 6), device=device)
+        d1 = best_model.score_doc_router(z1, z1, z1, lex6)
+        d2 = reloaded.score_doc_router(z2, z2, z2, lex6)
+        if not (
+            torch.allclose(z1, z2, atol=1e-6)
+            and torch.allclose(c1, c2, atol=1e-6)
+            and torch.allclose(r1, r2, atol=1e-6)
+            and torch.allclose(d1, d2, atol=1e-6)
+        ):
             raise RuntimeError("Checkpoint reload verification failed!")
 
     peak_vram_mb = (
@@ -785,19 +1580,21 @@ def main() -> None:
     wall_sec = round(time.perf_counter() - t0, 2)
 
     log_payload: Dict[str, Any] = {
+        "format_version": 2,
         "provenance": best_model.provenance,
+        "leakage_audit": leakage_audit,
         "hardware": {
             "device": str(device),
             "gpu_name": torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu",
             "peak_vram_mb": peak_vram_mb,
             "wall_clock_sec": wall_sec,
             "embed_cache_sec": round(embed_sec, 2),
-            "head2_train_sec_total": round(total_h2_sec, 2),
-            "head3_train_sec_total": round(total_h3_sec, 2),
+            "head_train_sec_total": {k: round(v, 2) for k, v in timings.items()},
         },
         "backbone_info": enc_info,
         "checkpoint": {
             "path": str(args.ckpt_path),
+            "format_version": 2,
             "size_mb": round(ckpt_mb, 3),
             "total_params": total_params,
             "selected_seed": best_seed,
@@ -813,35 +1610,31 @@ def main() -> None:
             "max_length": args.max_length,
             "fusion_alpha": encoder.fusion_alpha,
             "oos_top_k": args.oos_top_k,
-            "include_vi_qa": bool(args.include_vi_qa),
-            "vi_qa_dir": str(args.vi_qa_dir),
-            "external_vi_qa_pairs": ds.get("external_vi_qa_pairs", {"train": 0, "val": 0}),
-            "head2_encoding": extra_meta["head2_encoding"],
-            "head3_encoding": extra_meta["head3_encoding"],
+            "sft_max_qa_docs": args.sft_max_qa_docs,
+            "sft_max_refusal_docs": args.sft_max_refusal_docs,
         },
         "dataset": {
             "train_doc_count": len(ds["doc_ids_by_split"]["train"]),
             "val_doc_count": len(ds["doc_ids_by_split"]["val"]),
-            "train_doc_ids": ds["doc_ids_by_split"]["train"],
-            "val_doc_ids": ds["doc_ids_by_split"]["val"],
-            "head2_train_samples": len(s_train),
-            "head2_val_samples": len(s_val),
-            "head2_train_label_dist": dict(Counter(s.label for s in s_train)),
-            "head2_val_label_dist": dict(Counter(s.label for s in s_val)),
-            "head3_train_samples": len(p_train),
-            "head3_val_samples": len(p_val),
-            "head3_train_pair_types": dict(Counter(p.pair_type for p in p_train)),
-            "head3_val_pair_types": dict(Counter(p.pair_type for p in p_val)),
-            "oos_cosine_floor_diagnostic": oos_cos_stats,
+            "unique_texts_encoded": int(emb_table.raw_vecs.shape[0]),
+            "head1_contrastive_train": len(c_train),
+            "head1_contrastive_val": len(c_val),
+            "head2_structure_train": len(s_train),
+            "head2_structure_val": len(s_val),
+            "head3_base_pairs_train": len(p_train_base),
+            "head3_base_pairs_val": len(p_val_base),
+            "head4_episodes_train": len(ep_train),
+            "head4_episodes_val": len(ep_val),
         },
         "metrics": {
             "selected_seed": best_seed,
-            "head2_structure": best_h2_metrics,
-            "head3_sentence_refusal": best_h3_metrics,
+            **best_metrics_pack,
             "multi_seed_summary": {
                 "seeds": seeds,
+                "head1_contrastive": head1_summary,
                 "head2_structure": head2_summary,
                 "head3_sentence_refusal": head3_summary,
+                "head4_doc_router": head4_summary,
             },
             "per_seed": per_seed_results,
         },
@@ -851,11 +1644,13 @@ def main() -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text(json.dumps(log_payload, indent=2, ensure_ascii=False), encoding="utf-8")
     print(
-        f"[DONE] Saved {args.ckpt_path} ({ckpt_mb:.2f} MB, seed={best_seed}) & {args.log_path} | "
+        f"[DONE] Saved {args.ckpt_path} ({ckpt_mb:.2f} MB, v2, seed={best_seed}) & {args.log_path} | "
         f"Peak VRAM={peak_vram_mb} MB | Total={wall_sec}s"
     )
+    print(f"[3-Seed Summary Head1] {json.dumps(head1_summary)}")
     print(f"[3-Seed Summary Head2] {json.dumps(head2_summary)}")
     print(f"[3-Seed Summary Head3] {json.dumps(head3_summary)}")
+    print(f"[3-Seed Summary Head4] {json.dumps(head4_summary)}")
 
 
 if __name__ == "__main__":
