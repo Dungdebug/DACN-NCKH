@@ -21,8 +21,15 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-import docx
-import fitz
+try:
+    import docx  # type: ignore[import-not-found]
+except ImportError:
+    docx = None  # type: ignore[assignment]
+
+try:
+    import fitz  # type: ignore[import-not-found]
+except ImportError:
+    fitz = None  # type: ignore[assignment]
 import numpy as np
 
 from src.unified_encoder.model import (
@@ -289,6 +296,8 @@ def extract_pdf_structure_samples(
     if not fpath.exists():
         return samples, sections_blocks
 
+    if fitz is None:
+        return [], []
     doc = fitz.open(str(fpath))
     raw_lines: List[Tuple[str, float, bool, float, int]] = []
     all_sizes: List[float] = []
@@ -390,6 +399,8 @@ def extract_docx_structure_samples(
     if not fpath.exists():
         return samples, sections_blocks
 
+    if docx is None:
+        return [], []
     doc = docx.Document(str(fpath))
     total_paras = max(len(doc.paragraphs), 1)
     default_pt = 13.0
@@ -1381,10 +1392,66 @@ def _extract_real_doc_pairs(
 # Unified public dataset builder API
 # ---------------------------------------------------------------------------
 
+def _load_external_vi_qa_pairs(
+    vi_qa_dir: Path,
+    split: str,
+    *,
+    max_pairs: int,
+    rng: random.Random,
+) -> List[PairSample]:
+    """Loads prepared UIT-ViQuAD2.0 + ViMQA Head 3 pairs from `data/external_vi_qa/`."""
+    fname = "vi_qa_head3_train.jsonl" if split == "train" else "vi_qa_head3_val.jsonl"
+    fpath = Path(vi_qa_dir) / fname
+    if not fpath.is_file():
+        return []
+
+    raw_rows: List[Dict[str, Any]] = []
+    with fpath.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            ln = line.strip()
+            if not ln:
+                continue
+            try:
+                raw_rows.append(json.loads(ln))
+            except Exception:
+                continue
+
+    if max_pairs > 0 and len(raw_rows) > max_pairs:
+        rng.shuffle(raw_rows)
+        raw_rows = raw_rows[:max_pairs]
+
+    out: List[PairSample] = []
+    for r in raw_rows:
+        q = _nfc(r.get("query") or "")
+        cand = _nfc(r.get("candidate") or "")
+        if not q or not cand:
+            continue
+        lex = r.get("lex_features")
+        if not isinstance(lex, list) or len(lex) == 0:
+            lex = extract_pair_lexical_features(q, cand)
+        out.append(
+            PairSample(
+                query=q,
+                candidate=cand,
+                rel_label=int(r.get("rel_label", 0)),
+                ans_label=int(r.get("ans_label", 0)),
+                lex_features=[float(x) for x in lex],
+                doc_id=str(r.get("doc_id") or f"vi_qa_{split}"),
+                split=split,
+                pair_type=str(r.get("pair_type") or "vi_qa_ext"),
+            )
+        )
+    return out
+
+
 def build_datasets(
     *,
     repo_root: Path = REPO_ROOT,
     seed: int = 42,
+    include_vi_qa: bool = False,
+    vi_qa_dir: Optional[Path] = None,
+    vi_qa_max_train_pairs: int = 8000,
+    vi_qa_max_val_pairs: int = 1600,
 ) -> Dict[str, Any]:
     """
     Build doc-disjoint Train & Val datasets for Head 2 (Structure) and Head 3 (Sentence/Refusal).
@@ -1453,6 +1520,20 @@ def build_datasets(
         for _sec, blk in blocks:
             passages_by_split["val"].append((spec["doc_id"], _nfc(blk)))
 
+    # 3. Optional external Vietnamese QA datasets (UIT-ViQuAD2.0 + ViMQA prepared via scripts/prepare_vi_qa_datasets.py)
+    vi_qa_counts = {"train": 0, "val": 0}
+    if include_vi_qa:
+        ext_dir = Path(vi_qa_dir) if vi_qa_dir is not None else (repo_root / "data" / "external_vi_qa")
+        ext_train = _load_external_vi_qa_pairs(ext_dir, "train", max_pairs=vi_qa_max_train_pairs, rng=rng)
+        ext_val = _load_external_vi_qa_pairs(ext_dir, "val", max_pairs=vi_qa_max_val_pairs, rng=rng)
+        pairs_by_split["train"].extend(ext_train)
+        pairs_by_split["val"].extend(ext_val)
+        for p in ext_train:
+            doc_ids_by_split["train"].add(p.doc_id)
+        for p in ext_val:
+            doc_ids_by_split["val"].add(p.doc_id)
+        vi_qa_counts = {"train": len(ext_train), "val": len(ext_val)}
+
     # Strict cross-split doc_id disjointness assertion
     overlap_docs = doc_ids_by_split["train"] & doc_ids_by_split["val"]
     if overlap_docs:
@@ -1494,6 +1575,7 @@ def build_datasets(
             "train": sorted(doc_ids_by_split["train"]),
             "val": sorted(doc_ids_by_split["val"]),
         },
+        "external_vi_qa_pairs": vi_qa_counts,
     }
 
 
@@ -1600,9 +1682,11 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Build and inspect doc-disjoint datasets.")
     ap.add_argument("--audit-dir", type=str, default=None, help="Optional directory to export JSONL for leakage audit.")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--include-vi-qa", action="store_true", help="Include prepared UIT-ViQuAD2.0 + ViMQA Head 3 pairs.")
+    ap.add_argument("--vi-qa-dir", type=str, default=str(REPO_ROOT / "data" / "external_vi_qa"))
     args = ap.parse_args()
 
-    ds = build_datasets(seed=args.seed)
+    ds = build_datasets(seed=args.seed, include_vi_qa=args.include_vi_qa, vi_qa_dir=Path(args.vi_qa_dir))
     print(f"Doc IDs: train={len(ds['doc_ids_by_split']['train'])}, val={len(ds['doc_ids_by_split']['val'])}")
     print("Head 2 Train:", len(ds["structure_train"]), Counter(s.label for s in ds["structure_train"]))
     print("Head 2 Val:  ", len(ds["structure_val"]), Counter(s.label for s in ds["structure_val"]))

@@ -16,6 +16,31 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
+DEFAULT_DEMO_ACCOUNTS: List[Dict[str, str]] = [
+    {
+        "username": "sinhvien@structhope.vn",
+        "password": "123456",
+        "display_name": "Nguyễn Minh Anh",
+        "bio": "Sinh viên thực hiện đồ án chuyên ngành",
+        "plan": "Cơ bản (Miễn phí)",
+    },
+    {
+        "username": "nghiencuu@structhope.vn",
+        "password": "123456",
+        "display_name": "Trần Hoàng Nam",
+        "bio": "Nghiên cứu viên NCKH — Kiến trúc Struct-HOPE & SA-CMS",
+        "plan": "Pro Nghiên cứu",
+    },
+    {
+        "username": "giangvien@structhope.vn",
+        "password": "123456",
+        "display_name": "TS. Lê Quốc Bảo",
+        "bio": "Giảng viên hướng dẫn — Trưởng nhóm NCKH",
+        "plan": "Nhóm NCKH",
+    },
+]
+
+
 class SQLiteStorageL0:
     """Thread-safe SQLite store for user login, chat history, and versioned memory snapshots."""
 
@@ -198,10 +223,39 @@ class SQLiteStorageL0:
             raise ValueError(f"Username '{uname}' already exists.") from exc
         return {"id": uid, "username": uname, "created_at": now}
 
+    def seed_demo_accounts(self) -> List[Dict[str, str]]:
+        """Idempotently ensure the 3 built-in quick-login demo accounts exist."""
+        now = time.time()
+        with self._connect() as conn:
+            for acc in DEFAULT_DEMO_ACCOUNTS:
+                uname = acc["username"].strip().lower()
+                existing = conn.execute("SELECT id FROM users WHERE username = ?", (uname,)).fetchone()
+                if existing is None:
+                    pw_hash = self._hash_password(acc["password"])
+                    conn.execute(
+                        """
+                        INSERT INTO users (username, password_hash, created_at, display_name, bio, plan)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (uname, pw_hash, now, acc["display_name"], acc["bio"], acc["plan"]),
+                    )
+        return [
+            {
+                "username": a["username"],
+                "password": a["password"],
+                "display_name": a["display_name"],
+                "plan": a["plan"],
+            }
+            for a in DEFAULT_DEMO_ACCOUNTS
+        ]
+
     def authenticate(self, username: str, password: str, ttl_seconds: int = 7 * 86400) -> Optional[Dict[str, Any]]:
         uname = (username or "").strip().lower()
         with self._connect() as conn:
-            row = conn.execute("SELECT id, username, password_hash FROM users WHERE username = ?", (uname,)).fetchone()
+            row = conn.execute(
+                "SELECT id, username, password_hash, display_name, bio, plan, created_at FROM users WHERE username = ?",
+                (uname,),
+            ).fetchone()
             if row is None or not self._verify_password(password or "", row["password_hash"]):
                 return None
             token = secrets.token_urlsafe(32)
@@ -213,7 +267,14 @@ class SQLiteStorageL0:
             )
             return {
                 "token": token,
-                "user": {"id": int(row["id"]), "username": row["username"]},
+                "user": {
+                    "id": int(row["id"]),
+                    "username": row["username"],
+                    "display_name": row["display_name"] or "",
+                    "bio": row["bio"] or "",
+                    "plan": row["plan"] or "Cơ bản (Miễn phí)",
+                    "created_at": float(row["created_at"]),
+                },
                 "expires_at": expires_at,
             }
 

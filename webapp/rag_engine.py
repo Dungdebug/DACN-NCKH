@@ -2272,6 +2272,7 @@ class DocumentRAGEngine:
         detail_level: str = "detailed",
         use_hybrid_retrieval: Optional[bool] = None,
         retrieval_config: Optional[Dict[str, Any]] = None,
+        section_pipeline_config: Optional[SectionPipelineConfig] = None,
     ) -> Dict[str, Any]:
         _ = allow_online  # Strictly 100% internal document-grounded processing (zero external LLM/Web calls)
         t0 = time.perf_counter()
@@ -2498,15 +2499,16 @@ class DocumentRAGEngine:
 
         # Step 3a: Non-frozen SectionRoutingAdapter (only fires for explicit full-section title queries;
         # detail queries or non-matching queries return None and fall through 100% unchanged to FROZEN core)
+        eff_sec_cfg = section_pipeline_config or self.section_pipeline_config
         section_routed = None
-        if self.section_pipeline_config.enable_section_routing:
+        if eff_sec_cfg.enable_section_routing:
             with self.cms_memory.lock:
                 section_routed = SectionRoutingAdapter.try_route(
                     query=retrieval_query,
                     chunks=self.chunks,
                     documents=self.documents,
                     allowed_doc_ids=allowed_ids,
-                    config=self.section_pipeline_config,
+                    config=eff_sec_cfg,
                     vector_backend=self.vector_store.backend,
                 )
 
@@ -2636,7 +2638,7 @@ class DocumentRAGEngine:
 
         # Non-frozen Out-of-Scope Guard (rejects clearly unrelated queries without modifying FROZEN core scores)
         if (
-            self.section_pipeline_config.enable_out_of_scope_guard
+            eff_sec_cfg.enable_out_of_scope_guard
             and section_routed is None
             and OutOfScopeGuard.should_refuse(retrieval_query, citations)
         ):

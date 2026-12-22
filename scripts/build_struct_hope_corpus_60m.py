@@ -24,11 +24,17 @@ import re
 import sys
 import time
 import unicodedata
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
-import requests
+
+try:
+    import requests  # type: ignore[import-not-found]
+except ImportError:
+    requests = None  # type: ignore[assignment]
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -91,33 +97,40 @@ def _wiki_extract_to_md(title: str, extract: str) -> str:
     return "\n".join(lines).strip()
 
 
-def _fetch_hf_rows(dataset: str, config: str, split: str, offset: int, length: int, timeout: int = 20) -> List[Dict[str, Any]]:
-    url = "https://datasets-server.huggingface.co/rows"
+def _http_get_json(url: str, params: Dict[str, Any], timeout: int = 20) -> Optional[Dict[str, Any]]:
     try:
-        r = requests.get(
-            url,
-            params={"dataset": dataset, "config": config, "split": split, "offset": offset, "length": length},
-            headers=_HEADERS,
-            timeout=timeout,
-        )
-        r.raise_for_status()
-        return [it.get("row", {}) for it in (r.json().get("rows") or [])]
+        if requests is not None:
+            r = requests.get(url, params=params, headers=_HEADERS, timeout=timeout)
+            r.raise_for_status()
+            return r.json()
+        q = urllib.parse.urlencode(params)
+        req = urllib.request.Request(f"{url}?{q}", headers=_HEADERS, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
     except Exception:
+        return None
+
+
+def _fetch_hf_rows(dataset: str, config: str, split: str, offset: int, length: int, timeout: int = 20) -> List[Dict[str, Any]]:
+    data = _http_get_json(
+        "https://datasets-server.huggingface.co/rows",
+        {"dataset": dataset, "config": config, "split": split, "offset": offset, "length": length},
+        timeout=timeout,
+    )
+    if not isinstance(data, dict):
         return []
+    return [it.get("row", {}) for it in (data.get("rows") or [])]
 
 
 def _fetch_openalex_streams(query: str, exclusions: Dict[str, Set[str]], max_results: int = 20) -> Tuple[List[str], int]:
-    try:
-        r = requests.get(
-            "https://api.openalex.org/works",
-            params={"search": query, "per-page": max_results},
-            headers=_HEADERS,
-            timeout=18,
-        )
-        r.raise_for_status()
-        results = r.json().get("results") or []
-    except Exception:
+    data = _http_get_json(
+        "https://api.openalex.org/works",
+        {"search": query, "per-page": max_results},
+        timeout=18,
+    )
+    if not isinstance(data, dict):
         return [], 0
+    results = data.get("results") or []
 
     streams: List[str] = []
     blocked = 0
@@ -146,26 +159,23 @@ def fetch_wiki_random_batch(
     timeout: int = 18,
 ) -> Tuple[List[Tuple[str, str]], int]:
     """Returns list of (title, structured_stream) pairs, excluding Val/Test titles."""
-    try:
-        r = requests.get(
-            f"https://{lang}.wikipedia.org/w/api.php",
-            params={
-                "action": "query",
-                "generator": "random",
-                "grnnamespace": 0,
-                "grnlimit": min(20, max(1, batch_size)),
-                "prop": "extracts",
-                "explaintext": 1,
-                "format": "json",
-                "formatversion": 2,
-            },
-            headers=_HEADERS,
-            timeout=timeout,
-        )
-        r.raise_for_status()
-        pages = r.json().get("query", {}).get("pages", []) or []
-    except Exception:
+    data = _http_get_json(
+        f"https://{lang}.wikipedia.org/w/api.php",
+        {
+            "action": "query",
+            "generator": "random",
+            "grnnamespace": 0,
+            "grnlimit": min(20, max(1, batch_size)),
+            "prop": "extracts",
+            "explaintext": 1,
+            "format": "json",
+            "formatversion": 2,
+        },
+        timeout=timeout,
+    )
+    if not isinstance(data, dict):
         return [], 0
+    pages = data.get("query", {}).get("pages", []) or []
 
     out: List[Tuple[str, str]] = []
     blocked = 0
@@ -304,14 +314,49 @@ def _append_tokens_to_bin(bin_path: Path, tok: StructBPETokenizer, streams: Sequ
     return added
 
 
+def _load_local_vi_qa_streams(
+    vi_qa_dir: Path,
+    split: str,
+    exclusions: Dict[str, Set[str]],
+) -> Tuple[List[str], int]:
+    """Loads prepared UIT-ViQuAD2.0 + ViMQA structured streams from `data/external_vi_qa/`."""
+    fname = "vi_qa_pretrain_streams_train.jsonl" if split == "train" else "vi_qa_pretrain_streams_val.jsonl"
+    fpath = Path(vi_qa_dir) / fname
+    if not fpath.is_file():
+        return [], 0
+    streams: List[str] = []
+    blocked = 0
+    with fpath.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            ln = line.strip()
+            if not ln:
+                continue
+            try:
+                obj = json.loads(ln)
+            except Exception:
+                continue
+            title = str(obj.get("title") or "")
+            stream = str(obj.get("stream") or "").strip()
+            if not stream:
+                continue
+            if split == "train" and title and _norm_key(title) in exclusions["titles"]:
+                blocked += 1
+                continue
+            streams.append(stream)
+    return streams, blocked
+
+
 def build_corpus_to_target(
     target_tokens: int = 60_000_000,
     vocab_size: int = 8192,
     max_rounds: int = 10000,
     force_rebuild: bool = False,
+    include_vi_qa: bool = True,
+    vi_qa_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     blocked_total = 0
+    ext_vi_dir = Path(vi_qa_dir) if vi_qa_dir is not None else (ROOT / "data" / "external_vi_qa")
 
     if force_rebuild or not VAL_QA_JSON.exists() or not TOK_PATH.exists() or not TRAIN_BIN.exists() or not VAL_BIN.exists():
         val_streams, _ = _build_heldout_val_suite()
@@ -359,6 +404,24 @@ def build_corpus_to_target(
     }
 
     current_tokens = int(TRAIN_BIN.stat().st_size // 2)
+
+    # Inject prepared UIT-ViQuAD2.0 + ViMQA structured Vietnamese QA streams once per corpus build
+    if include_vi_qa and not state.get("vi_qa_ingested", False):
+        vi_train_streams, blk_vi = _load_local_vi_qa_streams(ext_vi_dir, "train", exclusions)
+        state["leakage_blocked_count"] += blk_vi
+        if vi_train_streams:
+            added_vi_qa = _append_tokens_to_bin(TRAIN_BIN, tok, vi_train_streams)
+            state["qa_tokens"] += added_vi_qa
+            state["vi_tokens"] += added_vi_qa
+            state["vi_qa_ingested"] = True
+            state["vi_qa_tokens"] = added_vi_qa
+            current_tokens += added_vi_qa
+            print(f"[VI-QA Corpus] Appended {len(vi_train_streams):,} UIT-ViQuAD2.0 + ViMQA streams (+{added_vi_qa:,} tokens, blocked={blk_vi})")
+        vi_val_streams, _ = _load_local_vi_qa_streams(ext_vi_dir, "val", {"ids": set(), "titles": set(), "questions": set()})
+        if vi_val_streams and force_rebuild:
+            added_val_vi = _append_tokens_to_bin(VAL_BIN, tok, vi_val_streams[:400])
+            print(f"[VI-QA Val] Appended {min(400, len(vi_val_streams))} UIT-ViQuAD2.0 + ViMQA val streams (+{added_val_vi:,} tokens)")
+
     print(
         f"[Corpus60M] Starting at {current_tokens:,} / {target_tokens:,} tokens | "
         f"Val/Test lock: {len(exclusions['ids'])} IDs, {len(exclusions['titles'])} titles, {len(exclusions['questions'])} questions"
@@ -449,8 +512,17 @@ def main() -> int:
     parser.add_argument("--vocab_size", type=int, default=8192)
     parser.add_argument("--max_rounds", type=int, default=10000)
     parser.add_argument("--force_rebuild", action="store_true")
+    parser.add_argument("--no_vi_qa", action="store_true", help="Skip local UIT-ViQuAD2.0 + ViMQA streams")
+    parser.add_argument("--vi_qa_dir", type=str, default=str(ROOT / "data" / "external_vi_qa"))
     args = parser.parse_args()
-    res = build_corpus_to_target(args.target_tokens, args.vocab_size, args.max_rounds, args.force_rebuild)
+    res = build_corpus_to_target(
+        args.target_tokens,
+        args.vocab_size,
+        args.max_rounds,
+        args.force_rebuild,
+        include_vi_qa=not args.no_vi_qa,
+        vi_qa_dir=Path(args.vi_qa_dir),
+    )
     print(json.dumps(res, indent=2))
     return 0
 

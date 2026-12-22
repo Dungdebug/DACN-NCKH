@@ -16,10 +16,15 @@ import json
 import random
 import re
 import unicodedata
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
-import requests
+try:
+    import requests  # type: ignore[import-not-found]
+except ImportError:
+    requests = None  # type: ignore[assignment]
 
 from src.struct_hope.tokenizer_bpe import StructBPETokenizer, markdown_to_structured_stream
 
@@ -153,46 +158,54 @@ def iter_sample_chunks(
         yield cx, cy, has_loss
 
 
-def _fetch_hf_rows(dataset: str, config: str, split: str, offset: int, length: int, timeout: int = 20) -> List[Dict[str, Any]]:
+def _http_get_json(url: str, params: Dict[str, Any], timeout: int = 20) -> Optional[Dict[str, Any]]:
     try:
-        r = requests.get(
-            "https://datasets-server.huggingface.co/rows",
-            params={"dataset": dataset, "config": config, "split": split, "offset": offset, "length": length},
-            headers=_HEADERS,
-            timeout=timeout,
-        )
-        r.raise_for_status()
-        return [it.get("row", {}) for it in (r.json().get("rows") or [])]
+        if requests is not None:
+            r = requests.get(url, params=params, headers=_HEADERS, timeout=timeout)
+            r.raise_for_status()
+            return r.json()
+        q = urllib.parse.urlencode(params)
+        req = urllib.request.Request(f"{url}?{q}", headers=_HEADERS, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
     except Exception:
+        return None
+
+
+def _fetch_hf_rows(dataset: str, config: str, split: str, offset: int, length: int, timeout: int = 20) -> List[Dict[str, Any]]:
+    data = _http_get_json(
+        "https://datasets-server.huggingface.co/rows",
+        {"dataset": dataset, "config": config, "split": split, "offset": offset, "length": length},
+        timeout=timeout,
+    )
+    if not isinstance(data, dict):
         return []
+    return [it.get("row", {}) for it in (data.get("rows") or [])]
 
 
 def _fetch_openalex_summary_docs(query: str, per_page: int = 25) -> List[Tuple[str, str, str]]:
     """Returns (doc_id, title, body_and_abstract) pairs from OpenAlex."""
     out: List[Tuple[str, str, str]] = []
-    try:
-        r = requests.get(
-            "https://api.openalex.org/works",
-            params={"search": query, "per-page": per_page},
-            headers=_HEADERS,
-            timeout=18,
-        )
-        r.raise_for_status()
-        for w in r.json().get("results") or []:
-            title = str(w.get("title") or "").strip()
-            inv = w.get("abstract_inverted_index") or {}
-            if not title or not inv:
-                continue
-            words: Dict[int, str] = {}
-            for tok, idxs in inv.items():
-                for idx in idxs:
-                    words[int(idx)] = tok
-            abstract = " ".join(words[k] for k in sorted(words.keys())).strip()
-            if len(abstract) < 180:
-                continue
-            out.append((str(w.get("id") or title), title, abstract))
-    except Exception:
-        pass
+    data = _http_get_json(
+        "https://api.openalex.org/works",
+        {"search": query, "per-page": per_page},
+        timeout=18,
+    )
+    if not isinstance(data, dict):
+        return out
+    for w in data.get("results") or []:
+        title = str(w.get("title") or "").strip()
+        inv = w.get("abstract_inverted_index") or {}
+        if not title or not inv:
+            continue
+        words: Dict[int, str] = {}
+        for tok, idxs in inv.items():
+            for idx in idxs:
+                words[int(idx)] = tok
+        abstract = " ".join(words[k] for k in sorted(words.keys())).strip()
+        if len(abstract) < 180:
+            continue
+        out.append((str(w.get("id") or title), title, abstract))
     return out
 
 
@@ -215,10 +228,13 @@ def build_real_sft_dataset(
     target_tokens: int = 6_000_000,
     seed: int = 42,
     offline_fallback_docs: Optional[Sequence[Path]] = None,
+    include_vi_qa: bool = True,
+    vi_qa_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
-    Builds a zero-leakage Stage 2 SFT JSONL dataset (~50% QA, ~30% SUM, ~20% Refusal).
-    Pulls real public training splits (HotpotQA train, QASPER train, OpenAlex) without any LLM API.
+    Builds a zero-leakage Stage 2 SFT JSONL dataset (~60% QA, ~35% SUM, ~5% Refusal).
+    Pulls real public training splits (UIT-ViQuAD2.0 + ViMQA local cache when available,
+    HotpotQA train, QASPER train, OpenAlex) without any external LLM API.
     """
     rng = random.Random(seed)
     exclusions = load_leakage_exclusions(data_dir)
@@ -228,6 +244,44 @@ def build_real_sft_dataset(
     sum_samples: List[Dict[str, Any]] = []
     doc_pool: List[Tuple[str, str]] = []  # (title, doc_stream) for refusal negatives
     q_pool: List[Tuple[str, str]] = []    # (title, question) for mismatched refusal pairs
+    vi_qa_loaded = {"qa": 0, "refusal": 0}
+
+    # 0. Real Vietnamese QA & Unanswerable Refusal from prepared UIT-ViQuAD2.0 + ViMQA
+    if include_vi_qa:
+        ext_dir = Path(vi_qa_dir) if vi_qa_dir is not None else (Path(data_dir).parent / "external_vi_qa")
+        vi_sft_path = ext_dir / "vi_qa_sft_train.jsonl"
+        if vi_sft_path.is_file():
+            with vi_sft_path.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    ln = line.strip()
+                    if not ln:
+                        continue
+                    try:
+                        rec = json.loads(ln)
+                    except Exception:
+                        continue
+                    q_txt = str(rec.get("question") or "").strip()
+                    ans_txt = str(rec.get("answer") or "").strip()
+                    stream = str(rec.get("doc_stream") or "").strip()
+                    task = str(rec.get("task") or "QA").strip().upper()
+                    if not q_txt or not ans_txt or not stream:
+                        continue
+                    if is_leaked(exclusions, question=q_txt):
+                        blocked += 1
+                        continue
+                    qa_samples.append({
+                        "task": "REFUSAL" if task == "REFUSAL" else "QA",
+                        "doc_stream": stream,
+                        "question": q_txt,
+                        "answer": ans_txt,
+                        "source": str(rec.get("source") or "vi_qa"),
+                    })
+                    if task == "REFUSAL":
+                        vi_qa_loaded["refusal"] += 1
+                    else:
+                        vi_qa_loaded["qa"] += 1
+                        doc_pool.append((q_txt[:40], stream))
+                        q_pool.append((q_txt[:40], q_txt))
 
     # 1. Real QA from HotpotQA train + QASPER train
     for offset in range(0, 4000, 100):
@@ -447,6 +501,7 @@ def build_real_sft_dataset(
         "total_samples": len(mixed),
         "total_tokens": total_toks,
         "task_counts": counts,
+        "vi_qa_loaded": vi_qa_loaded,
         "leakage_blocked": blocked,
         "zero_leakage_verified": True,
     }

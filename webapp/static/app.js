@@ -418,6 +418,9 @@ function renderDocuments() {
   const enabledCount = state.documents.filter((d) => d.enabled).length;
   docCountBadge.textContent = `${enabledCount}/${state.documents.length}`;
   composerScopeInfo.textContent = `Đang tra cứu trên ${enabledCount} tài liệu • Nhấn Enter để gửi, Shift+Enter xuống dòng`;
+  if (typeof window._syncRagEvalDocChecklist === "function") {
+    window._syncRagEvalDocChecklist();
+  }
 
   const hasUploads = state.documents.some((d) => d.category === "uploaded");
   if (onlyUploadedDocsBtn) onlyUploadedDocsBtn.classList.toggle("hidden", !hasUploads);
@@ -1568,7 +1571,12 @@ function setActiveView(view) {
       btn.setAttribute("aria-selected", String(active));
     });
   }
-  if (isBench) fetchBenchmarkCompare();
+  if (isBench) {
+    fetchBenchmarkCompare();
+    if (typeof window._refreshRagEvalMeta === "function") {
+      window._refreshRagEvalMeta();
+    }
+  }
 }
 
 if (viewSwitcher) {
@@ -1751,14 +1759,17 @@ function renderBenchmarkDashboard(data) {
       : "Chưa có struct_hope_train_log.jsonl";
   }
 
-  // KPI 3: Same-Step Fair Comparison
+  // KPI 3: Same-Step Fair Comparison (tăng = dương xanh +, giảm = đỏ -)
   const kDelta = $("kpiDeltaPpl");
   if (same) {
     if ($("kpiSameStepBadge")) $("kpiSameStepBadge").textContent = `Step ${same.step} (${same.tokens_m}M)`;
-    const sign = same.delta_ppl > 0 ? "+" : "";
+    const isPos = same.delta_ppl > 0;
+    const isNeg = same.delta_ppl < 0;
+    const arrow = isPos ? "▲ +" : isNeg ? "▼ " : "";
+    const pctSign = same.delta_ppl_pct > 0 ? "+" : "";
     if (kDelta) {
-      kDelta.textContent = `${sign}${same.delta_ppl} (${sign}${same.delta_ppl_pct}%)`;
-      kDelta.className = "kpi-big " + (same.delta_ppl <= 0 ? "good" : "warn");
+      kDelta.textContent = `${arrow}${same.delta_ppl} (${pctSign}${same.delta_ppl_pct}%)`;
+      kDelta.className = "kpi-big " + (isPos ? "pos" : isNeg ? "neg" : "");
     }
     if ($("kpiDeltaFoot")) {
       $("kpiDeltaFoot").textContent = `Baseline PPL ${same.baseline_ppl} vs StructHOPE PPL ${same.struct_ppl} • ΔLoss ${same.delta_loss > 0 ? "+" : ""}${same.delta_loss}`;
@@ -1811,8 +1822,10 @@ function renderBenchmarkDashboard(data) {
       benchMilestonesBody.innerHTML = [...ms]
         .reverse()
         .map((m) => {
-          const sign = m.delta_ppl > 0 ? "+" : "";
-          const cls = m.delta_ppl <= 0 ? "delta-good" : "delta-warn";
+          const isPos = m.delta_ppl > 0;
+          const isNeg = m.delta_ppl < 0;
+          const prefix = isPos ? "▲ +" : isNeg ? "▼ " : "";
+          const cls = isPos ? "delta-pos" : isNeg ? "delta-neg" : "delta-flat";
           return `
             <tr>
               <td>#${m.step}</td>
@@ -1821,7 +1834,7 @@ function renderBenchmarkDashboard(data) {
               <td>${m.struct_loss.toFixed(4)}</td>
               <td>${m.baseline_ppl.toFixed(2)}</td>
               <td><strong>${m.struct_ppl.toFixed(2)}</strong></td>
-              <td class="${cls}">${sign}${m.delta_ppl_pct.toFixed(2)}%</td>
+              <td class="${cls}">${prefix}${m.delta_ppl_pct.toFixed(2)}%</td>
             </tr>
           `;
         })
@@ -2203,6 +2216,8 @@ async function initAuthUI() {
   const submitLabel = document.getElementById("authSubmitLabel");
   const switchPrefix = document.getElementById("authSwitchPrefix");
   const switchBtn = document.getElementById("authSwitchBtn");
+  const quickBox = document.getElementById("authQuickBox");
+  const quickBtns = quickBox ? Array.from(quickBox.querySelectorAll(".auth-quick-btn")) : [];
   const googleBtn = document.getElementById("googleLoginBtn");
   const guestBtn = document.getElementById("authGuestBtn");
   const userBtn = document.getElementById("authUserBtn");
@@ -2253,6 +2268,7 @@ async function initAuthUI() {
       if (confirmGroup) confirmGroup.classList.add("hidden");
       if (confirmInput) confirmInput.required = false;
       if (forgotRow) forgotRow.classList.remove("hidden");
+      if (quickBox) quickBox.classList.remove("hidden");
       if (switchPrefix) switchPrefix.textContent = "Chưa có tài khoản?";
       if (switchBtn) switchBtn.textContent = "Đăng ký ngay";
     } else {
@@ -2262,6 +2278,7 @@ async function initAuthUI() {
       if (confirmGroup) confirmGroup.classList.remove("hidden");
       if (confirmInput) confirmInput.required = true;
       if (forgotRow) forgotRow.classList.add("hidden");
+      if (quickBox) quickBox.classList.add("hidden");
       if (switchPrefix) switchPrefix.textContent = "Đã có tài khoản?";
       if (switchBtn) switchBtn.textContent = "Đăng nhập ngay";
     }
@@ -2287,15 +2304,59 @@ async function initAuthUI() {
     }
   }
 
-  function applyLoginSession(data) {
+  async function applyLoginSession(data) {
+    let userObj = data.user;
+    if (data.token && userObj && !userObj.plan) {
+      try {
+        const meRes = await _nativeFetch("/api/auth/me", {
+          headers: { Authorization: `Bearer ${data.token}` },
+        });
+        if (meRes.ok) {
+          const meData = await meRes.json();
+          if (meData.authenticated && meData.user) {
+            userObj = meData.user;
+          }
+        }
+      } catch (_) {}
+    }
     localStorage.setItem(AUTH_TOKEN_KEY, data.token);
-    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
+    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(userObj));
     sessionStorage.removeItem(AUTH_GUEST_KEY);
-    updateUserPill(data.user);
+    updateUserPill(userObj);
     overlay.classList.add("hidden");
     showErr("");
-    showToast(`Xin chào, ${data.user.username}!`);
+    showToast(`Xin chào, ${(userObj.display_name || "").trim() || userObj.username}!`);
   }
+
+  quickBtns.forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const username = (btn.dataset.quickUser || "").trim();
+      const password = btn.dataset.quickPass || "";
+      if (!username || !password) return;
+      if (emailInput) emailInput.value = username;
+      if (pwInput) pwInput.value = password;
+      showErr("");
+      quickBtns.forEach((b) => (b.disabled = true));
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const loginRes = await _nativeFetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const loginData = await loginRes.json();
+        if (!loginRes.ok) {
+          throw new Error(loginData.detail || "Không thể đăng nhập nhanh.");
+        }
+        await applyLoginSession(loginData);
+      } catch (err) {
+        showErr(err.message || "Có lỗi xảy ra khi đăng nhập nhanh.");
+      } finally {
+        quickBtns.forEach((b) => (b.disabled = false));
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+  });
 
   if (tabLogin) tabLogin.addEventListener("click", () => setAuthMode("login"));
   if (tabRegister) tabRegister.addEventListener("click", () => setAuthMode("register"));
@@ -2721,6 +2782,1275 @@ async function initAuthUI() {
 }
 
 // ==========================================================================
+// RAG Head-to-Head Evaluation Dashboard (JSON/JSONL Datasets & Conditional Metrics)
+// ==========================================================================
+const ragEvalState = {
+  subtab: "rag",
+  profiles: [],
+  formatGuide: null,
+  datasets: [],
+  runs: [],
+  activeRun: null,
+  selectedDocIds: null, // null -> default to currently enabled docs
+  itemFilter: "all",
+  isRunning: false,
+};
+
+const RAG_METRIC_META = [
+  { key: "pass_rate", label: "Tỷ lệ trả lời đạt (Pass Rate)", desc: "Trả lời đúng tài liệu, đủ ý chính và không trộn nguồn", unit: "pct", higherIsBetter: true },
+  { key: "recall_at_5", label: "Tìm đúng tài liệu (Recall@5)", desc: "Tìm thấy tài liệu chuẩn trong 5 kết quả truy xuất đầu tiên", unit: "pct", higherIsBetter: true },
+  { key: "mrr", label: "Thứ hạng trung bình (MRR)", desc: "Đo xem tài liệu đúng xuất hiện ở vị trí cao cỡ nào (100% = hạng 1)", unit: "pct", higherIsBetter: true },
+  { key: "ndcg_at_5", label: "Chất lượng xếp hạng (nDCG@5)", desc: "Đánh giá độ chuẩn xác thứ tự xếp hạng trong Top 5", unit: "pct", higherIsBetter: true },
+  { key: "cross_doc_contamination_rate", label: "Tỷ lệ trộn thông tin giữa tài liệu", desc: "Trích dẫn lẫn đoạn từ tài liệu khác ngoài nhãn chuẩn (càng thấp càng tốt)", unit: "pct", higherIsBetter: false },
+  { key: "required_fact_recall", label: "Độ đủ ý chính (Fact Recall)", desc: "Tỷ lệ số liệu / thông tin bắt buộc xuất hiện trong câu trả lời", unit: "pct", higherIsBetter: true },
+  { key: "token_f1", label: "Độ khớp từ vựng (Token F1)", desc: "Mức độ trùng lặp từ giữa câu trả lời và đáp án tham chiếu", unit: "pct", higherIsBetter: true },
+  { key: "exact_match", label: "Khớp hoàn toàn (Exact Match)", desc: "Câu trả lời trùng khớp nguyên văn 100% với đáp án mẫu", unit: "pct", higherIsBetter: true },
+  { key: "refusal_precision", label: "Từ chối đúng (Refusal Precision)", desc: "Trong các lần hệ thống từ chối, bao nhiêu % đúng là câu ngoài phạm vi", unit: "pct", higherIsBetter: true },
+  { key: "refusal_recall", label: "Chặn câu ngoài phạm vi (Refusal Recall)", desc: "Tỷ lệ câu hỏi không có trong tài liệu được hệ thống từ chối đúng", unit: "pct", higherIsBetter: true },
+  { key: "latency_p50_ms", label: "Độ trễ trung vị (p50)", desc: "Thời gian xử lý điển hình của 50% câu hỏi (ms)", unit: "ms", higherIsBetter: false },
+  { key: "latency_p95_ms", label: "Độ trễ chậm nhất (p95)", desc: "Ngưỡng thời gian của 95% câu hỏi (ms)", unit: "ms", higherIsBetter: false },
+];
+
+const RAG_ERROR_LABELS = {
+  cross_doc_leakage: "Trộn thông tin đa tài liệu",
+  retrieval_miss: "Truy xuất trượt tài liệu chuẩn",
+  incomplete_answer: "Thiếu dữ kiện bắt buộc (Fact Recall < 50%)",
+  false_refusal: "Từ chối nhầm câu có căn cứ",
+  missed_refusal: "Không từ chối câu ngoài phạm vi",
+  low_answer_overlap: "Độ khớp câu trả lời thấp (Token F1 < 30%)",
+  section_miss: "Không khớp mục tham chiếu",
+};
+
+function formatRagMetricVal(val, unit) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "N/A";
+  const num = Number(val);
+  if (unit === "ms") return `${num.toFixed(1)} ms`;
+  return `${(num * 100).toFixed(2)}%`;
+}
+
+function formatRagDelta(delta, unit) {
+  if (delta === null || delta === undefined || Number.isNaN(Number(delta))) {
+    return { text: "—", cls: "delta-flat", badgeCls: "", bigCls: "" };
+  }
+  const num = Number(delta);
+  if (Math.abs(num) < 1e-6) {
+    return { text: "0", cls: "delta-flat", badgeCls: "", bigCls: "" };
+  }
+  const isPos = num > 0;
+  const prefix = isPos ? "▲ +" : "▼ ";
+  const text = unit === "ms" ? `${prefix}${num.toFixed(1)} ms` : `${prefix}${(num * 100).toFixed(2)} pp`;
+  return {
+    text,
+    cls: isPos ? "delta-pos" : "delta-neg",
+    badgeCls: isPos ? "pos" : "neg",
+    bigCls: isPos ? "pos" : "neg",
+  };
+}
+
+function initRagEvalDashboard() {
+  const benchRagPanel = $("benchRagPanel");
+  const benchTrainPanel = $("benchTrainPanel");
+  const subtabBtns = Array.from(document.querySelectorAll(".bench-subtab-btn"));
+
+  const statusPill = $("ragEvalStatusPill");
+  const datasetSelect = $("ragDatasetSelect");
+  const quickDeviceFileBtn = $("ragQuickDeviceFileBtn");
+  const quickDeviceFileInput = $("ragQuickDeviceFileInput");
+  const deleteDatasetBtn = $("ragDeleteDatasetBtn");
+  const datasetSummary = $("ragDatasetSummary");
+  const profileSelect = $("ragProfileSelect");
+  const profileDesc = $("ragProfileDesc");
+  const topKSelect = $("ragTopKSelect");
+  const docScopeSelect = $("ragDocScopeSelect");
+  const docChecklist = $("ragDocChecklist");
+  const docCheckTools = $("ragDocCheckTools");
+  const selectEnabledDocsBtn = $("ragSelectEnabledDocsBtn");
+  const selectAllDocsBtn = $("ragSelectAllDocsBtn");
+  const benchmarkCorpusNote = $("ragBenchmarkCorpusNote");
+  const runEvalBtn = $("ragRunEvalBtn");
+  const runStatus = $("ragRunStatus");
+  const savedRunsList = $("ragSavedRunsList");
+  const savedRunsCount = $("ragSavedRunsCount");
+
+  const toggleAddDatasetBtn = $("ragToggleAddDatasetBtn");
+  const addDatasetCard = $("ragAddDatasetCard");
+  const closeAddDatasetBtn = $("ragCloseAddDatasetBtn");
+  const datasetFileInput = $("ragDatasetFileInput");
+  const uploadDatasetFileBtn = $("ragUploadDatasetFileBtn");
+  const fillSampleJsonBtn = $("ragFillSampleJsonBtn");
+  const fillSampleJsonlBtn = $("ragFillSampleJsonlBtn");
+  const newDsName = $("ragNewDsName");
+  const newDsDesc = $("ragNewDsDesc");
+  const newDsScope = $("ragNewDsScope");
+  const newDsText = $("ragNewDsText");
+  const addDsError = $("ragAddDsError");
+  const saveDatasetBtn = $("ragSaveDatasetBtn");
+  const saveAndRunBtn = $("ragSaveAndRunBtn");
+
+  const scrollGuideBtn = $("ragScrollGuideBtn");
+  const refreshMetaBtn = $("ragRefreshMetaBtn");
+  const resultsWrap = $("ragEvalResultsWrap");
+  const deepDiveWrap = $("ragDeepDiveWrap");
+  const fallbackAlert = $("ragFallbackAlert");
+  const table1Title = $("ragTable1Title");
+  const runHeaderMeta = $("ragRunHeaderMeta");
+  const runDurationBadge = $("ragRunDurationBadge");
+  const configsBox = $("ragConfigsBox");
+  const sharedDocsBox = $("ragSharedDocsBox");
+  const kpiGrid = $("ragKpiGrid");
+  const passCriteriaNote = $("ragPassCriteriaNote");
+  const deviceResultFileBadge = $("ragDeviceResultFileBadge");
+  const metricsTableBody = $("ragMetricsTableBody");
+  const bucketTableWrap = $("ragBucketTableWrap");
+  const refusalErrorBox = $("ragRefusalErrorBox");
+  const itemFilterBar = $("ragItemFilterBar");
+  const itemsTableBody = $("ragItemsTableBody");
+
+  const allSuiteMeta = $("ragAllSuiteMeta");
+  const allSuiteFileBadge = $("ragAllSuiteFileBadge");
+  const suiteSampleSelect = $("ragSuiteSampleSelect");
+  const runAllSuiteBtn = $("ragRunAllSuiteBtn");
+  const allSuiteStatus = $("ragAllSuiteStatus");
+  const allSuiteConfigStrip = $("ragAllSuiteConfigStrip");
+  const allSuiteEmpty = $("ragAllSuiteEmpty");
+  const allSuiteContent = $("ragAllSuiteContent");
+  const allMetricsTableBody = $("ragAllMetricsTableBody");
+  const allPerDatasetBody = $("ragAllPerDatasetBody");
+
+  const formatGuideCard = $("ragFormatGuideCard");
+  const formatGuideFields = $("ragFormatGuideFields");
+  const sampleJsonPre = $("ragSampleJsonPre");
+  const sampleJsonlPre = $("ragSampleJsonlPre");
+  const copySampleJsonBtn = $("ragCopySampleJsonBtn");
+  const copySampleJsonlBtn = $("ragCopySampleJsonlBtn");
+  const downloadSampleJsonBtn = $("ragDownloadSampleJsonBtn");
+  const downloadSampleJsonlBtn = $("ragDownloadSampleJsonlBtn");
+
+  const ragItemModal = $("ragItemModal");
+  const ragItemModalTitle = $("ragItemModalTitle");
+  const ragItemModalSub = $("ragItemModalSub");
+  const ragItemModalBody = $("ragItemModalBody");
+  const closeRagItemModalBtn = $("closeRagItemModalBtn");
+
+  if (!benchRagPanel || !datasetSelect) return;
+
+  function setBenchSubtab(tab) {
+    ragEvalState.subtab = tab === "train" ? "train" : "rag";
+    const isRag = ragEvalState.subtab === "rag";
+    benchRagPanel.classList.toggle("hidden", !isRag);
+    if (benchTrainPanel) benchTrainPanel.classList.toggle("hidden", isRag);
+    subtabBtns.forEach((b) => {
+      const act = b.getAttribute("data-bench-subtab") === ragEvalState.subtab;
+      b.classList.toggle("active", act);
+      b.setAttribute("aria-selected", String(act));
+    });
+    if (!isRag) fetchBenchmarkCompare();
+  }
+
+  subtabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => setBenchSubtab(btn.getAttribute("data-bench-subtab")));
+  });
+
+  function showAddError(msg) {
+    if (!addDsError) return;
+    if (!msg) {
+      addDsError.textContent = "";
+      addDsError.classList.add("hidden");
+    } else {
+      addDsError.textContent = msg;
+      addDsError.classList.remove("hidden");
+    }
+  }
+
+  function renderDocChecklist() {
+    if (!docChecklist || !docScopeSelect) return;
+    const isActiveKb = docScopeSelect.value === "active_kb";
+    docChecklist.classList.toggle("hidden", !isActiveKb);
+    if (docCheckTools) docCheckTools.classList.toggle("hidden", !isActiveKb);
+    if (benchmarkCorpusNote) benchmarkCorpusNote.classList.toggle("hidden", isActiveKb);
+    if (!isActiveKb) return;
+
+    const docs = state.documents || [];
+    if (docs.length === 0) {
+      docChecklist.innerHTML = `<div class="rag-empty-hint">Chưa có tài liệu nào trong Kho tài liệu. Hãy tải lên PDF/Word ở thanh bên trái hoặc chọn Corpus mẫu 5 tài liệu.</div>`;
+      return;
+    }
+
+    if (ragEvalState.selectedDocIds === null) {
+      ragEvalState.selectedDocIds = new Set(docs.filter((d) => d.enabled).map((d) => d.doc_id));
+      if (ragEvalState.selectedDocIds.size === 0) {
+        ragEvalState.selectedDocIds = new Set(docs.map((d) => d.doc_id));
+      }
+    } else {
+      const validIds = new Set(docs.map((d) => d.doc_id));
+      ragEvalState.selectedDocIds = new Set([...ragEvalState.selectedDocIds].filter((id) => validIds.has(id)));
+    }
+
+    docChecklist.innerHTML = "";
+    docs.forEach((doc) => {
+      const row = document.createElement("div");
+      row.className = "rag-doc-check-item";
+      const lbl = document.createElement("label");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = ragEvalState.selectedDocIds.has(doc.doc_id);
+      cb.addEventListener("change", () => {
+        if (cb.checked) ragEvalState.selectedDocIds.add(doc.doc_id);
+        else ragEvalState.selectedDocIds.delete(doc.doc_id);
+      });
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "rag-doc-check-name";
+      nameSpan.textContent = doc.name;
+      nameSpan.title = `${doc.name} (${doc.doc_id})`;
+      lbl.appendChild(cb);
+      lbl.appendChild(nameSpan);
+
+      const meta = document.createElement("span");
+      meta.className = "rag-doc-check-meta";
+      meta.textContent = `${doc.num_chunks} đoạn${doc.enabled ? " • bật" : ""}`;
+      row.appendChild(lbl);
+      row.appendChild(meta);
+      docChecklist.appendChild(row);
+    });
+  }
+
+  window._syncRagEvalDocChecklist = renderDocChecklist;
+
+  if (selectEnabledDocsBtn) {
+    selectEnabledDocsBtn.addEventListener("click", () => {
+      ragEvalState.selectedDocIds = new Set((state.documents || []).filter((d) => d.enabled).map((d) => d.doc_id));
+      renderDocChecklist();
+    });
+  }
+  if (selectAllDocsBtn) {
+    selectAllDocsBtn.addEventListener("click", () => {
+      ragEvalState.selectedDocIds = new Set((state.documents || []).map((d) => d.doc_id));
+      renderDocChecklist();
+    });
+  }
+  if (docScopeSelect) {
+    docScopeSelect.addEventListener("change", renderDocChecklist);
+  }
+
+  function renderDatasetSummary() {
+    const ds = ragEvalState.datasets.find((d) => d.dataset_id === datasetSelect.value);
+    if (!ds) {
+      datasetSummary.textContent = "Chưa có dataset nào được chọn.";
+      if (deleteDatasetBtn) deleteDatasetBtn.classList.add("hidden");
+      return;
+    }
+    if (deleteDatasetBtn) deleteDatasetBtn.classList.toggle("hidden", ds.source !== "custom");
+    const avail = ds.available_metrics || {};
+    const lc = ds.label_counts || {};
+    const pills = [
+      { k: "pass_rate", t: `Pass (${lc.pass_labeled || 0})` },
+      { k: "recall_at_5", t: `Recall@5/MRR/nDCG (${lc.retrieval_labeled || 0})` },
+      { k: "cross_doc_contamination_rate", t: `Trộn tài liệu (${lc.doc_labeled || 0})` },
+      { k: "token_f1", t: `F1/EM (${lc.answer_labeled || 0})` },
+      { k: "required_fact_recall", t: `Fact Recall (${lc.facts_labeled || 0})` },
+      { k: "refusal_precision", t: `Refusal P/R (${lc.refusal_positives || 0} OOS)` },
+      { k: "latency_p50_ms", t: `Latency p50/p95 (${ds.total_queries || 0})` },
+    ];
+    const pillsHtml = pills
+      .map((p) => `<span class="rag-metric-pill ${avail[p.k] ? "on" : ""}">${avail[p.k] ? "✓" : "N/A"} ${escapeHtml(p.t)}</span>`)
+      .join("");
+    datasetSummary.innerHTML = `
+      <div><strong>${escapeHtml(ds.name)}</strong> • ${ds.total_queries} câu hỏi (${escapeHtml((ds.format || "json").toUpperCase())}, ${ds.source === "builtin" ? "mẫu sẵn" : "thủ công"})</div>
+      ${ds.description ? `<div style="margin-top:2px;color:var(--text-muted);">${escapeHtml(ds.description)}</div>` : ""}
+      <div class="rag-metric-pills">${pillsHtml}</div>
+    `;
+  }
+
+  function renderProfileDesc() {
+    const p = ragEvalState.profiles.find((x) => x.id === profileSelect.value);
+    if (profileDesc) {
+      profileDesc.textContent = p ? p.description : "";
+    }
+  }
+
+  function renderFormatGuide() {
+    const g = ragEvalState.formatGuide;
+    if (!g) return;
+    if (formatGuideFields && Array.isArray(g.fields)) {
+      const rows = g.fields
+        .map((f) => {
+          const unlocks = (f.unlocks_metrics || []).length
+            ? f.unlocks_metrics.map((m) => `<code>${escapeHtml(m)}</code>`).join(", ")
+            : "<span style='color:var(--text-muted)'>Tùy chọn</span>";
+          const reqBadge = f.required
+            ? `<span class="kpi-status-badge ok">Bắt buộc</span>`
+            : `<span class="kpi-status-badge">Tùy chọn</span>`;
+          return `
+            <tr>
+              <td style="text-align:left;"><code>${escapeHtml(f.name)}</code></td>
+              <td style="text-align:left;">${escapeHtml(f.type)} • ${reqBadge}</td>
+              <td style="text-align:left;">${unlocks}</td>
+              <td style="text-align:left;font-family:var(--font-sans);">${escapeHtml(f.description)}</td>
+            </tr>
+          `;
+        })
+        .join("");
+      formatGuideFields.innerHTML = `
+        <table class="bench-table">
+          <thead>
+            <tr>
+              <th style="text-align:left;">Trường dữ liệu</th>
+              <th style="text-align:left;">Kiểu / Yêu cầu</th>
+              <th style="text-align:left;">Mở khóa chỉ số</th>
+              <th style="text-align:left;">Mô tả</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      `;
+    }
+    if (sampleJsonPre) sampleJsonPre.textContent = g.sample_json || "";
+    if (sampleJsonlPre) sampleJsonlPre.textContent = g.sample_jsonl || "";
+  }
+
+  function renderSavedRuns() {
+    const runs = ragEvalState.runs || [];
+    if (savedRunsCount) savedRunsCount.textContent = `${runs.length}`;
+    if (!savedRunsList) return;
+    if (runs.length === 0) {
+      savedRunsList.innerHTML = `<span class="rag-empty-inline">Chưa có phiên nào được lưu — bấm "Chạy đối chiếu" để tạo phiên đầu tiên.</span>`;
+      return;
+    }
+    savedRunsList.innerHTML = "";
+    runs.forEach((r) => {
+      const active = ragEvalState.activeRun && ragEvalState.activeRun.run_id === r.run_id;
+      const pill = document.createElement("div");
+      pill.className = "rag-run-pill" + (active ? " active" : "");
+      const h = r.headline || {};
+      const passStr =
+        h.baseline_pass_rate != null && h.improved_pass_rate != null
+          ? ` • ${(h.baseline_pass_rate * 100).toFixed(0)}%→${(h.improved_pass_rate * 100).toFixed(0)}%`
+          : "";
+      const txt = document.createElement("span");
+      txt.textContent = `${r.dataset_name || r.run_id} (${r.total_queries} câu${passStr})`;
+      pill.appendChild(txt);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "rag-run-pill-del";
+      delBtn.title = "Xóa phiên đã lưu này";
+      delBtn.textContent = "×";
+      delBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        try {
+          const res = await fetch(`/api/rag-eval/runs/${encodeURIComponent(r.run_id)}`, { method: "DELETE" });
+          if (res.ok) {
+            const d = await res.json();
+            ragEvalState.runs = d.runs || [];
+            if (ragEvalState.activeRun && ragEvalState.activeRun.run_id === r.run_id) {
+              ragEvalState.activeRun = null;
+              if (resultsWrap) resultsWrap.classList.add("hidden");
+              if (deepDiveWrap) deepDiveWrap.classList.add("hidden");
+            }
+            renderSavedRuns();
+            showToast("Đã xóa phiên đối chiếu.");
+          }
+        } catch (err) {
+          showToast(`Lỗi xóa phiên: ${err.message}`);
+        }
+      });
+      pill.appendChild(delBtn);
+      pill.addEventListener("click", () => loadSavedRun(r.run_id));
+      savedRunsList.appendChild(pill);
+    });
+  }
+
+  function openItemDetailModal(row) {
+    if (!ragItemModal || !ragItemModalBody) return;
+    if (ragItemModalTitle) ragItemModalTitle.textContent = `[${row.id}] Chi tiết đối chiếu Bản gốc vs Bản cải tiến`;
+    if (ragItemModalSub) {
+      const srLabel = row.should_refuse === true ? "Ngoài phạm vi (Phải từ chối)" : row.should_refuse === false ? "Có căn cứ trong tài liệu" : "Không có nhãn should_refuse";
+      ragItemModalSub.textContent = `${row.bucket ? `Nhóm: ${row.bucket} • ` : ""}${srLabel}`;
+    }
+
+    const renderSide = (title, cls, side) => {
+      const statusPill =
+        side.passed === true
+          ? `<span class="rag-outcome-pill pass">ĐẠT</span>`
+          : side.passed === false
+            ? `<span class="rag-outcome-pill fail">CHƯA ĐẠT (${escapeHtml(RAG_ERROR_LABELS[side.error_type] || side.error_type || "lỗi")})</span>`
+            : `<span class="rag-outcome-pill unlabeled">Chưa có nhãn chấm</span>`;
+      const cits = (side.citations || [])
+        .map((c, idx) => `<li>[${idx + 1}] <strong>${escapeHtml(c.doc_name || c.doc_id)}</strong> — ${escapeHtml(c.section || "Tổng quan")}</li>`)
+        .join("");
+      const factsInfo =
+        side.required_fact_recall != null
+          ? `<div class="rag-cell-sub">Fact Recall: <strong>${(side.required_fact_recall * 100).toFixed(1)}%</strong>${(side.missing_facts || []).length ? ` • Thiếu: ${escapeHtml(side.missing_facts.join(", "))}` : ""}</div>`
+          : "";
+      return `
+        <div class="rag-compare-pane ${cls}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong>${escapeHtml(title)}</strong>
+            ${statusPill}
+          </div>
+          <div class="rag-cell-sub">
+            Chế độ: <code>${escapeHtml(side.retrieval_mode || "—")}</code> • Trễ: <strong>${side.latency_ms} ms</strong> • Từ chối: ${side.refused ? "Có" : "Không"}
+            ${side.recall_at_5 != null ? ` • Recall@5: ${(side.recall_at_5 * 100).toFixed(0)}%` : ""}
+            ${side.contaminated != null ? ` • Trộn TL: ${side.contaminated ? "Có" : "Không"}` : ""}
+            ${side.token_f1 != null ? ` • F1: ${(side.token_f1 * 100).toFixed(1)}%` : ""}
+          </div>
+          ${factsInfo}
+          <div class="rag-answer-box">${escapeHtml(side.answer || "(Trống)")}</div>
+          <div class="rag-cell-sub"><strong>Trích dẫn (${(side.citations || []).length}):</strong>${cits ? `<ul style="margin:4px 0 0 16px;padding:0;">${cits}</ul>` : " Không có"}</div>
+        </div>
+      `;
+    };
+
+    const goldMeta = [];
+    if ((row.gold_doc_names || []).length || (row.gold_doc_ids || []).length) {
+      goldMeta.push(`<div><strong>Tài liệu chuẩn:</strong> <code>${escapeHtml([...(row.gold_doc_names || []), ...(row.gold_doc_ids || [])].join(", "))}</code></div>`);
+    }
+    if ((row.required_facts || []).length) {
+      goldMeta.push(`<div><strong>Required Facts:</strong> ${row.required_facts.map((f) => `<code>${escapeHtml(f)}</code>`).join(", ")}</div>`);
+    }
+    if (row.gold_answer) {
+      goldMeta.push(`<div><strong>Câu trả lời chuẩn (gold_answer):</strong> ${escapeHtml(row.gold_answer)}</div>`);
+    }
+
+    ragItemModalBody.innerHTML = `
+      <div class="rag-ds-summary">
+        <div><strong>Câu hỏi:</strong> ${escapeHtml(row.query)}</div>
+        ${goldMeta.join("")}
+      </div>
+      <div class="rag-compare-cols">
+        ${renderSide("Bản gốc (Baseline)", "base", row.baseline || {})}
+        ${renderSide("Bản cải tiến (Improved)", "imp", row.improved || {})}
+      </div>
+    `;
+    ragItemModal.classList.remove("hidden");
+  }
+
+  if (closeRagItemModalBtn && ragItemModal) {
+    closeRagItemModalBtn.addEventListener("click", () => ragItemModal.classList.add("hidden"));
+    ragItemModal.addEventListener("click", (e) => {
+      if (e.target === ragItemModal) ragItemModal.classList.add("hidden");
+    });
+  }
+
+  function renderRunItems(run) {
+    if (!itemsTableBody) return;
+    const allItems = run.items || [];
+    const filt = ragEvalState.itemFilter || "all";
+    const filtered = allItems.filter((it) => {
+      if (filt === "improved_win") return it.outcome_diff === "improved_win";
+      if (filt === "baseline_win") return it.outcome_diff === "baseline_win";
+      if (filt === "errors") return it.baseline?.passed === false || it.improved?.passed === false;
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      itemsTableBody.innerHTML = `<tr><td colspan="5" class="bench-empty-cell">Không có câu hỏi nào khớp bộ lọc hiện tại.</td></tr>`;
+      return;
+    }
+
+    const renderCompactSide = (s) => {
+      const pill =
+        s.passed === true
+          ? `<span class="rag-outcome-pill pass">ĐẠT</span>`
+          : s.passed === false
+            ? `<span class="rag-outcome-pill fail">LỖI</span>`
+            : `<span class="rag-outcome-pill unlabeled">${s.refused ? "Từ chối" : "Đã trả lời"}</span>`;
+      const parts = [`${s.latency_ms} ms`];
+      if (s.recall_at_5 != null) parts.push(`R@5 ${(s.recall_at_5 * 100).toFixed(0)}%`);
+      if (s.required_fact_recall != null) parts.push(`Fact ${(s.required_fact_recall * 100).toFixed(0)}%`);
+      if (s.contaminated === true) parts.push("Trộn TL!");
+      if (s.error_type) parts.push(RAG_ERROR_LABELS[s.error_type] || s.error_type);
+      return `${pill}<div class="rag-cell-sub">${escapeHtml(parts.join(" • "))}</div>`;
+    };
+
+    itemsTableBody.innerHTML = "";
+    filtered.forEach((row) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td><code>${escapeHtml(row.id)}</code></td>
+        <td class="rag-cell-query">
+          <div>${escapeHtml(row.query)}</div>
+          ${row.bucket ? `<span class="rag-bucket-tag">${escapeHtml(row.bucket)}</span>` : ""}
+          ${row.should_refuse === true ? `<span class="rag-bucket-tag">OOS (phải từ chối)</span>` : ""}
+        </td>
+        <td>${renderCompactSide(row.baseline || {})}</td>
+        <td>${renderCompactSide(row.improved || {})}</td>
+        <td><button type="button" class="mini-action-btn primary rag-item-detail-btn">Xem chi tiết</button></td>
+      `;
+      tr.querySelector(".rag-item-detail-btn")?.addEventListener("click", () => openItemDetailModal(row));
+      itemsTableBody.appendChild(tr);
+    });
+  }
+
+  function buildVisualMetricRows(metricsObj, totalCount) {
+    return RAG_METRIC_META.map((meta) => {
+      const entry = metricsObj[meta.key] || {
+        applicable: false,
+        labeled_count: 0,
+        total_count: totalCount || 0,
+        reason: "Thiếu nhãn chuẩn tương ứng",
+      };
+      if (!entry.applicable) {
+        return `
+          <tr>
+            <td class="rag-metric-name-cell">
+              <div class="rag-metric-title">${escapeHtml(meta.label)}</div>
+              <div class="rag-metric-explain">${escapeHtml(meta.desc || "")}</div>
+            </td>
+            <td style="text-align:left;">
+              <span class="rag-na-tag">N/A — Không tính</span>
+              <span class="rag-na-reason">${escapeHtml(entry.reason || "Thiếu nhãn chuẩn tương ứng")}</span>
+            </td>
+            <td>0/${entry.total_count || 0}</td>
+            <td><span class="rag-delta-pill delta-flat">—</span></td>
+          </tr>
+        `;
+      }
+      const bVal = Number(entry.baseline || 0);
+      const iVal = Number(entry.improved || 0);
+      let bPct = 0;
+      let iPct = 0;
+      if (meta.unit === "ms") {
+        const mx = Math.max(bVal, iVal, 1);
+        bPct = Math.min(100, (bVal / mx) * 100);
+        iPct = Math.min(100, (iVal / mx) * 100);
+      } else {
+        bPct = Math.max(0, Math.min(100, bVal * 100));
+        iPct = Math.max(0, Math.min(100, iVal * 100));
+      }
+      const dObj = formatRagDelta(entry.delta, meta.unit);
+      return `
+        <tr>
+          <td class="rag-metric-name-cell">
+            <div class="rag-metric-title">${escapeHtml(meta.label)}</div>
+            <div class="rag-metric-explain">${escapeHtml(meta.desc || "")}</div>
+          </td>
+          <td>
+            <div class="rag-bar-compare">
+              <div class="rag-bar-line">
+                <span class="rag-bar-tag">Bản gốc</span>
+                <div class="rag-mini-track"><div class="rag-mini-fill base" style="width:${bPct.toFixed(1)}%"></div></div>
+                <span class="rag-bar-num">${escapeHtml(formatRagMetricVal(entry.baseline, meta.unit))}</span>
+              </div>
+              <div class="rag-bar-line">
+                <span class="rag-bar-tag">Cải tiến</span>
+                <div class="rag-mini-track"><div class="rag-mini-fill imp" style="width:${iPct.toFixed(1)}%"></div></div>
+                <span class="rag-bar-num">${escapeHtml(formatRagMetricVal(entry.improved, meta.unit))}</span>
+              </div>
+            </div>
+          </td>
+          <td>${entry.labeled_count}/${entry.total_count}</td>
+          <td><span class="rag-delta-pill ${dObj.cls}">${escapeHtml(dObj.text)}</span></td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  function renderRunReport(run) {
+    if (!run || !resultsWrap) return;
+    ragEvalState.activeRun = run;
+    resultsWrap.classList.remove("hidden");
+    if (deepDiveWrap) deepDiveWrap.classList.remove("hidden");
+
+    const ds = run.dataset || {};
+    const prof = run.profile || {};
+    if (table1Title) {
+      table1Title.textContent = `So sánh trên: ${ds.name || "Dataset đã chọn"} (${ds.total_queries || 0} câu)`;
+    }
+    if (runHeaderMeta) {
+      const when = run.created_at ? new Date(run.created_at).toLocaleString("vi-VN") : "";
+      runHeaderMeta.textContent = `Chế độ: ${prof.short_name || prof.id || "—"} • ${(run.documents || []).length} tài liệu dùng chung • Đo lúc ${when}`;
+    }
+    if (runDurationBadge) {
+      runDurationBadge.textContent = `Thời gian đo: ${run.duration_sec ?? 0}s`;
+    }
+
+    // Friendly plain-Vietnamese fallback notice if checkpoint is missing
+    if (fallbackAlert) {
+      const ic = run.configs?.improved || {};
+      if (ic.embed_fallback_reason || ic.heads_fallback_reason) {
+        fallbackAlert.classList.remove("hidden");
+        fallbackAlert.innerHTML =
+          `<strong>Lưu ý trạng thái mô hình:</strong> Máy hiện chưa có tệp checkpoint <code>checkpoints/struct_hope_sft/best.pt</code> nên Bản cải tiến đang chạy ở chế độ <strong>Hybrid RRF 4 kênh + luật kiểm chứng</strong> (chưa bật Struct-HOPE embedding và Head 2/3). Sau khi huấn luyện xong <code>best.pt</code>, nhấn <strong>Chạy đối chiếu</strong> để đo đầy đủ sức mạnh của Bản cải tiến.`;
+      } else {
+        fallbackAlert.classList.add("hidden");
+      }
+    }
+
+    // 1. Explicit two configs side-by-side (inside Technical Accordion)
+    const renderCfgCard = (cls, cfg) => {
+      const warnLines = [];
+      if (cfg.embed_fallback_reason) warnLines.push(`Fallback embedding: ${cfg.embed_fallback_reason}`);
+      if (cfg.heads_fallback_reason) warnLines.push(`Fallback Head 2/3: ${cfg.heads_fallback_reason}`);
+      const fbWarn = warnLines.length
+        ? `<div class="rag-na-reason" style="color:#f59e0b;">${warnLines.map((w) => escapeHtml(w)).join("<br/>")}</div>`
+        : "";
+      return `
+        <div class="rag-cfg-card ${cls}">
+          <div class="rag-cfg-title">${escapeHtml(cfg.label || cls)}</div>
+          <div class="rag-cfg-kv">
+            <span class="rag-cfg-k">Embed Backend</span><span class="rag-cfg-v">${escapeHtml(cfg.actual_embed_backend)} (${escapeHtml(cfg.embed_device)})</span>
+            <span class="rag-cfg-k">Embed Model</span><span class="rag-cfg-v">${escapeHtml(cfg.embed_model)}</span>
+            <span class="rag-cfg-k">Retrieval Engine</span><span class="rag-cfg-v">${escapeHtml(cfg.retrieval_engine)}</span>
+            <span class="rag-cfg-k">Section Routing</span><span class="rag-cfg-v">${cfg.section_routing ? "BẬT (Small-to-Big)" : "TẮT"}</span>
+            <span class="rag-cfg-k">Out-of-Scope Guard</span><span class="rag-cfg-v">${cfg.out_of_scope_guard ? "BẬT" : "TẮT"}</span>
+            <span class="rag-cfg-k">Head 2 (Structure)</span><span class="rag-cfg-v">${cfg.use_head2_active ? "BẬT (active)" : cfg.use_head2_requested ? "Yêu cầu bật (thiếu ckpt)" : "TẮT"}</span>
+            <span class="rag-cfg-k">Head 3 (Rerank/Refusal)</span><span class="rag-cfg-v">${cfg.use_head3_active ? "BẬT (active)" : cfg.use_head3_requested ? "Yêu cầu bật (thiếu ckpt)" : "TẮT"}</span>
+            <span class="rag-cfg-k">Vector Store / Top-K</span><span class="rag-cfg-v">${escapeHtml(cfg.vector_store_backend)} • Top-${cfg.top_k} • Init ${cfg.setup_ms} ms</span>
+          </div>
+          ${fbWarn}
+        </div>
+      `;
+    };
+    if (configsBox && run.configs) {
+      configsBox.innerHTML =
+        renderCfgCard("base", run.configs.baseline || {}) +
+        renderCfgCard("imp", run.configs.improved || {});
+    }
+    if (sharedDocsBox) {
+      const docs = run.documents || [];
+      const docChips = docs.map((d) => `<code>${escapeHtml(d.name)}</code> (${d.num_chunks} đoạn)`).join(" • ");
+      sharedDocsBox.innerHTML = `<strong>Tập tài liệu chung (${docs.length} tài liệu):</strong> ${docChips || "—"}`;
+    }
+
+    // 2. Headline 4 Visual KPI Cards with Dual Mini Bars
+    const m = run.metrics || {};
+    if (kpiGrid) {
+      const kpiCardHtml = (cls, title, subtitle, metricKey, unit, fallbackNote) => {
+        const entry = m[metricKey] || {};
+        if (!entry.applicable) {
+          return `
+            <article class="kpi-card ${cls}">
+              <div class="kpi-top"><span class="kpi-label">${escapeHtml(title)}</span><span class="kpi-status-badge">N/A</span></div>
+              <div class="kpi-big">N/A</div>
+              <div class="kpi-meta">${escapeHtml(entry.reason || fallbackNote)}</div>
+              <div class="kpi-foot">${escapeHtml(subtitle)}</div>
+            </article>
+          `;
+        }
+        const dObj = formatRagDelta(entry.delta, unit);
+        const bVal = Number(entry.baseline || 0);
+        const iVal = Number(entry.improved || 0);
+        const bW = unit === "ms" ? Math.min(100, (bVal / Math.max(bVal, iVal, 1)) * 100) : Math.min(100, bVal * 100);
+        const iW = unit === "ms" ? Math.min(100, (iVal / Math.max(bVal, iVal, 1)) * 100) : Math.min(100, iVal * 100);
+        return `
+          <article class="kpi-card ${cls}">
+            <div class="kpi-top">
+              <span class="kpi-label">${escapeHtml(title)}</span>
+              <span class="kpi-status-badge ${dObj.badgeCls}">${escapeHtml(dObj.text)}</span>
+            </div>
+            <div class="kpi-big ${dObj.bigCls}">${escapeHtml(formatRagMetricVal(entry.improved, unit))}</div>
+            <div class="rag-kpi-bars">
+              <div class="rag-kpi-bar-row">
+                <span class="rag-kpi-bar-lbl">Bản gốc</span>
+                <div class="rag-mini-track"><div class="rag-mini-fill base" style="width:${bW.toFixed(1)}%"></div></div>
+                <span class="rag-kpi-bar-val">${escapeHtml(formatRagMetricVal(entry.baseline, unit))}</span>
+              </div>
+              <div class="rag-kpi-bar-row">
+                <span class="rag-kpi-bar-lbl">Cải tiến</span>
+                <div class="rag-mini-track"><div class="rag-mini-fill imp" style="width:${iW.toFixed(1)}%"></div></div>
+                <span class="rag-kpi-bar-val">${escapeHtml(formatRagMetricVal(entry.improved, unit))}</span>
+              </div>
+            </div>
+            <div class="kpi-foot">${escapeHtml(subtitle)} (${entry.labeled_count}/${entry.total_count} câu)</div>
+          </article>
+        `;
+      };
+      kpiGrid.innerHTML =
+        kpiCardHtml("kpi-struct", "Tỷ lệ trả lời đạt (Pass)", "Đúng nguồn & đủ ý chính", "pass_rate", "pct", "Thiếu nhãn chuẩn") +
+        kpiCardHtml("kpi-delta", "Tìm đúng tài liệu (Recall@5)", "Có tài liệu gốc trong Top 5", "recall_at_5", "pct", "Thiếu nhãn tài liệu") +
+        kpiCardHtml("kpi-baseline", "Đủ ý chính (Fact Recall)", "Nêu đủ dữ kiện bắt buộc", "required_fact_recall", "pct", "Thiếu required_facts") +
+        kpiCardHtml("kpi-vram", "Tốc độ phản hồi (p50)", "Thời gian trả lời trung vị", "latency_p50_ms", "ms", "Không có dữ liệu");
+    }
+
+    // 3. Full 12-row Visual Bar Table (Bảng 1 — Selected / Device Dataset)
+    if (passCriteriaNote) {
+      passCriteriaNote.textContent = run.pass_criteria ? `Quy tắc chấm Đạt: ${run.pass_criteria}` : "";
+    }
+    if (deviceResultFileBadge) {
+      const rf = run.result_file || (run.run_id ? `webapp/data/rag_eval/runs/${run.run_id}.json` : "—");
+      deviceResultFileBadge.textContent = `File: ${rf}`;
+    }
+    if (metricsTableBody) {
+      metricsTableBody.innerHTML = buildVisualMetricRows(m, ds.total_queries || 0);
+    }
+
+    // 4. Bucket Breakdown Table
+    if (bucketTableWrap) {
+      const buckets = run.by_bucket || [];
+      if (buckets.length === 0) {
+        bucketTableWrap.innerHTML = `<div class="rag-empty-hint">Dataset không có trường <code>bucket</code> hoặc chưa có nhãn chấm Pass Rate.</div>`;
+      } else {
+        const bRows = buckets
+          .map((b) => {
+            const diff =
+              b.baseline_pass_rate != null && b.improved_pass_rate != null
+                ? b.improved_pass_rate - b.baseline_pass_rate
+                : null;
+            const dObj = formatRagDelta(diff, "pct");
+            return `
+              <tr>
+                <td>${escapeHtml(b.bucket)}</td>
+                <td>${b.n}</td>
+                <td>${escapeHtml(formatRagMetricVal(b.baseline_pass_rate, "pct"))}</td>
+                <td><strong>${escapeHtml(formatRagMetricVal(b.improved_pass_rate, "pct"))}</strong></td>
+                <td class="${dObj.cls}">${escapeHtml(dObj.text)}</td>
+              </tr>
+            `;
+          })
+          .join("");
+        bucketTableWrap.innerHTML = `
+          <table class="bench-table">
+            <thead><tr><th>Nhóm (Bucket)</th><th>Số câu</th><th>Bản gốc</th><th>Bản cải tiến</th><th>Δ</th></tr></thead>
+            <tbody>${bRows}</tbody>
+          </table>
+        `;
+      }
+    }
+
+    // 5. Refusal Confusion Matrix + Error Breakdown
+    if (refusalErrorBox) {
+      const rb = run.refusal_counts?.baseline || {};
+      const ri = run.refusal_counts?.improved || {};
+      const eb = run.error_counts?.baseline || {};
+      const ei = run.error_counts?.improved || {};
+      const allErrKeys = [...new Set([...Object.keys(eb), ...Object.keys(ei)])].sort();
+
+      const refusalHtml =
+        (rb.labeled || 0) > 0
+          ? `
+            <div class="ablation-item">
+              <div class="ablation-top">
+                <span class="ablation-name">Ma trận Từ chối (should_refuse • ${rb.labeled} câu có nhãn)</span>
+                <span class="kpi-status-badge ok">TP / FP / FN / TN</span>
+              </div>
+              <div class="eval-mini-grid">
+                <div class="eval-mini-cell">
+                  <div class="eval-mini-lbl">Bản gốc (Baseline)</div>
+                  <div class="eval-mini-val">TP=${rb.tp ?? 0} • FP=${rb.fp ?? 0} • FN=${rb.fn ?? 0} • TN=${rb.tn ?? 0}</div>
+                </div>
+                <div class="eval-mini-cell">
+                  <div class="eval-mini-lbl">Bản cải tiến (Improved)</div>
+                  <div class="eval-mini-val">TP=${ri.tp ?? 0} • FP=${ri.fp ?? 0} • FN=${ri.fn ?? 0} • TN=${ri.tn ?? 0}</div>
+                </div>
+              </div>
+            </div>
+          `
+          : `
+            <div class="ablation-item">
+              <div class="ablation-top"><span class="ablation-name">Ma trận Từ chối</span><span class="kpi-status-badge">N/A</span></div>
+              <div class="ablation-desc">Dataset không có nhãn <code>should_refuse</code>.</div>
+            </div>
+          `;
+
+      const errHtml =
+        allErrKeys.length > 0
+          ? `
+            <div class="ablation-item">
+              <div class="ablation-top"><span class="ablation-name">Phân loại lỗi (Bản gốc → Bản cải tiến)</span></div>
+              <div class="eval-mini-grid">
+                ${allErrKeys
+                  .map((k) => {
+                    const diff = (ei[k] || 0) - (eb[k] || 0);
+                    const cls = diff > 0 ? "delta-pos" : diff < 0 ? "delta-neg" : "delta-flat";
+                    const diffTag = diff > 0 ? ` (▲ +${diff})` : diff < 0 ? ` (▼ ${diff})` : " (0)";
+                    return `
+                  <div class="eval-mini-cell">
+                    <div class="eval-mini-lbl">${escapeHtml(RAG_ERROR_LABELS[k] || k)}</div>
+                    <div class="eval-mini-val ${cls}">${eb[k] || 0} → ${ei[k] || 0}${diffTag}</div>
+                  </div>`;
+                  })
+                  .join("")}
+              </div>
+            </div>
+          `
+          : `
+            <div class="ablation-item">
+              <div class="ablation-top"><span class="ablation-name">Phân loại lỗi</span><span class="kpi-status-badge ok">0 lỗi</span></div>
+              <div class="ablation-desc">Không ghi nhận lỗi nào trên các câu có nhãn chuẩn.</div>
+            </div>
+          `;
+
+      refusalErrorBox.innerHTML = refusalHtml + errHtml;
+    }
+
+    // 6. Per-item comparison table
+    renderRunItems(run);
+    renderSavedRuns();
+  }
+
+  function renderAllDatasetsSuite(suite) {
+    if (!allSuiteEmpty || !allSuiteContent) return;
+    if (!suite || !suite.aggregate_metrics) {
+      allSuiteEmpty.classList.remove("hidden");
+      allSuiteContent.classList.add("hidden");
+      if (allSuiteConfigStrip) allSuiteConfigStrip.classList.add("hidden");
+      if (allSuiteMeta) {
+        allSuiteMeta.textContent = "Chưa có file kết quả được ghi nhận trên đĩa. Nhấn nút chạy để đo thực tế (0% dữ liệu ảo).";
+      }
+      return;
+    }
+
+    allSuiteEmpty.classList.add("hidden");
+    allSuiteContent.classList.remove("hidden");
+    const when = suite.created_at ? new Date(suite.created_at).toLocaleString("vi-VN") : "";
+    if (allSuiteFileBadge) {
+      allSuiteFileBadge.textContent = `Nguồn file: ${suite.result_file || "results/rag_all_datasets_comparison.json"}`;
+    }
+    if (allSuiteMeta) {
+      allSuiteMeta.textContent =
+        `${suite.dataset_count || 0} tập dataset • Đã đo thực tế ${suite.total_evaluated_queries || 0} / ${suite.total_source_rows || 0} câu • ` +
+        `${suite.total_documents || 0} tài liệu • Profile: ${suite.profile?.short_name || suite.profile?.id || "—"} • Ghi lúc ${when} (${suite.duration_sec ?? 0}s)`;
+    }
+
+    if (allSuiteConfigStrip && suite.configs) {
+      const bc = suite.configs.baseline || {};
+      const ic = suite.configs.improved || {};
+      const fbParts = [];
+      if (ic.embed_fallback_reason) fbParts.push(`Embed fallback: ${ic.embed_fallback_reason}`);
+      if (ic.heads_fallback_reason) fbParts.push(`Head 2/3: ${ic.heads_fallback_reason}`);
+      allSuiteConfigStrip.classList.remove("hidden");
+      allSuiteConfigStrip.innerHTML =
+        `<strong>Bản gốc:</strong> <code>${escapeHtml(bc.actual_embed_backend || "hash")}</code> + ${escapeHtml(bc.retrieval_engine || "legacy")} ` +
+        `&nbsp;|&nbsp; <strong>Bản cải tiến:</strong> <code>${escapeHtml(ic.actual_embed_backend || "hash")}</code> + ${escapeHtml(ic.retrieval_engine || "hybrid")} ` +
+        `(Head2=${ic.use_head2_active ? "ON" : "OFF"}, Head3=${ic.use_head3_active ? "ON" : "OFF"})` +
+        (fbParts.length ? `<div class="rag-na-reason" style="color:#f59e0b;margin-top:4px;">${escapeHtml(fbParts.join(" • "))}</div>` : "");
+    }
+
+    // 2A: Pooled Micro-Average Visual Dual-Bar Table
+    const aggM = suite.aggregate_metrics || {};
+    if (allMetricsTableBody) {
+      allMetricsTableBody.innerHTML = buildVisualMetricRows(aggM, suite.total_evaluated_queries || 0);
+    }
+
+    // 2B: Per-Dataset Breakdown Table (with visual pass rate mini bars & green/red pills)
+    if (allPerDatasetBody) {
+      const dsList = suite.per_dataset || [];
+      if (dsList.length === 0) {
+        allPerDatasetBody.innerHTML = `<tr><td colspan="8" class="bench-empty-cell">Không có tập dataset nào trong file kết quả.</td></tr>`;
+      } else {
+        allPerDatasetBody.innerHTML = dsList
+          .map((d) => {
+            const dm = d.metrics || {};
+            const pEntry = dm.pass_rate || {};
+            const pDelta = formatRagDelta(pEntry.delta, "pct");
+            const r5 = dm.recall_at_5 || {};
+            const cont = dm.cross_doc_contamination_rate || {};
+            const fact = dm.required_fact_recall || {};
+            const lat = dm.latency_p50_ms || {};
+            const fmtPair = (e, u) =>
+              e.applicable
+                ? `${formatRagMetricVal(e.baseline, u)} → <strong>${formatRagMetricVal(e.improved, u)}</strong>`
+                : `<span class="rag-na-tag">N/A</span>`;
+            const bp = pEntry.applicable ? Math.min(100, Number(pEntry.baseline || 0) * 100) : 0;
+            const ip = pEntry.applicable ? Math.min(100, Number(pEntry.improved || 0) * 100) : 0;
+            const passBarHtml = pEntry.applicable
+              ? `
+                <div class="rag-bar-compare" style="min-width:170px;">
+                  <div class="rag-bar-line" style="grid-template-columns:46px 1fr 54px;">
+                    <span class="rag-bar-tag">Gốc</span>
+                    <div class="rag-mini-track"><div class="rag-mini-fill base" style="width:${bp.toFixed(1)}%"></div></div>
+                    <span class="rag-bar-num">${escapeHtml(formatRagMetricVal(pEntry.baseline, "pct"))}</span>
+                  </div>
+                  <div class="rag-bar-line" style="grid-template-columns:46px 1fr 54px;">
+                    <span class="rag-bar-tag">Cải tiến</span>
+                    <div class="rag-mini-track"><div class="rag-mini-fill imp" style="width:${ip.toFixed(1)}%"></div></div>
+                    <span class="rag-bar-num">${escapeHtml(formatRagMetricVal(pEntry.improved, "pct"))}</span>
+                  </div>
+                </div>
+              `
+              : `<span class="rag-na-tag">N/A</span>`;
+            return `
+              <tr>
+                <td>
+                  <div><strong>${escapeHtml(d.name)}</strong></div>
+                  <div class="rag-cell-sub"><code>${escapeHtml(d.source_file)}</code> • ${d.doc_count} TL</div>
+                </td>
+                <td>${d.evaluated_queries} / ${d.source_total_rows}</td>
+                <td>${passBarHtml}</td>
+                <td><span class="rag-delta-pill ${pDelta.cls}">${escapeHtml(pDelta.text)}</span></td>
+                <td>${fmtPair(r5, "pct")}</td>
+                <td>${fmtPair(cont, "pct")}</td>
+                <td>${fmtPair(fact, "pct")}</td>
+                <td>${fmtPair(lat, "ms")}</td>
+              </tr>
+            `;
+          })
+          .join("");
+      }
+    }
+  }
+
+  async function executeAllDatasetsSuite() {
+    if (ragEvalState.isRunning) return;
+    ragEvalState.isRunning = true;
+    if (runAllSuiteBtn) runAllSuiteBtn.disabled = true;
+    if (runEvalBtn) runEvalBtn.disabled = true;
+    if (allSuiteStatus) {
+      allSuiteStatus.classList.remove("hidden");
+      allSuiteStatus.textContent = "Đang chạy đối chiếu thật trên TẤT CẢ các tập dataset trong code và ghi ra results/rag_all_datasets_comparison.json...";
+    }
+    try {
+      const res = await fetch("/api/rag-eval/suite/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          profile_id: profileSelect ? profileSelect.value : "full_architecture",
+          max_per_large_dataset: suiteSampleSelect ? Number(suiteSampleSelect.value) : 60,
+          top_k: topKSelect ? Number(topKSelect.value) || 5 : 5,
+          seed: 42,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      renderAllDatasetsSuite(data.suite);
+      if (allSuiteStatus) {
+        allSuiteStatus.textContent = `Đã đo xong ${data.suite.total_evaluated_queries} câu trên ${data.suite.dataset_count} tập dataset trong ${data.suite.duration_sec}s và ghi vào ${data.suite.result_file}.`;
+      }
+      showToast("Đã chạy xong và ghi nhận kết quả tổng hợp tất cả dataset!");
+    } catch (err) {
+      if (allSuiteStatus) {
+        allSuiteStatus.classList.remove("hidden");
+        allSuiteStatus.textContent = `Lỗi chạy tổng hợp: ${err.message}`;
+      }
+      showToast(err.message || "Lỗi chạy tổng hợp tất cả dataset.");
+    } finally {
+      ragEvalState.isRunning = false;
+      if (runAllSuiteBtn) runAllSuiteBtn.disabled = false;
+      if (runEvalBtn) runEvalBtn.disabled = false;
+    }
+  }
+
+  if (runAllSuiteBtn) runAllSuiteBtn.addEventListener("click", executeAllDatasetsSuite);
+
+  if (quickDeviceFileBtn && quickDeviceFileInput) {
+    quickDeviceFileBtn.addEventListener("click", () => quickDeviceFileInput.click());
+    quickDeviceFileInput.addEventListener("change", async () => {
+      const f = quickDeviceFileInput.files && quickDeviceFileInput.files[0];
+      if (!f) return;
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        fd.append("name", f.name.replace(/\.(jsonl|json|ndjson|txt)$/i, ""));
+        fd.append("default_doc_scope", docScopeSelect ? docScopeSelect.value : "active_kb");
+        const res = await fetch("/api/rag-eval/datasets/upload", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Không thể nạp tệp dataset từ thiết bị.");
+        await refreshRagEvalMeta(false);
+        if (data.dataset && data.dataset.dataset_id) {
+          datasetSelect.value = data.dataset.dataset_id;
+          renderDatasetSummary();
+          renderDocChecklist();
+        }
+        showToast(`Đã nạp dataset từ thiết bị: ${f.name} (${data.dataset.total_queries} câu). Nhấn 'Chạy đối chiếu' để đo.`);
+      } catch (err) {
+        showToast(err.message || "Lỗi đọc tệp dataset từ thiết bị.");
+      } finally {
+        quickDeviceFileInput.value = "";
+      }
+    });
+  }
+
+  async function loadSavedRun(runId) {
+    try {
+      const res = await fetch(`/api/rag-eval/runs/${encodeURIComponent(runId)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.run) renderRunReport(data.run);
+    } catch (err) {
+      showToast(`Không tải được phiên đối chiếu: ${err.message}`);
+    }
+  }
+
+  async function refreshRagEvalMeta(keepSelectedId = true) {
+    try {
+      const prevDsId = keepSelectedId ? datasetSelect.value : null;
+      const prevProfId = profileSelect.value;
+      const res = await fetch("/api/rag-eval/meta");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+
+      ragEvalState.profiles = data.profiles || [];
+      ragEvalState.formatGuide = data.format_guide || null;
+      ragEvalState.datasets = data.datasets || [];
+      ragEvalState.runs = data.runs || [];
+
+      datasetSelect.innerHTML = ragEvalState.datasets
+        .map(
+          (d) =>
+            `<option value="${escapeHtml(d.dataset_id)}">${escapeHtml(d.name)} (${d.total_queries} câu${d.source === "custom" ? " • thủ công" : ""})</option>`
+        )
+        .join("");
+      if (prevDsId && ragEvalState.datasets.some((d) => d.dataset_id === prevDsId)) {
+        datasetSelect.value = prevDsId;
+      }
+
+      profileSelect.innerHTML = ragEvalState.profiles
+        .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
+        .join("");
+      if (prevProfId && ragEvalState.profiles.some((p) => p.id === prevProfId)) {
+        profileSelect.value = prevProfId;
+      }
+
+      const curDs = ragEvalState.datasets.find((d) => d.dataset_id === datasetSelect.value);
+      if (curDs && !prevDsId && curDs.default_doc_scope && docScopeSelect) {
+        docScopeSelect.value = curDs.default_doc_scope;
+      }
+
+      renderDatasetSummary();
+      renderProfileDesc();
+      renderDocChecklist();
+      renderFormatGuide();
+      renderSavedRuns();
+      renderAllDatasetsSuite(data.all_datasets_suite || null);
+
+      if (!ragEvalState.activeRun && ragEvalState.runs.length > 0) {
+        loadSavedRun(ragEvalState.runs[0].run_id);
+      }
+      if (statusPill) {
+        statusPill.textContent = `${ragEvalState.datasets.length} dataset • ${ragEvalState.runs.length} phiên đã lưu`;
+      }
+    } catch (err) {
+      if (statusPill) statusPill.textContent = `Lỗi tải RAG Eval: ${err.message}`;
+    }
+  }
+
+  window._refreshRagEvalMeta = () => refreshRagEvalMeta(true);
+
+  datasetSelect.addEventListener("change", () => {
+    const curDs = ragEvalState.datasets.find((d) => d.dataset_id === datasetSelect.value);
+    if (curDs && curDs.default_doc_scope && docScopeSelect) {
+      docScopeSelect.value = curDs.default_doc_scope;
+    }
+    renderDatasetSummary();
+    renderDocChecklist();
+  });
+
+  if (profileSelect) profileSelect.addEventListener("change", renderProfileDesc);
+
+  if (deleteDatasetBtn) {
+    deleteDatasetBtn.addEventListener("click", async () => {
+      const dsId = datasetSelect.value;
+      if (!dsId) return;
+      try {
+        const res = await fetch(`/api/rag-eval/datasets/${encodeURIComponent(dsId)}`, { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Không thể xóa dataset.");
+        showToast("Đã xóa dataset tùy chỉnh.");
+        await refreshRagEvalMeta(false);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  }
+
+  if (toggleAddDatasetBtn && addDatasetCard) {
+    toggleAddDatasetBtn.addEventListener("click", () => {
+      addDatasetCard.classList.toggle("hidden");
+      showAddError("");
+    });
+  }
+  if (closeAddDatasetBtn && addDatasetCard) {
+    closeAddDatasetBtn.addEventListener("click", () => addDatasetCard.classList.add("hidden"));
+  }
+  if (scrollGuideBtn && formatGuideCard) {
+    scrollGuideBtn.addEventListener("click", () => {
+      formatGuideCard.open = true;
+      formatGuideCard.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+  if (refreshMetaBtn) {
+    refreshMetaBtn.addEventListener("click", () => {
+      refreshRagEvalMeta(true);
+      showToast("Đã làm mới danh sách dataset & lịch sử đối chiếu.");
+    });
+  }
+
+  if (fillSampleJsonBtn && newDsText) {
+    fillSampleJsonBtn.addEventListener("click", () => {
+      if (ragEvalState.formatGuide?.sample_json) {
+        newDsText.value = ragEvalState.formatGuide.sample_json;
+        if (newDsName && !newDsName.value.trim()) newDsName.value = "Bộ test mẫu JSON";
+        showAddError("");
+      }
+    });
+  }
+  if (fillSampleJsonlBtn && newDsText) {
+    fillSampleJsonlBtn.addEventListener("click", () => {
+      if (ragEvalState.formatGuide?.sample_jsonl) {
+        newDsText.value = ragEvalState.formatGuide.sample_jsonl;
+        if (newDsName && !newDsName.value.trim()) newDsName.value = "Bộ test mẫu JSONL";
+        showAddError("");
+      }
+    });
+  }
+
+  if (uploadDatasetFileBtn && datasetFileInput) {
+    uploadDatasetFileBtn.addEventListener("click", () => datasetFileInput.click());
+    datasetFileInput.addEventListener("change", async () => {
+      const f = datasetFileInput.files && datasetFileInput.files[0];
+      if (!f) return;
+      try {
+        const txt = await f.text();
+        if (newDsText) newDsText.value = txt;
+        if (newDsName && !newDsName.value.trim()) {
+          newDsName.value = f.name.replace(/\.(jsonl|json|ndjson|txt)$/i, "");
+        }
+        showAddError("");
+        showToast(`Đã đọc tệp ${f.name} (${txt.length} ký tự). Nhấn Lưu Dataset để lưu lại.`);
+      } catch (err) {
+        showAddError(`Không đọc được tệp: ${err.message}`);
+      } finally {
+        datasetFileInput.value = "";
+      }
+    });
+  }
+
+  async function saveManualDataset(andRun = false) {
+    const rawText = (newDsText ? newDsText.value : "").trim();
+    if (!rawText) {
+      showAddError("Vui lòng dán nội dung JSON/JSONL hoặc tải lên tệp trước khi lưu.");
+      return;
+    }
+    showAddError("");
+    if (saveDatasetBtn) saveDatasetBtn.disabled = true;
+    if (saveAndRunBtn) saveAndRunBtn.disabled = true;
+    try {
+      const res = await fetch("/api/rag-eval/datasets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: newDsName ? newDsName.value.trim() : "",
+          description: newDsDesc ? newDsDesc.value.trim() : "",
+          default_doc_scope: newDsScope ? newDsScope.value : "active_kb",
+          raw_text: rawText,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Không thể lưu dataset.");
+      const saved = data.dataset;
+      await refreshRagEvalMeta(false);
+      if (saved && saved.dataset_id) {
+        datasetSelect.value = saved.dataset_id;
+        if (saved.default_doc_scope && docScopeSelect) {
+          docScopeSelect.value = saved.default_doc_scope;
+        }
+        renderDatasetSummary();
+        renderDocChecklist();
+      }
+      if (addDatasetCard) addDatasetCard.classList.add("hidden");
+      if (newDsName) newDsName.value = "";
+      if (newDsDesc) newDsDesc.value = "";
+      if (newDsText) newDsText.value = "";
+      showToast(`Đã lưu dataset "${saved.name}" (${saved.total_queries} câu).`);
+      if (andRun) {
+        await executeRagComparison();
+      }
+    } catch (err) {
+      showAddError(err.message || "Lỗi lưu dataset.");
+    } finally {
+      if (saveDatasetBtn) saveDatasetBtn.disabled = false;
+      if (saveAndRunBtn) saveAndRunBtn.disabled = false;
+    }
+  }
+
+  if (saveDatasetBtn) saveDatasetBtn.addEventListener("click", () => saveManualDataset(false));
+  if (saveAndRunBtn) saveAndRunBtn.addEventListener("click", () => saveManualDataset(true));
+
+  async function executeRagComparison() {
+    if (ragEvalState.isRunning) return;
+    const dsId = datasetSelect.value;
+    if (!dsId) {
+      showToast("Vui lòng chọn hoặc thêm một dataset trước.");
+      return;
+    }
+    const scope = docScopeSelect ? docScopeSelect.value : "active_kb";
+    let selDocs = null;
+    if (scope === "active_kb") {
+      selDocs = ragEvalState.selectedDocIds ? [...ragEvalState.selectedDocIds] : [];
+      if (selDocs.length === 0) {
+        showToast("Vui lòng tick chọn ít nhất 1 tài liệu trong Kho tài liệu hoặc đổi sang Corpus mẫu.");
+        return;
+      }
+    }
+
+    ragEvalState.isRunning = true;
+    if (runEvalBtn) runEvalBtn.disabled = true;
+    if (runStatus) runStatus.textContent = "Đang chạy đối chiếu Bản gốc và Bản cải tiến trên cùng bộ câu hỏi & tài liệu...";
+    if (statusPill) statusPill.textContent = "ĐANG CHẠY ĐỐI CHIẾU RAG...";
+
+    try {
+      const res = await fetch("/api/rag-eval/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset_id: dsId,
+          profile_id: profileSelect ? profileSelect.value : "full_architecture",
+          doc_scope: scope,
+          selected_doc_ids: selDocs,
+          top_k: topKSelect ? Number(topKSelect.value) || 5 : 5,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      ragEvalState.runs = data.runs || ragEvalState.runs;
+      renderRunReport(data.run);
+      if (runStatus) runStatus.textContent = `Hoàn tất trong ${data.run.duration_sec}s • Đã lưu phiên ${data.run.run_id}`;
+      if (statusPill) statusPill.textContent = `Hoàn tất • ${ragEvalState.runs.length} phiên đã lưu`;
+      showToast("Đã hoàn tất đối chiếu và lưu kết quả!");
+    } catch (err) {
+      if (runStatus) runStatus.textContent = `Lỗi: ${err.message}`;
+      if (statusPill) statusPill.textContent = "Lỗi chạy đối chiếu";
+      showToast(err.message || "Không thể chạy đối chiếu.");
+    } finally {
+      ragEvalState.isRunning = false;
+      if (runEvalBtn) runEvalBtn.disabled = false;
+    }
+  }
+
+  if (runEvalBtn) runEvalBtn.addEventListener("click", executeRagComparison);
+
+  if (itemFilterBar) {
+    itemFilterBar.querySelectorAll("[data-item-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ragEvalState.itemFilter = btn.getAttribute("data-item-filter") || "all";
+        itemFilterBar.querySelectorAll("[data-item-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+        if (ragEvalState.activeRun) renderRunItems(ragEvalState.activeRun);
+      });
+    });
+  }
+
+  const copyText = async (txt, label) => {
+    if (!txt) return;
+    try {
+      await navigator.clipboard.writeText(txt);
+      showToast(`Đã sao chép ${label}.`);
+    } catch {
+      showToast("Không sao chép được tự động, hãy chọn và copy thủ công.");
+    }
+  };
+  const downloadText = (txt, filename, mime) => {
+    if (!txt) return;
+    const blob = new Blob([txt], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  if (copySampleJsonBtn) copySampleJsonBtn.addEventListener("click", () => copyText(ragEvalState.formatGuide?.sample_json, "mẫu JSON"));
+  if (copySampleJsonlBtn) copySampleJsonlBtn.addEventListener("click", () => copyText(ragEvalState.formatGuide?.sample_jsonl, "mẫu JSONL"));
+  if (downloadSampleJsonBtn) downloadSampleJsonBtn.addEventListener("click", () => downloadText(ragEvalState.formatGuide?.sample_json, "sample_rag_dataset.json", "application/json;charset=utf-8"));
+  if (downloadSampleJsonlBtn) downloadSampleJsonlBtn.addEventListener("click", () => downloadText(ragEvalState.formatGuide?.sample_jsonl, "sample_rag_dataset.jsonl", "application/x-ndjson;charset=utf-8"));
+
+  refreshRagEvalMeta(false);
+}
+
+// ==========================================================================
 // Boot
 // ==========================================================================
 initTheme();
@@ -2732,4 +4062,5 @@ fetchHealthAndDocs();
 fetchSnapshots();
 fetchBenchmarkCompare();
 setupBenchmarkAutoRefresh();
+initRagEvalDashboard();
 setActiveView('chat');

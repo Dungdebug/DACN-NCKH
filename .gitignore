@@ -42,3 +42,7 @@ logs/
 webapp/data/
 webapp/uploads/
 *.sqlite3*
+
+# Large regenerated HuggingFace VI-QA JSONL caches (rebuild via scripts/prepare_vi_qa_datasets.py)
+data/external_vi_qa/*.jsonl
+!data/external_vi_qa/vi_qa_dashboard_val_sample.jsonl

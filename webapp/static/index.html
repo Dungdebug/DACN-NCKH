@@ -45,7 +45,7 @@
   </script>
   <link rel="icon" type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2'%3E%3Cpolygon points='12 2 2 7 12 12 22 7 12 2'/%3E%3Cpolyline points='2 17 12 22 22 17'/%3E%3Cpolyline points='2 12 12 17 22 12'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/styles.css?v=20" />
+  <link rel="stylesheet" href="/static/styles.css?v=27" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 
@@ -139,6 +139,24 @@
           <span aria-hidden="true">→</span>
         </button>
       </form>
+
+      <div id="authQuickBox" class="auth-quick-box">
+        <div class="auth-quick-title">Đăng nhập nhanh (3 tài khoản mẫu • MK: <code>123456</code>)</div>
+        <div class="auth-quick-grid">
+          <button type="button" class="auth-quick-btn" data-quick-user="sinhvien@structhope.vn" data-quick-pass="123456">
+            <span class="auth-quick-role">Sinh viên</span>
+            <span class="auth-quick-plan">Cơ bản</span>
+          </button>
+          <button type="button" class="auth-quick-btn" data-quick-user="nghiencuu@structhope.vn" data-quick-pass="123456">
+            <span class="auth-quick-role">Nghiên cứu</span>
+            <span class="auth-quick-plan">Pro</span>
+          </button>
+          <button type="button" class="auth-quick-btn" data-quick-user="giangvien@structhope.vn" data-quick-pass="123456">
+            <span class="auth-quick-role">Giảng viên</span>
+            <span class="auth-quick-plan">Nhóm NCKH</span>
+          </button>
+        </div>
+      </div>
 
       <div class="auth-divider"><span>hoặc</span></div>
 
@@ -545,10 +563,367 @@
         </div>
       </div>
 
-      <!-- Live Comparison Dashboard: BaselineHOPE vs StructHOPE (100% Real JSONL Data) -->
+      <!-- Live Comparison Dashboard: RAG PDF/Word Evaluation + BaselineHOPE vs StructHOPE 100M -->
       <section id="benchmarkView" class="benchmark-view hidden"
-        aria-label="Dashboard so sánh BaselineHOPE và StructHOPE">
+        aria-label="Dashboard so sánh Bản gốc và Bản cải tiến">
         <div class="bench-container">
+          <!-- Sub-tab Switcher (Preserves 100% of existing 100M Training Dashboard) -->
+          <div class="bench-subtabs" role="tablist" aria-label="Chế độ xem Dashboard so sánh">
+            <button type="button" class="bench-subtab-btn active" role="tab" data-bench-subtab="rag" aria-selected="true">
+              Đối chiếu RAG Hỏi đáp (Dataset JSON/JSONL)
+            </button>
+            <button type="button" class="bench-subtab-btn" role="tab" data-bench-subtab="train" aria-selected="false">
+              Huấn luyện 100M Tokens (BaselineHOPE vs StructHOPE)
+            </button>
+          </div>
+
+          <!-- ==================== PANEL 1: RAG DATASET A/B COMPARISON (REDESIGNED) ==================== -->
+          <div id="benchRagPanel" class="bench-subpanel rag-v2">
+            <!-- Hero Header + Visual Color Legend -->
+            <div class="rag-hero-bar">
+              <div class="rag-hero-text">
+                <div class="bench-eyebrow">
+                  <span id="ragEvalStatusPill" class="bench-live-pill">Sẵn sàng đối chiếu</span>
+                  <span id="ragEvalMetaNote" class="bench-updated-at">100% số liệu đọc từ file kết quả đã ghi nhận</span>
+                </div>
+                <h2 class="bench-title">So sánh Bản gốc (Baseline) vs Bản cải tiến</h2>
+                <p class="bench-sub">Đối chiếu trực quan trên cùng câu hỏi và cùng tập tài liệu: xem nhanh kết quả từ <strong>Dataset trên thiết bị</strong> và <strong>Tổng hợp tất cả Dataset trong code</strong>.</p>
+                <div class="rag-legend-strip" aria-label="Chú giải màu sắc">
+                  <span class="rag-legend-item"><i class="rag-dot base"></i>Bản gốc (Baseline)</span>
+                  <span class="rag-legend-item"><i class="rag-dot imp"></i>Bản cải tiến</span>
+                  <span class="rag-legend-item"><span class="rag-legend-pill pos">▲ + Tăng</span></span>
+                  <span class="rag-legend-item"><span class="rag-legend-pill neg">▼ - Giảm</span></span>
+                </div>
+              </div>
+              <div class="bench-controls">
+                <button id="ragToggleAddDatasetBtn" class="topbar-pill-btn" type="button">+ Dán JSON/JSONL</button>
+                <button id="ragScrollGuideBtn" class="topbar-pill-btn" type="button">Hướng dẫn định dạng</button>
+                <button id="ragRefreshMetaBtn" class="topbar-pill-btn primary-pill" type="button">Làm mới</button>
+              </div>
+            </div>
+
+            <!-- Add Manual Dataset Panel (Collapsible) -->
+            <section id="ragAddDatasetCard" class="bench-card rag-add-card hidden" aria-label="Thêm dataset thủ công bằng JSON/JSONL">
+              <div class="bench-card-head">
+                <div>
+                  <h3 class="bench-card-title">Thêm Dataset thủ công (JSON / JSONL)</h3>
+                  <p class="bench-card-sub">Tải lên tệp <code>.json</code> / <code>.jsonl</code> hoặc dán trực tiếp nội dung để lưu và dùng lại nhiều lần.</p>
+                </div>
+                <div class="rag-inline-actions">
+                  <input id="ragDatasetFileInput" type="file" accept=".json,.jsonl,.ndjson,.txt" hidden />
+                  <button id="ragUploadDatasetFileBtn" class="mini-action-btn primary" type="button">Tải file .json / .jsonl</button>
+                  <button id="ragFillSampleJsonBtn" class="mini-action-btn" type="button">Chèn mẫu JSON</button>
+                  <button id="ragFillSampleJsonlBtn" class="mini-action-btn" type="button">Chèn mẫu JSONL</button>
+                  <button id="ragCloseAddDatasetBtn" class="mini-action-btn" type="button">Đóng</button>
+                </div>
+              </div>
+              <div class="rag-form-row-3">
+                <label class="rag-field">
+                  <span class="rag-field-lbl">Tên dataset</span>
+                  <input id="ragNewDsName" type="text" class="rag-input" placeholder="Ví dụ: Bộ câu hỏi Hợp đồng PDF v1" />
+                </label>
+                <label class="rag-field">
+                  <span class="rag-field-lbl">Mô tả ngắn (tùy chọn)</span>
+                  <input id="ragNewDsDesc" type="text" class="rag-input" placeholder="Ghi chú phạm vi tài liệu" />
+                </label>
+                <label class="rag-field">
+                  <span class="rag-field-lbl">Phạm vi tài liệu mặc định</span>
+                  <select id="ragNewDsScope" class="rag-input">
+                    <option value="active_kb">Kho tài liệu hiện tại (PDF/Word/MD)</option>
+                    <option value="benchmark_corpus">5 tài liệu mẫu tiếng Việt</option>
+                  </select>
+                </label>
+              </div>
+              <label class="rag-field">
+                <span class="rag-field-lbl">Nội dung JSON hoặc JSONL</span>
+                <textarea id="ragNewDsText" class="rag-textarea" rows="7" placeholder='Dán mảng JSON [{"id":"q01","query":"..."}] hoặc từng dòng JSONL {"id":"q01","query":"..."}...'></textarea>
+              </label>
+              <div id="ragAddDsError" class="rag-error-banner hidden" role="alert"></div>
+              <div class="rag-add-footer">
+                <span class="rag-hint-text">Chỉ trường <code>query</code> là bắt buộc; hệ thống chỉ tính các chỉ số có nhãn chuẩn tương ứng.</span>
+                <div class="rag-inline-actions">
+                  <button id="ragSaveDatasetBtn" class="topbar-pill-btn" type="button">Lưu Dataset</button>
+                  <button id="ragSaveAndRunBtn" class="topbar-pill-btn primary-pill" type="button">Lưu &amp; Chạy ngay</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- Compact 3-Step Control Bar -->
+            <section class="bench-card rag-control-card" aria-label="Chọn dataset và chạy đối chiếu">
+              <div class="rag-steps-grid">
+                <div class="rag-step-box">
+                  <div class="rag-step-head">
+                    <span class="rag-step-num">1</span>
+                    <span class="rag-step-title">Dataset từ thiết bị / đã lưu</span>
+                    <div class="rag-inline-actions" style="margin-left:auto;">
+                      <input id="ragQuickDeviceFileInput" type="file" accept=".json,.jsonl,.ndjson,.txt" hidden />
+                      <button id="ragQuickDeviceFileBtn" class="mini-action-btn primary" type="button" title="Chọn tệp JSON/JSONL từ máy tính">Tải từ máy</button>
+                      <button id="ragDeleteDatasetBtn" class="mini-action-btn danger-btn hidden" type="button" title="Xóa dataset tùy chỉnh">Xóa</button>
+                    </div>
+                  </div>
+                  <select id="ragDatasetSelect" class="rag-input"></select>
+                  <div id="ragDatasetSummary" class="rag-ds-mini">Đang tải danh sách dataset...</div>
+                </div>
+
+                <div class="rag-step-box">
+                  <div class="rag-step-head">
+                    <span class="rag-step-num">2</span>
+                    <span class="rag-step-title">Tài liệu dùng chung</span>
+                    <div id="ragDocCheckTools" class="rag-inline-actions" style="margin-left:auto;">
+                      <button id="ragSelectEnabledDocsBtn" class="mini-action-btn" type="button">Đang bật</button>
+                      <button id="ragSelectAllDocsBtn" class="mini-action-btn" type="button">Tất cả</button>
+                    </div>
+                  </div>
+                  <select id="ragDocScopeSelect" class="rag-input">
+                    <option value="active_kb">Kho tài liệu hiện tại (PDF / Word / MD)</option>
+                    <option value="benchmark_corpus">5 tài liệu mẫu tiếng Việt</option>
+                  </select>
+                  <div id="ragDocChecklist" class="rag-doc-checklist"></div>
+                  <div id="ragBenchmarkCorpusNote" class="rag-corpus-note hidden">
+                    5 tài liệu chuẩn tiếng Việt (<code>tests/benchmarks/corpus</code>), chạy cô lập không ảnh hưởng kho của bạn.
+                  </div>
+                </div>
+
+                <div class="rag-step-box">
+                  <div class="rag-step-head">
+                    <span class="rag-step-num">3</span>
+                    <span class="rag-step-title">Chế độ &amp; Chạy so sánh</span>
+                  </div>
+                  <div class="rag-step3-row">
+                    <select id="ragProfileSelect" class="rag-input"></select>
+                    <select id="ragTopKSelect" class="rag-input rag-topk-select" title="Số đoạn truy xuất Top-K">
+                      <option value="5" selected>Top-5</option>
+                      <option value="3">Top-3</option>
+                      <option value="8">Top-8</option>
+                      <option value="10">Top-10</option>
+                    </select>
+                  </div>
+                  <div id="ragProfileDesc" class="rag-profile-mini"></div>
+                  <div class="rag-run-cta-wrap">
+                    <button id="ragRunEvalBtn" class="rag-primary-cta" type="button">
+                      ▶ Chạy đối chiếu Bản gốc vs Bản cải tiến
+                    </button>
+                    <span id="ragRunStatus" class="rag-run-status"></span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Horizontal Saved Runs Strip -->
+              <div class="rag-history-strip">
+                <div class="rag-history-label">
+                  <span>Phiên đã lưu (<span id="ragSavedRunsCount">0</span>):</span>
+                </div>
+                <div id="ragSavedRunsList" class="rag-runs-pills">
+                  <span class="rag-empty-inline">Chưa có phiên nào được lưu.</span>
+                </div>
+              </div>
+            </section>
+
+            <!-- ==================== RESULTS WRAPPER (BẢNG 1 + KPIs + DEEP DIVES) ==================== -->
+            <div id="ragEvalResultsWrap" class="rag-results-wrap hidden">
+              <!-- Optional Honest Fallback Notice -->
+              <div id="ragFallbackAlert" class="rag-notice-banner hidden"></div>
+
+              <!-- 4 Big, Scannable Visual KPI Cards -->
+              <div id="ragKpiGrid" class="bench-kpi-grid rag-kpi-v2"></div>
+
+              <!-- BẢNG 1: DATASET ĐƯỢC CHỌN TỪ THIẾT BỊ (VISUAL BAR TABLE) -->
+              <section class="bench-card rag-table-card rag-table-device">
+                <div class="bench-card-head">
+                  <div>
+                    <div class="rag-table-eyebrow device">BẢNG 1 • DATASET ĐƯỢC CHỌN TỪ THIẾT BỊ</div>
+                    <h3 class="bench-card-title" id="ragTable1Title">So sánh Bản gốc vs Bản cải tiến</h3>
+                    <p id="ragRunHeaderMeta" class="bench-card-sub">—</p>
+                  </div>
+                  <div class="rag-table-head-right">
+                    <span id="ragRunDurationBadge" class="kpi-status-badge ok">—</span>
+                    <span id="ragDeviceResultFileBadge" class="rag-file-badge" title="Số liệu đọc trực tiếp từ file kết quả JSON đã ghi trên đĩa">File: —</span>
+                  </div>
+                </div>
+                <div class="bench-table-scroll rag-metrics-scroll">
+                  <table class="bench-table rag-visual-table">
+                    <thead>
+                      <tr>
+                        <th style="width:32%;">Chỉ số &amp; Ý nghĩa</th>
+                        <th style="width:44%;">So sánh trực quan (Bản gốc vs Bản cải tiến)</th>
+                        <th style="width:10%;">Mẫu có nhãn</th>
+                        <th style="width:14%;">Chênh lệch (Δ)</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ragMetricsTableBody"></tbody>
+                  </table>
+                </div>
+                <div id="ragPassCriteriaNote" class="rag-footnote"></div>
+              </section>
+            </div>
+
+            <!-- ==================== BẢNG 2: TỔNG HỢP TẤT CẢ DATASET TRONG CODE ==================== -->
+            <section id="ragAllDatasetsCard" class="bench-card rag-table-card rag-table-suite" aria-label="Bảng 2 so sánh tổng hợp tất cả dataset trong code">
+              <div class="bench-card-head">
+                <div>
+                  <div class="rag-table-eyebrow suite">BẢNG 2 • TỔNG HỢP TẤT CẢ DATASET TRONG CODE</div>
+                  <h3 class="bench-card-title">So sánh Bản gốc vs Bản cải tiến trên toàn bộ bộ dữ liệu chuẩn</h3>
+                  <p id="ragAllSuiteMeta" class="bench-card-sub">Đọc 100% số liệu thật từ file kết quả đã ghi nhận trên đĩa.</p>
+                </div>
+                <div class="rag-inline-actions">
+                  <span id="ragAllSuiteFileBadge" class="rag-file-badge">File: results/rag_all_datasets_comparison.json</span>
+                  <select id="ragSuiteSampleSelect" class="rag-input rag-compact-select" title="Số mẫu đại diện cho tập lớn">
+                    <option value="60" selected>60 câu / tập lớn</option>
+                    <option value="100">100 câu / tập lớn</option>
+                    <option value="200">200 câu / tập lớn</option>
+                    <option value="0">Toàn bộ</option>
+                  </select>
+                  <button id="ragRunAllSuiteBtn" class="rag-primary-cta rag-cta-sm" type="button">
+                    ▶ Chạy &amp; Ghi lại tất cả
+                  </button>
+                </div>
+              </div>
+
+              <div id="ragAllSuiteStatus" class="rag-suite-status hidden"></div>
+              <div id="ragAllSuiteConfigStrip" class="rag-notice-banner hidden"></div>
+
+              <div id="ragAllSuiteEmpty" class="rag-empty-hint">
+                Chưa có file kết quả <code>results/rag_all_datasets_comparison.json</code>. Nhấn <strong>▶ Chạy &amp; Ghi lại tất cả</strong> để đo thực tế trên toàn bộ dataset trong code.
+              </div>
+
+              <div id="ragAllSuiteContent" class="rag-suite-content hidden">
+                <div class="rag-suite-subhead">2A. Kết quả tổng hợp chung (trên toàn bộ câu hỏi đã đo của tất cả các tập dataset)</div>
+                <div class="bench-table-scroll rag-metrics-scroll">
+                  <table class="bench-table rag-visual-table">
+                    <thead>
+                      <tr>
+                        <th style="width:32%;">Chỉ số &amp; Ý nghĩa</th>
+                        <th style="width:44%;">So sánh trực quan (Bản gốc vs Bản cải tiến)</th>
+                        <th style="width:10%;">Mẫu có nhãn</th>
+                        <th style="width:14%;">Chênh lệch (Δ)</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ragAllMetricsTableBody"></tbody>
+                  </table>
+                </div>
+
+                <div class="rag-suite-subhead">2B. Chi tiết từng tập dataset trong bộ tổng hợp</div>
+                <div class="bench-table-scroll">
+                  <table class="bench-table rag-per-ds-table">
+                    <thead>
+                      <tr>
+                        <th>Tập Dataset &amp; File nguồn</th>
+                        <th>Câu đo / Gốc</th>
+                        <th>Tỷ lệ đạt (Pass Rate)</th>
+                        <th>Δ Pass</th>
+                        <th>Recall@5</th>
+                        <th>Trộn TL</th>
+                        <th>Fact Recall</th>
+                        <th>p50 (ms)</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ragAllPerDatasetBody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+
+            <!-- ==================== DEEP-DIVE ACCORDIONS (CLEAN PROGRESSIVE DISCLOSURE) ==================== -->
+            <div id="ragDeepDiveWrap" class="rag-accordions-stack hidden">
+              <details class="rag-accordion" open>
+                <summary class="rag-accordion-summary">
+                  <span class="rag-acc-title">Chi tiết từng câu hỏi (Bảng 1 — Dataset đang xem)</span>
+                  <span class="rag-acc-hint">Nhấn "Xem chi tiết" ở mỗi câu để đối chiếu nguyên văn câu trả lời &amp; trích dẫn</span>
+                </summary>
+                <div class="rag-accordion-body">
+                  <div class="rag-acc-toolbar">
+                    <div id="ragItemFilterBar" class="scale-toggle" role="group" aria-label="Lọc câu hỏi">
+                      <button type="button" class="scale-btn active" data-item-filter="all">Tất cả</button>
+                      <button type="button" class="scale-btn" data-item-filter="improved_win">Cải tiến thắng</button>
+                      <button type="button" class="scale-btn" data-item-filter="baseline_win">Bản gốc thắng</button>
+                      <button type="button" class="scale-btn" data-item-filter="errors">Có lỗi</button>
+                    </div>
+                  </div>
+                  <div class="bench-table-scroll rag-items-scroll">
+                    <table class="bench-table rag-items-table">
+                      <thead>
+                        <tr>
+                          <th>ID</th>
+                          <th>Câu hỏi &amp; Nhóm</th>
+                          <th>Bản gốc</th>
+                          <th>Bản cải tiến</th>
+                          <th>Chi tiết</th>
+                        </tr>
+                      </thead>
+                      <tbody id="ragItemsTableBody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </details>
+
+              <details class="rag-accordion">
+                <summary class="rag-accordion-summary">
+                  <span class="rag-acc-title">Phân tích theo nhóm câu hỏi (Bucket) &amp; Thống kê Từ chối / Lỗi</span>
+                  <span class="rag-acc-hint">Xem ma trận từ chối (TP/FP/FN/TN) và các loại lỗi cụ thể</span>
+                </summary>
+                <div class="rag-accordion-body">
+                  <div class="bench-charts-grid">
+                    <div class="rag-sub-pane">
+                      <h4 class="rag-sub-pane-title">Pass Rate theo nhóm (Bucket)</h4>
+                      <div id="ragBucketTableWrap" class="bench-table-scroll"></div>
+                    </div>
+                    <div class="rag-sub-pane">
+                      <h4 class="rag-sub-pane-title">Ma trận Từ chối &amp; Phân loại Lỗi</h4>
+                      <div id="ragRefusalErrorBox" class="ablation-list"></div>
+                    </div>
+                  </div>
+                </div>
+              </details>
+
+              <details class="rag-accordion">
+                <summary class="rag-accordion-summary">
+                  <span class="rag-acc-title">Thông số kỹ thuật 2 cấu hình &amp; Danh sách tài liệu đã dùng</span>
+                  <span class="rag-acc-hint">Xem chi tiết Embed Backend, Retrieval Engine, Head 2/3 và tập tài liệu chung</span>
+                </summary>
+                <div class="rag-accordion-body">
+                  <div id="ragConfigsBox" class="rag-configs-grid"></div>
+                  <div id="ragSharedDocsBox" class="rag-shared-docs" style="margin-top:10px;"></div>
+                </div>
+              </details>
+            </div>
+
+            <!-- Collapsible Dataset Format Guide -->
+            <details id="ragFormatGuideCard" class="rag-accordion">
+              <summary class="rag-accordion-summary">
+                <span class="rag-acc-title">Hướng dẫn định dạng Dataset (JSON / JSONL) &amp; Tải file mẫu</span>
+                <span class="rag-acc-hint">Xem các trường dữ liệu, cách mở khóa từng chỉ số và sao chép/tải mẫu nhanh</span>
+              </summary>
+              <div class="rag-accordion-body">
+                <div class="rag-acc-toolbar">
+                  <span class="rag-hint-text">Hệ thống tự hiển thị <code>N/A</code> cho các chỉ số chưa có nhãn chuẩn thay vì tính sai thành 0%.</span>
+                  <div class="rag-inline-actions">
+                    <button id="ragDownloadSampleJsonBtn" class="mini-action-btn primary" type="button">Tải mẫu .json</button>
+                    <button id="ragDownloadSampleJsonlBtn" class="mini-action-btn primary" type="button">Tải mẫu .jsonl</button>
+                  </div>
+                </div>
+                <div id="ragFormatGuideFields" class="bench-table-scroll" style="margin-bottom:12px;"></div>
+                <div class="rag-guide-samples-grid">
+                  <div class="rag-sample-box">
+                    <div class="rag-sample-head">
+                      <span>Ví dụ JSON (.json)</span>
+                      <button id="ragCopySampleJsonBtn" class="mini-action-btn" type="button">Sao chép</button>
+                    </div>
+                    <pre id="ragSampleJsonPre" class="rag-code-pre"></pre>
+                  </div>
+                  <div class="rag-sample-box">
+                    <div class="rag-sample-head">
+                      <span>Ví dụ JSONL (.jsonl — mỗi dòng 1 JSON)</span>
+                      <button id="ragCopySampleJsonlBtn" class="mini-action-btn" type="button">Sao chép</button>
+                    </div>
+                    <pre id="ragSampleJsonlPre" class="rag-code-pre"></pre>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <!-- ==================== PANEL 2: EXISTING 100M TRAINING DASHBOARD ==================== -->
+          <div id="benchTrainPanel" class="bench-subpanel hidden">
           <div class="bench-header">
             <div>
               <div class="bench-eyebrow">
@@ -713,10 +1088,31 @@
               <div id="benchAblationGrid" class="ablation-list"></div>
             </section>
           </div>
+          </div><!-- /benchTrainPanel -->
         </div>
       </section>
 
     </main>
+  </div>
+
+  <!-- RAG Item Comparison Detail Modal -->
+  <div id="ragItemModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ragItemModalTitle">
+    <div class="modal-card rag-item-modal-card">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div id="ragItemModalTitle" class="modal-title">Chi tiết đối chiếu câu hỏi</div>
+          <div id="ragItemModalSub" class="modal-subtitle">—</div>
+        </div>
+        <button id="closeRagItemModalBtn" class="icon-btn" type="button" title="Đóng" aria-label="Đóng cửa sổ chi tiết">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+      <div id="ragItemModalBody" class="modal-body rag-item-modal-body"></div>
+    </div>
   </div>
 
   <!-- Profile Info / Upgrade Modal -->
@@ -739,7 +1135,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=26"></script>
+  <script src="/static/app.js?v=31"></script>
 </body>
 
 </html>

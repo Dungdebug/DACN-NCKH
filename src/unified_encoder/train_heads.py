@@ -517,6 +517,10 @@ def main() -> None:
     ap.add_argument("--embed-batch-size", type=int, default=64)
     ap.add_argument("--max-length", type=int, default=HOMEGROWN_MAX_LENGTH)
     ap.add_argument("--oos-top-k", type=int, default=3)
+    ap.add_argument("--include-vi-qa", action="store_true", help="Include prepared UIT-ViQuAD2.0 + ViMQA Head 3 pairs from data/external_vi_qa/.")
+    ap.add_argument("--vi-qa-dir", type=str, default="data/external_vi_qa")
+    ap.add_argument("--vi-qa-max-train-pairs", type=int, default=8000)
+    ap.add_argument("--vi-qa-max-val-pairs", type=int, default=1600)
     ap.add_argument("--ckpt-path", type=str, default="checkpoints/unified_zero_llm/heads.pt")
     ap.add_argument("--log-path", type=str, default=".research/heads_train_log.json")
     args = ap.parse_args()
@@ -536,7 +540,17 @@ def main() -> None:
 
     # 1. Build doc-disjoint datasets (fixed dataset_seed so all training seeds evaluate on identical Val split)
     t_ds = time.perf_counter()
-    ds = build_datasets(repo_root=REPO_ROOT, seed=args.dataset_seed)
+    vi_qa_path = Path(args.vi_qa_dir)
+    if not vi_qa_path.is_absolute():
+        vi_qa_path = REPO_ROOT / vi_qa_path
+    ds = build_datasets(
+        repo_root=REPO_ROOT,
+        seed=args.dataset_seed,
+        include_vi_qa=bool(args.include_vi_qa),
+        vi_qa_dir=vi_qa_path,
+        vi_qa_max_train_pairs=int(args.vi_qa_max_train_pairs),
+        vi_qa_max_val_pairs=int(args.vi_qa_max_val_pairs),
+    )
     s_train: List[StructureSample] = ds["structure_train"]
     s_val: List[StructureSample] = ds["structure_val"]
     p_train: List[PairSample] = list(ds["pairs_train"])
@@ -799,6 +813,9 @@ def main() -> None:
             "max_length": args.max_length,
             "fusion_alpha": encoder.fusion_alpha,
             "oos_top_k": args.oos_top_k,
+            "include_vi_qa": bool(args.include_vi_qa),
+            "vi_qa_dir": str(args.vi_qa_dir),
+            "external_vi_qa_pairs": ds.get("external_vi_qa_pairs", {"train": 0, "val": 0}),
             "head2_encoding": extra_meta["head2_encoding"],
             "head3_encoding": extra_meta["head3_encoding"],
         },

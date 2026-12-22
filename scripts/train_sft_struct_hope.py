@@ -284,6 +284,8 @@ def main() -> int:
     parser.add_argument("--min_lr", type=float, default=5e-6)
     parser.add_argument("--grad_accum", type=int, default=8)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--vi_qa_dir", default=str(ROOT / "data" / "external_vi_qa"), help="Directory containing prepared UIT-ViQuAD2.0 + ViMQA files")
+    parser.add_argument("--no_vi_qa", action="store_true", help="Exclude external UIT-ViQuAD2.0 + ViMQA when building SFT JSONL")
     parser.add_argument("--smoke_steps", type=int, default=0, help="Run short N-step smoke test (e.g. 20)")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
@@ -303,6 +305,8 @@ def main() -> int:
             target_tokens=args.sft_tokens,
             seed=args.seed,
             offline_fallback_docs=fallback_docs,
+            include_vi_qa=not args.no_vi_qa,
+            vi_qa_dir=Path(args.vi_qa_dir),
         )
         print("[SFT Dataset Built]", json.dumps(summary, indent=2, ensure_ascii=False))
         if args.build_sft_only:

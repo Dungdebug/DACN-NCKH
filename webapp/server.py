@@ -36,6 +36,7 @@ from pydantic import BaseModel
 
 from webapp.doc_parser import SUPPORTED_UPLOAD_EXTENSIONS
 from webapp.rag_engine import DocumentRAGEngine
+from webapp.rag_eval import COMPARISON_PROFILES, DATASET_FORMAT_GUIDE, RAGEvalManager
 from webapp.storage import SQLiteStorageL0
 
 
@@ -53,6 +54,8 @@ app.add_middleware(
 
 engine = DocumentRAGEngine(workspace_root=WORKSPACE_ROOT)
 storage_l0 = SQLiteStorageL0(WORKSPACE_ROOT / "webapp" / "data" / "storage_l0.sqlite3")
+storage_l0.seed_demo_accounts()
+rag_eval_manager = RAGEvalManager(workspace_root=WORKSPACE_ROOT)
 _HEAVY_SEM = asyncio.Semaphore(2)
 _INGEST_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sa_cms_ingest")
 _INGEST_CANCEL_EVENTS: Dict[str, threading.Event] = {}
@@ -184,6 +187,30 @@ class ToggleDocRequest(BaseModel):
 class BatchToggleDocsRequest(BaseModel):
     mode: str = "all"  # "uploads_only" | "builtins_only" | "all" | "none" | "ids"
     doc_ids: Optional[List[str]] = None
+
+
+class RagEvalDatasetCreateRequest(BaseModel):
+    name: str = ""
+    description: str = ""
+    raw_text: str
+    default_doc_scope: str = "active_kb"
+
+
+class RagEvalRunRequest(BaseModel):
+    dataset_id: Optional[str] = None
+    inline_text: Optional[str] = None
+    inline_name: str = ""
+    profile_id: str = "full_architecture"
+    doc_scope: str = "active_kb"  # "active_kb" | "benchmark_corpus"
+    selected_doc_ids: Optional[List[str]] = None
+    top_k: int = 5
+
+
+class RagEvalSuiteRunRequest(BaseModel):
+    profile_id: str = "full_architecture"
+    max_per_large_dataset: int = 60
+    top_k: int = 5
+    seed: int = 42
 
 
 def _public_base_url(request: Request) -> str:
@@ -1293,6 +1320,180 @@ def benchmark_compare() -> Dict[str, Any]:
         "multidoc_longctx": multidoc_longctx,
         "edge_pareto": edge_pareto,
     }
+
+
+# =============================================================================
+# RAG Head-to-Head Evaluation & Dataset Management APIs
+# =============================================================================
+@app.get("/api/rag-eval/meta")
+def rag_eval_meta() -> Dict[str, Any]:
+    """Returns comparison profiles, dataset format guide, datasets, recent saved runs, and recorded all-datasets suite."""
+    return {
+        "profiles": list(COMPARISON_PROFILES.values()),
+        "format_guide": DATASET_FORMAT_GUIDE,
+        "datasets": rag_eval_manager.list_datasets(),
+        "runs": rag_eval_manager.list_runs(limit=30),
+        "all_datasets_suite": rag_eval_manager.get_all_datasets_comparison(),
+    }
+
+
+@app.get("/api/rag-eval/suite/latest")
+def rag_eval_suite_latest() -> Dict[str, Any]:
+    """Reads the latest recorded all-datasets comparison strictly from results/rag_all_datasets_comparison.json."""
+    suite = rag_eval_manager.get_all_datasets_comparison()
+    return {
+        "exists": suite is not None,
+        "result_file": "results/rag_all_datasets_comparison.json",
+        "suite": suite,
+    }
+
+
+@app.post("/api/rag-eval/suite/run")
+async def rag_eval_suite_run(body: Optional[RagEvalSuiteRunRequest] = None) -> Dict[str, Any]:
+    """Runs head-to-head Baseline vs Improved across ALL datasets provided in the codebase and persists to disk."""
+    req = body or RagEvalSuiteRunRequest()
+    try:
+        async with _HEAVY_SEM:
+            suite = await asyncio.wait_for(
+                asyncio.to_thread(
+                    rag_eval_manager.run_all_datasets_comparison,
+                    live_engine=engine,
+                    profile_id=req.profile_id,
+                    max_per_large_dataset=max(0, min(5000, int(req.max_per_large_dataset))),
+                    top_k=req.top_k,
+                    seed=req.seed,
+                ),
+                timeout=600.0,
+            )
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="Quá thời gian chạy tổng hợp tất cả dataset (600s).")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi khi chạy tổng hợp dataset: {exc}")
+    return {"suite": suite}
+
+
+@app.get("/api/rag-eval/datasets")
+def rag_eval_list_datasets() -> Dict[str, Any]:
+    return {
+        "datasets": rag_eval_manager.list_datasets(),
+        "format_guide": DATASET_FORMAT_GUIDE,
+    }
+
+
+@app.get("/api/rag-eval/datasets/{dataset_id}")
+def rag_eval_get_dataset(dataset_id: str) -> Dict[str, Any]:
+    ds = rag_eval_manager.get_dataset(dataset_id)
+    if ds is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dataset.")
+    return {"dataset": ds}
+
+
+@app.post("/api/rag-eval/datasets")
+def rag_eval_create_dataset(body: RagEvalDatasetCreateRequest) -> Dict[str, Any]:
+    try:
+        saved = rag_eval_manager.save_custom_dataset(
+            raw_text=body.raw_text,
+            name=body.name,
+            description=body.description,
+            default_doc_scope=body.default_doc_scope,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"dataset": saved, "datasets": rag_eval_manager.list_datasets()}
+
+
+@app.post("/api/rag-eval/datasets/upload")
+async def rag_eval_upload_dataset(
+    file: UploadFile = File(...),
+    name: str = Form(default=""),
+    description: str = Form(default=""),
+    default_doc_scope: str = Form(default="active_kb"),
+) -> Dict[str, Any]:
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Tên tệp dataset không hợp lệ.")
+    ext = Path(file.filename).suffix.lower()
+    if ext not in (".json", ".jsonl", ".ndjson", ".txt"):
+        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ tệp định dạng .json hoặc .jsonl.")
+    raw_bytes = await file.read()
+    if len(raw_bytes) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Tệp dataset vượt quá giới hạn 5 MB.")
+    try:
+        raw_text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail="Tệp dataset phải sử dụng bảng mã UTF-8.")
+    try:
+        saved = rag_eval_manager.save_custom_dataset(
+            raw_text=raw_text,
+            name=name.strip() or Path(file.filename).stem,
+            description=description.strip(),
+            default_doc_scope=default_doc_scope,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"dataset": saved, "datasets": rag_eval_manager.list_datasets()}
+
+
+@app.delete("/api/rag-eval/datasets/{dataset_id}")
+def rag_eval_delete_dataset(dataset_id: str) -> Dict[str, Any]:
+    try:
+        ok = rag_eval_manager.delete_custom_dataset(dataset_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not ok:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dataset cần xóa.")
+    return {"deleted": dataset_id, "datasets": rag_eval_manager.list_datasets()}
+
+
+@app.get("/api/rag-eval/runs")
+def rag_eval_list_runs(limit: int = 30) -> Dict[str, Any]:
+    return {"runs": rag_eval_manager.list_runs(limit=max(1, min(100, limit)))}
+
+
+@app.get("/api/rag-eval/runs/{run_id}")
+def rag_eval_get_run(run_id: str) -> Dict[str, Any]:
+    run_data = rag_eval_manager.get_run(run_id)
+    if run_data is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy kết quả đối chiếu.")
+    return {"run": run_data}
+
+
+@app.delete("/api/rag-eval/runs/{run_id}")
+def rag_eval_delete_run(run_id: str) -> Dict[str, Any]:
+    if not rag_eval_manager.delete_run(run_id):
+        raise HTTPException(status_code=404, detail="Không tìm thấy kết quả cần xóa.")
+    return {"deleted": run_id, "runs": rag_eval_manager.list_runs(limit=30)}
+
+
+@app.post("/api/rag-eval/run")
+async def rag_eval_execute_run(body: RagEvalRunRequest) -> Dict[str, Any]:
+    """Runs head-to-head Baseline vs Improved RAG evaluation on identical questions and document set."""
+    try:
+        async with _HEAVY_SEM:
+            report = await asyncio.wait_for(
+                asyncio.to_thread(
+                    rag_eval_manager.run_comparison,
+                    live_engine=engine,
+                    dataset_id=body.dataset_id,
+                    inline_text=body.inline_text,
+                    inline_name=body.inline_name,
+                    profile_id=body.profile_id,
+                    doc_scope=body.doc_scope,
+                    selected_doc_ids=body.selected_doc_ids,
+                    top_k=body.top_k,
+                ),
+                timeout=300.0,
+            )
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="Quá thời gian chạy đối chiếu (300s). Hãy giảm số câu hỏi hoặc thử lại.")
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi khi chạy đối chiếu RAG: {exc}")
+    return {"run": report, "runs": rag_eval_manager.list_runs(limit=30)}
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
