@@ -61,9 +61,10 @@ COMPARISON_PROFILES: Dict[str, Dict[str, Any]] = {
         "short_name": "Bản gốc Legacy vs Bản cải tiến Full",
         "description": (
             "Đối chiếu toàn diện giữa kiến trúc RAG bản gốc (truy hồi Legacy SA-CMS đơn luồng, "
-            "vector Hash 384-d, tắt Section Routing, Out-of-Scope Guard và Head 2/3) với bản cải tiến "
+            "vector Hash 384-d, tắt Section Routing, Out-of-Scope Guard và 5 Heads) với bản cải tiến v3.0 "
             "(Hybrid RRF 4 kênh Keyword+BM25+Vector+Metadata, bộ mã hóa nội bộ Struct-HOPE 15.16M, "
-            "Section Routing + Small-to-Big, Out-of-Scope Guard, Head 2 Structure và Head 3 Rerank/Refusal)."
+            "Section Routing + Small-to-Big, Out-of-Scope Guard và 5 Heads tự huấn luyện H1–H5: "
+            "Contrastive, Structure, Rerank/Refusal, DocRouter K=20 và AnswerSpan)."
         ),
         "baseline": {
             "label": "Bản gốc (Baseline Legacy RAG)",

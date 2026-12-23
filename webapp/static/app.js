@@ -3460,17 +3460,19 @@ function initRagEvalDashboard() {
       if (ic.embed_fallback_reason || ic.heads_fallback_reason) {
         fallbackAlert.classList.remove("hidden");
         fallbackAlert.innerHTML =
-          `<strong>Lưu ý trạng thái mô hình:</strong> Máy hiện chưa có tệp checkpoint <code>checkpoints/struct_hope_sft/best.pt</code> nên Bản cải tiến đang chạy ở chế độ <strong>Hybrid RRF 4 kênh + luật kiểm chứng</strong> (chưa bật Struct-HOPE embedding và Head 2/3). Sau khi huấn luyện xong <code>best.pt</code>, nhấn <strong>Chạy đối chiếu</strong> để đo đầy đủ sức mạnh của Bản cải tiến.`;
+          `<strong>Lưu ý trạng thái mô hình:</strong> Máy hiện chưa có tệp checkpoint <code>checkpoints/struct_hope_sft/best.pt</code> nên Bản cải tiến đang chạy ở chế độ <strong>Hybrid RRF 4 kênh + luật kiểm chứng</strong> (chưa bật Struct-HOPE embedding và 5 Heads H1–H5). Sau khi huấn luyện xong <code>best.pt</code>, nhấn <strong>Chạy đối chiếu</strong> để đo đầy đủ sức mạnh của Bản cải tiến.`;
       } else {
         fallbackAlert.classList.add("hidden");
       }
     }
 
     // 1. Explicit two configs side-by-side (inside Technical Accordion)
+    const fmtHeadStatus = (active, requested) =>
+      active ? "BẬT (active)" : requested ? "Yêu cầu bật (thiếu ckpt)" : "TẮT";
     const renderCfgCard = (cls, cfg) => {
       const warnLines = [];
       if (cfg.embed_fallback_reason) warnLines.push(`Fallback embedding: ${cfg.embed_fallback_reason}`);
-      if (cfg.heads_fallback_reason) warnLines.push(`Fallback Head 2/3: ${cfg.heads_fallback_reason}`);
+      if (cfg.heads_fallback_reason) warnLines.push(`Fallback 5 Heads: ${cfg.heads_fallback_reason}`);
       const fbWarn = warnLines.length
         ? `<div class="rag-na-reason" style="color:#f59e0b;">${warnLines.map((w) => escapeHtml(w)).join("<br/>")}</div>`
         : "";
@@ -3483,8 +3485,11 @@ function initRagEvalDashboard() {
             <span class="rag-cfg-k">Retrieval Engine</span><span class="rag-cfg-v">${escapeHtml(cfg.retrieval_engine)}</span>
             <span class="rag-cfg-k">Section Routing</span><span class="rag-cfg-v">${cfg.section_routing ? "BẬT (Small-to-Big)" : "TẮT"}</span>
             <span class="rag-cfg-k">Out-of-Scope Guard</span><span class="rag-cfg-v">${cfg.out_of_scope_guard ? "BẬT" : "TẮT"}</span>
-            <span class="rag-cfg-k">Head 2 (Structure)</span><span class="rag-cfg-v">${cfg.use_head2_active ? "BẬT (active)" : cfg.use_head2_requested ? "Yêu cầu bật (thiếu ckpt)" : "TẮT"}</span>
-            <span class="rag-cfg-k">Head 3 (Rerank/Refusal)</span><span class="rag-cfg-v">${cfg.use_head3_active ? "BẬT (active)" : cfg.use_head3_requested ? "Yêu cầu bật (thiếu ckpt)" : "TẮT"}</span>
+            <span class="rag-cfg-k">Head 1 (Contrastive)</span><span class="rag-cfg-v">${fmtHeadStatus(cfg.use_head1_active, cfg.use_head1_requested)}</span>
+            <span class="rag-cfg-k">Head 2 (Structure)</span><span class="rag-cfg-v">${fmtHeadStatus(cfg.use_head2_active, cfg.use_head2_requested)}</span>
+            <span class="rag-cfg-k">Head 3 (Rerank/Refusal)</span><span class="rag-cfg-v">${fmtHeadStatus(cfg.use_head3_active, cfg.use_head3_requested)}</span>
+            <span class="rag-cfg-k">Head 4 (DocRouter)</span><span class="rag-cfg-v">${fmtHeadStatus(cfg.use_head4_active, cfg.use_head4_requested)}</span>
+            <span class="rag-cfg-k">Head 5 (AnswerSpan)</span><span class="rag-cfg-v">${fmtHeadStatus(cfg.use_head5_active, cfg.use_head5_requested)}</span>
             <span class="rag-cfg-k">Vector Store / Top-K</span><span class="rag-cfg-v">${escapeHtml(cfg.vector_store_backend)} • Top-${cfg.top_k} • Init ${cfg.setup_ms} ms</span>
           </div>
           ${fbWarn}
@@ -3507,9 +3512,18 @@ function initRagEvalDashboard() {
       const ic = run.configs?.improved || {};
       const bc = run.configs?.baseline || {};
       const totalChunks = ic.total_chunks ?? docs.reduce((acc, d) => acc + Number(d.num_chunks || 0), 0);
-      const activeBadge = ic.use_head2_active && ic.use_head3_active
-        ? `<span class="rag-active-pill ok">Struct-HOPE + Head 2 &amp; Head 3 ACTIVE</span>`
-        : `<span class="rag-active-pill warn">${escapeHtml(ic.actual_embed_backend || "hash")}</span>`;
+      const activeHeadsCount = [
+        ic.use_head1_active,
+        ic.use_head2_active,
+        ic.use_head3_active,
+        ic.use_head4_active,
+        ic.use_head5_active,
+      ].filter(Boolean).length;
+      const activeBadge = activeHeadsCount >= 5
+        ? `<span class="rag-active-pill ok">Struct-HOPE v3.0 + 5 Heads (H1–H5) ACTIVE</span>`
+        : ic.use_head2_active && ic.use_head3_active
+          ? `<span class="rag-active-pill ok">Struct-HOPE + ${activeHeadsCount} Heads ACTIVE</span>`
+          : `<span class="rag-active-pill warn">${escapeHtml(ic.actual_embed_backend || "hash")}</span>`;
       sameCorpusBanner.classList.remove("hidden");
       sameCorpusBanner.innerHTML = `
         <div class="rag-same-corpus-left">
@@ -3830,12 +3844,13 @@ function initRagEvalDashboard() {
       const ic = suite.configs.improved || {};
       const fbParts = [];
       if (ic.embed_fallback_reason) fbParts.push(`Embed fallback: ${ic.embed_fallback_reason}`);
-      if (ic.heads_fallback_reason) fbParts.push(`Head 2/3: ${ic.heads_fallback_reason}`);
+      if (ic.heads_fallback_reason) fbParts.push(`5 Heads: ${ic.heads_fallback_reason}`);
+      const headSummary = `H1=${ic.use_head1_active ? "ON" : "OFF"}, H2=${ic.use_head2_active ? "ON" : "OFF"}, H3=${ic.use_head3_active ? "ON" : "OFF"}, H4=${ic.use_head4_active ? "ON" : "OFF"}, H5=${ic.use_head5_active ? "ON" : "OFF"}`;
       allSuiteConfigStrip.classList.remove("hidden");
       allSuiteConfigStrip.innerHTML =
         `<strong>Bản gốc:</strong> <code>${escapeHtml(bc.actual_embed_backend || "hash")}</code> + ${escapeHtml(bc.retrieval_engine || "legacy")} ` +
-        `&nbsp;|&nbsp; <strong>Bản cải tiến:</strong> <code>${escapeHtml(ic.actual_embed_backend || "hash")}</code> + ${escapeHtml(ic.retrieval_engine || "hybrid")} ` +
-        `(Head2=${ic.use_head2_active ? "ON" : "OFF"}, Head3=${ic.use_head3_active ? "ON" : "OFF"})` +
+        `&nbsp;|&nbsp; <strong>Bản cải tiến (v3.0):</strong> <code>${escapeHtml(ic.actual_embed_backend || "hash")}</code> + ${escapeHtml(ic.retrieval_engine || "hybrid")} ` +
+        `(${headSummary})` +
         (fbParts.length ? `<div class="rag-na-reason" style="color:#f59e0b;margin-top:4px;">${escapeHtml(fbParts.join(" • "))}</div>` : "");
     }
 
