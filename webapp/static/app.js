@@ -2554,6 +2554,8 @@ async function initAuthUI() {
     });
   }
 
+  const profileModalCard = document.getElementById("profileModalCard");
+
   if (profileInfoBtn && profileModal) {
     profileInfoBtn.addEventListener("click", () => {
       closeProfileMenu();
@@ -2561,37 +2563,125 @@ async function initAuthUI() {
       try {
         u = JSON.parse(localStorage.getItem(AUTH_USER_KEY) || "null");
       } catch (_) {}
+      const totalDocs = (state.docs || []).length;
       const activeDocs = (state.docs || []).filter((d) => d.enabled).length;
       const shownName = u ? ((u.display_name || "").trim() || u.username) : "Khách";
+      const handleRaw = u ? String(u.username || "") : "khach";
+      const handleText = handleRaw.includes("@") ? handleRaw : `@${handleRaw}`;
       const avatarChar = String(shownName).trim().charAt(0).toUpperCase() || "K";
       const planText = (u && u.plan) || "Cơ bản (Miễn phí)";
+      const initialBio = u ? String(u.bio || "").slice(0, 180) : "";
 
-      if (profileModalTitle) profileModalTitle.textContent = "Hồ sơ tài khoản";
-      if (profileModalSub) profileModalSub.textContent = u ? "Xem và chỉnh sửa thông tin cá nhân" : "Chế độ khách";
+      if (profileModalCard) profileModalCard.classList.add("profile-split-mode");
+      if (profileModalTitle) profileModalTitle.textContent = "Hồ sơ của bạn";
       if (profileModalBody) {
+        profileModalBody.innerHTML = `
+          <div class="profile-split">
+            <aside class="profile-aside">
+              <svg class="profile-aside-ornament" viewBox="0 0 200 200" fill="none" aria-hidden="true">
+                <ellipse cx="118" cy="96" rx="82" ry="62" stroke="rgba(147,197,253,0.14)" stroke-width="1.2" transform="rotate(-18 118 96)" />
+                <ellipse cx="118" cy="96" rx="68" ry="50" stroke="rgba(147,197,253,0.18)" stroke-width="1.2" transform="rotate(-18 118 96)" />
+                <ellipse cx="118" cy="96" rx="54" ry="38" stroke="rgba(96,165,250,0.22)" stroke-width="1.2" transform="rotate(-18 118 96)" />
+                <ellipse cx="118" cy="96" rx="40" ry="27" stroke="rgba(96,165,250,0.28)" stroke-width="1.2" transform="rotate(-18 118 96)" />
+                <ellipse cx="118" cy="96" rx="26" ry="17" stroke="rgba(147,197,253,0.34)" stroke-width="1.2" transform="rotate(-18 118 96)" />
+                <path d="M118 76 L122.2 91.8 L138 96 L122.2 100.2 L118 116 L113.8 100.2 L98 96 L113.8 91.8 Z" fill="rgba(147,197,253,0.62)" />
+                <circle cx="152" cy="128" r="2.2" fill="rgba(147,197,253,0.8)" />
+              </svg>
+
+              <div class="profile-aside-top">
+                <div class="profile-brand-badge">
+                  <span class="profile-brand-icon" aria-hidden="true">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M12 2L14.5 9.5L22 12L14.5 14.5L12 22L9.5 14.5L2 12L9.5 9.5L12 2Z" />
+                    </svg>
+                  </span>
+                  <span class="profile-brand-text">Tài khoản Struct-HOPE</span>
+                </div>
+
+                <div id="profileBannerAvatar" class="profile-avatar-tile">${escapeHtml(avatarChar)}</div>
+                <div id="profileBannerName" class="profile-aside-name">${escapeHtml(shownName)}</div>
+                <div class="profile-aside-handle">${escapeHtml(handleText)}</div>
+              </div>
+
+              <div class="profile-aside-stats">
+                <div class="profile-stat-row">
+                  <span class="profile-stat-icon" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M12 3L14.2 9.8L21 12L14.2 14.2L12 21L9.8 14.2L3 12L9.8 9.8L12 3Z" />
+                    </svg>
+                  </span>
+                  <div>
+                    <div class="profile-stat-label">Gói hiện tại</div>
+                    <div class="profile-stat-value">${escapeHtml(planText)}</div>
+                  </div>
+                </div>
+                <div class="profile-stat-row">
+                  <span class="profile-stat-icon" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                      <polyline points="14 2 14 8 20 8" />
+                      <line x1="8" y1="13" x2="16" y2="13" />
+                      <line x1="8" y1="17" x2="13" y2="17" />
+                    </svg>
+                  </span>
+                  <div>
+                    <div class="profile-stat-label">Tài liệu đang bật</div>
+                    <div class="profile-stat-value">${activeDocs} / ${totalDocs} tài liệu</div>
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            <div class="profile-main">
+              <div class="profile-main-head">
+                <div>
+                  <h2 class="profile-main-title">Hồ sơ của bạn</h2>
+                  <p class="profile-main-sub">Chỉnh sửa thông tin hiển thị trong không gian trò chuyện.</p>
+                </div>
+                <button id="profileSplitCloseBtn" class="profile-close-circle" type="button" title="Đóng" aria-label="Đóng cửa sổ hồ sơ">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </div>
+
+              <form id="profileEditForm" class="profile-edit-form">
+                <div>
+                  <div class="profile-field-head">
+                    <label for="editDisplayNameInput" class="profile-edit-label">Tên hiển thị</label>
+                  </div>
+                  <input id="editDisplayNameInput" type="text" class="profile-edit-input" maxlength="60"
+                    placeholder="Nhập tên của bạn" value="${escapeHtml(u ? (u.display_name || "") : "")}" ${!u ? "disabled" : ""} />
+                </div>
+
+                <div>
+                  <div class="profile-field-head">
+                    <label for="editBioInput" class="profile-edit-label">Giới thiệu</label>
+                    <span class="profile-optional-tag">Không bắt buộc</span>
+                  </div>
+                  <textarea id="editBioInput" class="profile-edit-textarea" maxlength="180" rows="4"
+                    placeholder="Viết vài dòng về bạn hoặc việc bạn đang làm..." ${!u ? "disabled" : ""}>${escapeHtml(initialBio)}</textarea>
+                  <div id="profileBioCounter" class="profile-char-counter">${initialBio.length}/180</div>
+                </div>
+
+                <div class="profile-main-footer">
+                  <span class="profile-footer-note">${u ? "Thay đổi sẽ được lưu vào tài khoản của bạn." : "Đăng nhập để lưu thông tin hồ sơ cá nhân."}</span>
+                  ${u
+                    ? `<button type="submit" id="saveProfileBtn" class="profile-save-btn"><span>Lưu thay đổi</span><span aria-hidden="true">→</span></button>`
+                    : `<button type="button" id="profileOpenLoginBtn" class="profile-save-btn"><span>Đăng nhập ngay</span><span aria-hidden="true">→</span></button>`}
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+
+        const splitCloseBtn = document.getElementById("profileSplitCloseBtn");
+        if (splitCloseBtn) {
+          splitCloseBtn.addEventListener("click", () => profileModal.classList.add("hidden"));
+        }
+
         if (!u) {
-          profileModalBody.innerHTML = `
-            <div class="profile-banner">
-              <div class="profile-banner-avatar">K</div>
-              <div class="profile-banner-meta">
-                <div class="profile-banner-name">Khách (Chưa đăng nhập)</div>
-                <div class="profile-banner-sub">Đăng nhập để lưu và chỉnh sửa hồ sơ cá nhân</div>
-              </div>
-            </div>
-            <div class="profile-info-grid">
-              <div class="profile-info-cell">
-                <div class="profile-info-k">Tài liệu đang bật</div>
-                <div class="profile-info-v">${activeDocs} / ${(state.docs || []).length} tài liệu</div>
-              </div>
-              <div class="profile-info-cell">
-                <div class="profile-info-k">Trạng thái</div>
-                <div class="profile-info-v">Chế độ khách</div>
-              </div>
-            </div>
-            <div class="profile-edit-actions" style="margin-top:14px;">
-              <button type="button" id="profileOpenLoginBtn" class="profile-save-btn">Đăng nhập ngay</button>
-            </div>
-          `;
           const goLoginBtn = document.getElementById("profileOpenLoginBtn");
           if (goLoginBtn) {
             goLoginBtn.addEventListener("click", () => {
@@ -2602,45 +2692,26 @@ async function initAuthUI() {
             });
           }
         } else {
-          profileModalBody.innerHTML = `
-            <div class="profile-banner">
-              <div id="profileBannerAvatar" class="profile-banner-avatar">${escapeHtml(avatarChar)}</div>
-              <div class="profile-banner-meta">
-                <div id="profileBannerName" class="profile-banner-name">${escapeHtml(shownName)}</div>
-                <div class="profile-banner-sub">${escapeHtml(u.username)}</div>
-                <span class="profile-plan-badge">${escapeHtml(planText)}</span>
-              </div>
-            </div>
-            <div class="profile-info-grid">
-              <div class="profile-info-cell">
-                <div class="profile-info-k">Gói hiện tại</div>
-                <div class="profile-info-v">${escapeHtml(planText)}</div>
-              </div>
-              <div class="profile-info-cell">
-                <div class="profile-info-k">Tài liệu đang bật</div>
-                <div class="profile-info-v">${activeDocs} / ${(state.docs || []).length} tài liệu</div>
-              </div>
-            </div>
-            <form id="profileEditForm" class="profile-edit-form">
-              <div>
-                <label for="editDisplayNameInput" class="profile-edit-label">Tên hiển thị</label>
-                <input id="editDisplayNameInput" type="text" class="profile-edit-input" maxlength="60"
-                  placeholder="Nhập tên hiển thị của bạn" value="${escapeHtml(u.display_name || "")}" />
-              </div>
-              <div>
-                <label for="editBioInput" class="profile-edit-label">Giới thiệu / Ghi chú</label>
-                <input id="editBioInput" type="text" class="profile-edit-input" maxlength="200"
-                  placeholder="Ví dụ: Sinh viên NCKH - Đề tài SA-CMS" value="${escapeHtml(u.bio || "")}" />
-              </div>
-              <div class="profile-edit-actions">
-                <button type="submit" id="saveProfileBtn" class="profile-save-btn">Lưu thay đổi</button>
-              </div>
-            </form>
-          `;
           const editForm = document.getElementById("profileEditForm");
           const nameInput = document.getElementById("editDisplayNameInput");
           const bioInput = document.getElementById("editBioInput");
+          const bioCounter = document.getElementById("profileBioCounter");
           const saveBtn = document.getElementById("saveProfileBtn");
+          const bName = document.getElementById("profileBannerName");
+          const bAv = document.getElementById("profileBannerAvatar");
+
+          if (nameInput) {
+            nameInput.addEventListener("input", () => {
+              const liveName = nameInput.value.trim() || u.username;
+              if (bName) bName.textContent = liveName;
+              if (bAv) bAv.textContent = liveName.charAt(0).toUpperCase() || "U";
+            });
+          }
+          if (bioInput && bioCounter) {
+            bioInput.addEventListener("input", () => {
+              bioCounter.textContent = `${bioInput.value.length}/180`;
+            });
+          }
           if (editForm) {
             editForm.addEventListener("submit", async (ev) => {
               ev.preventDefault();
@@ -2659,8 +2730,6 @@ async function initAuthUI() {
                 localStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
                 updateUserPill(data.user);
                 const newShown = (data.user.display_name || "").trim() || data.user.username;
-                const bName = document.getElementById("profileBannerName");
-                const bAv = document.getElementById("profileBannerAvatar");
                 if (bName) bName.textContent = newShown;
                 if (bAv) bAv.textContent = newShown.charAt(0).toUpperCase() || "U";
                 showToast("Đã cập nhật thông tin tài khoản!");
@@ -2680,6 +2749,7 @@ async function initAuthUI() {
   if (profileUpgradeBtn && profileModal) {
     profileUpgradeBtn.addEventListener("click", () => {
       closeProfileMenu();
+      if (profileModalCard) profileModalCard.classList.remove("profile-split-mode");
       if (profileModalTitle) profileModalTitle.textContent = "Nâng cấp gói dịch vụ";
       if (profileModalSub) profileModalSub.textContent = "Chọn gói phù hợp cho nhu cầu nghiên cứu & hỏi đáp tài liệu";
       if (profileModalBody) {
