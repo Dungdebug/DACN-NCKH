@@ -49,6 +49,7 @@ if (WORKSPACE_ROOT / "checkpoints" / "unified_zero_llm" / "heads.pt").is_file():
     os.environ.setdefault("USE_HEAD2_STRUCTURE", "1")
     os.environ.setdefault("USE_HEAD3_RERANK_REFUSAL", "1")
     os.environ.setdefault("USE_HEAD4_DOC_ROUTER", "1")
+    os.environ.setdefault("USE_HEAD5_SPAN", "1")
 
 app = FastAPI(title="Nested Learning Document Q&A Chatbot", version="1.0.0")
 app.add_middleware(
@@ -313,6 +314,7 @@ def health() -> Dict[str, Any]:
         "head2_structure_active": False,
         "head3_rerank_refusal_active": False,
         "head4_doc_router_active": False,
+        "head5_answer_span_active": False,
     }
     try:
         from src.unified_encoder.runtime import UnifiedEncoderRuntime
@@ -322,6 +324,7 @@ def health() -> Dict[str, Any]:
             "head2_structure_active": UnifiedEncoderRuntime.is_head2_enabled(),
             "head3_rerank_refusal_active": UnifiedEncoderRuntime.is_head3_enabled(),
             "head4_doc_router_active": UnifiedEncoderRuntime.is_head4_enabled(),
+            "head5_answer_span_active": UnifiedEncoderRuntime.is_head5_enabled(),
         }
     except Exception:
         pass

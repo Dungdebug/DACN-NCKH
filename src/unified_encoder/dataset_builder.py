@@ -101,6 +101,18 @@ class DocRouterEpisode:
     candidates: List[DocRouterCandidate]
 
 
+@dataclass
+class SpanSample:
+    query: str
+    context: str
+    answer_text: str
+    char_start: int
+    char_end: int
+    doc_id: str
+    split: str
+    lang: str = "vi"  # "vi" or "en"
+
+
 def _nfc(text: str) -> str:
     s = unicodedata.normalize("NFC", text or "")
     s = re.sub(r"[ \t\u00a0]+", " ", s)
@@ -1239,6 +1251,292 @@ def _build_synthetic_sentence_pairs(
     return out
 
 
+def _window_around_span(
+    text: str,
+    char_start: int,
+    char_end: int,
+    max_chars: int = 480,
+) -> Tuple[str, int, int]:
+    """Slice a word-boundary window of at most `max_chars` around `[char_start, char_end)`."""
+    if len(text) <= max_chars:
+        return text, char_start, char_end
+    span_len = char_end - char_start
+    if span_len >= max_chars:
+        return text[char_start:char_end], 0, span_len
+    pad_total = max_chars - span_len
+    left = max(0, char_start - pad_total // 2)
+    right = min(len(text), left + max_chars)
+    left = max(0, right - max_chars)
+    # Snap left/right inward to whitespace boundaries without clipping the answer span
+    if left > 0:
+        sp_pos = text.find(" ", left, char_start)
+        if sp_pos != -1 and sp_pos + 1 <= char_start:
+            left = sp_pos + 1
+    if right < len(text):
+        sp_pos = text.rfind(" ", char_end, right)
+        if sp_pos != -1 and sp_pos >= char_end:
+            right = sp_pos
+    sub = text[left:right]
+    return sub, char_start - left, char_end - left
+
+
+def _make_span_sample(
+    query: str,
+    context: str,
+    answer: str,
+    doc_id: str,
+    split: str,
+    lang: str,
+    *,
+    excl: Optional[Dict[str, Any]] = None,
+    max_chars: int = 480,
+) -> Optional[SpanSample]:
+    """Build a validated verbatim `SpanSample` with exact `(char_start, char_end)` and zero benchmark overlap."""
+    q = _nfc(query)
+    ctx = _nfc(context)
+    ans = _nfc(answer).strip()
+    if len(q) < 6 or len(ctx) < 12 or len(ans) < 1 or len(ans) > 140:
+        return None
+    if excl is not None:
+        if _norm_key(q) in excl["questions"]:
+            return None
+        pref, h = _passage_fingerprint(ctx)
+        if pref and (pref in excl["passage_prefixes"] or h in excl["passage_hashes"]):
+            return None
+
+    m = re.search(re.escape(ans), ctx, flags=re.IGNORECASE)
+    if not m:
+        return None
+    cs, ce = m.start(), m.end()
+    ctx_w, cs_w, ce_w = _window_around_span(ctx, cs, ce, max_chars=max_chars)
+    if excl is not None and ctx_w != ctx:
+        pref_w, h_w = _passage_fingerprint(ctx_w)
+        if pref_w and (pref_w in excl["passage_prefixes"] or h_w in excl["passage_hashes"]):
+            return None
+    verbatim = ctx_w[cs_w:ce_w]
+    if not verbatim.strip() or len(ctx_w) > 500:
+        return None
+    return SpanSample(
+        query=q,
+        context=ctx_w,
+        answer_text=verbatim,
+        char_start=int(cs_w),
+        char_end=int(ce_w),
+        doc_id=doc_id,
+        split=split,
+        lang=lang,
+    )
+
+
+def _build_synthetic_span_samples(
+    spec: Dict[str, Any],
+    split: str,
+    rng: random.Random,
+    *,
+    excl: Dict[str, Any],
+) -> List[SpanSample]:
+    """Build Vietnamese factual sub-span extraction samples from one doc-disjoint synthetic doc."""
+    doc_id = spec["doc_id"]
+    title = spec["title"]
+    tech = spec["tech"]
+    en_term = spec["en_term"]
+    metric_name = spec["metric_name"]
+    metric_val = spec["metric_val"]
+    feat_a = spec["feature_a"]
+    det_a = spec["detail_a"]
+    feat_b = spec["feature_b"]
+    det_b = spec["detail_b"]
+
+    m_a = re.match(r"^(.*?)\s*\(([^)]+)\)$", feat_a)
+    fa_vi = m_a.group(1).strip() if m_a else feat_a
+    fa_en = m_a.group(2).strip() if m_a else ""
+    m_b = re.match(r"^(.*?)\s*\(([^)]+)\)$", feat_b)
+    fb_vi = m_b.group(1).strip() if m_b else feat_b
+    fb_en = m_b.group(2).strip() if m_b else ""
+
+    s1 = f"{title} được thiết kế dựa trên {tech} nhằm nâng cao độ tin cậy vận hành thực tế."
+    s2 = f"Kết quả kiểm thử ghi nhận {metric_name} của {title.lower()} đạt {metric_val}."
+    s3 = f"Chức năng {feat_a}: {det_a}"
+    s4 = f"Chức năng {feat_b}: {det_b}"
+    s5 = f"Chương trình thử nghiệm {title.lower()} diễn ra liên tục trong 90 ngày tại môi trường thực tế."
+    s6 = f"100% dữ liệu trao đổi trong {title.lower()} đều được kiểm tra tính toàn vẹn trước khi lưu trữ."
+    s7 = f"Thuật ngữ tiếng Anh tương ứng của {title.lower()} là {en_term}, sử dụng nền tảng {tech}."
+
+    # Mix single-sentence and 2-sentence contexts so Head 5 generalizes to both lengths
+    specs_qa: List[Tuple[str, str, str]] = [
+        (
+            f"{metric_name.capitalize()} của {title.lower()} đạt giá trị bao nhiêu?",
+            s2 if rng.random() < 0.5 else f"{s1} {s2}",
+            metric_val,
+        ),
+        (
+            f"{title} được thiết kế dựa trên công nghệ lõi nào?",
+            s1 if rng.random() < 0.5 else f"{s5} {s1}",
+            tech,
+        ),
+        (
+            f"Thuật ngữ tiếng Anh của {title.lower()} là gì?",
+            s7 if rng.random() < 0.5 else f"{s2} {s7}",
+            en_term,
+        ),
+        (
+            f"Chương trình thử nghiệm thực tế của {title.lower()} diễn ra trong bao lâu?",
+            s5 if rng.random() < 0.5 else f"{s1} {s5}",
+            "90 ngày",
+        ),
+        (
+            f"Tỷ lệ dữ liệu trao đổi trong {title.lower()} được kiểm tra tính toàn vẹn là bao nhiêu?",
+            s6 if rng.random() < 0.5 else f"{s5} {s6}",
+            "100%",
+        ),
+        (
+            f"Chức năng {fa_vi} trong {title.lower()} thực hiện nhiệm vụ gì?",
+            s3,
+            det_a.rstrip("."),
+        ),
+        (
+            f"Chức năng {fb_vi} của {title.lower()} hoạt động như thế nào?",
+            s4,
+            det_b.rstrip("."),
+        ),
+    ]
+    if fa_en:
+        specs_qa.append(
+            (
+                f"Tên tiếng Anh của tính năng {fa_vi} là gì?",
+                s3,
+                fa_en,
+            )
+        )
+    if fb_en:
+        specs_qa.append(
+            (
+                f"Tên tiếng Anh của tính năng {fb_vi} là gì?",
+                s4,
+                fb_en,
+            )
+        )
+
+    out: List[SpanSample] = []
+    for q, ctx, ans in specs_qa:
+        item = _make_span_sample(q, ctx, ans, doc_id, split, "vi", excl=excl)
+        if item is not None:
+            out.append(item)
+    return out
+
+
+_VI_MEASUREMENT_RE = re.compile(
+    r"\b(\d+(?:[.,]\d+)?\s*(?:%|Mbps|Gbps|Kbps|MB|GB|TB|ms|s|Hz|kHz|MHz|GHz|mmHg|mg|km|m|kg|triệu|tỷ|nghìn|ngàn|ngày|tháng|năm|giờ|phút|giây|chiều|lớp|tầng|mẫu|tài liệu|câu hỏi|token|tokens|params|M|K))\b",
+    re.IGNORECASE,
+)
+_VI_YEAR_RE = re.compile(r"\b((?:năm|quý\s+[1-4]/|tháng\s+\d{1,2}/)?(?:19|20)\d{2})\b", re.IGNORECASE)
+
+
+def _extract_vi_real_doc_span_samples(
+    doc_id: str,
+    split: str,
+    blocks: List[Tuple[str, str]],
+    *,
+    excl: Dict[str, Any],
+    rng: random.Random,
+    max_samples: int = 45,
+) -> List[SpanSample]:
+    """Extract verbatim Vietnamese factual sub-span samples from real workspace documents."""
+    if not blocks:
+        return []
+
+    out: List[SpanSample] = []
+    seen_q: Set[str] = set()
+    block_order = list(range(len(blocks)))
+    rng.shuffle(block_order)
+
+    for bidx in block_order:
+        if len(out) >= max_samples:
+            break
+        sec, blk = blocks[bidx]
+        sec_clean = re.sub(
+            r"^(?:CHƯƠNG|PHẦN|CHAPTER|MỤC)?\s*[\d.IVX]+\s*[:.-]?\s*",
+            "",
+            _nfc(sec),
+            flags=re.IGNORECASE,
+        ).strip()
+        blk_c = _nfc(blk)
+        if len(blk_c) < 25:
+            continue
+
+        sents = [s.strip() for s in _SENT_SPLIT_RE.split(blk_c) if 20 <= len(s.strip()) <= 420]
+        if not sents:
+            continue
+
+        for si, sent in enumerate(sents):
+            if len(out) >= max_samples:
+                break
+            # Context: single sentence or 2-sentence window <= 480 chars
+            ctx = sent
+            if si + 1 < len(sents) and len(sent) + 1 + len(sents[si + 1]) <= 460 and rng.random() < 0.45:
+                ctx = f"{sent} {sents[si + 1]}"
+            elif si > 0 and len(sents[si - 1]) + 1 + len(sent) <= 460 and rng.random() < 0.45:
+                ctx = f"{sents[si - 1]} {sent}"
+
+            # 1. Numeric / unit / percentage measurement span
+            mm = _VI_MEASUREMENT_RE.search(sent)
+            if mm and 3 <= len(sec_clean) <= 65:
+                ans = mm.group(1).strip()
+                q = f"Giá trị định lượng cụ thể được ghi nhận trong {sec_clean} là bao nhiêu?"
+                qk = _norm_key(q)
+                if qk not in seen_q:
+                    sp_item = _make_span_sample(q, ctx, ans, doc_id, split, "vi", excl=excl)
+                    if sp_item is not None:
+                        seen_q.add(qk)
+                        out.append(sp_item)
+                        continue
+
+            # 2. Parenthetical bilingual term / acronym span
+            pm = _PAREN_TERM_RE.search(sent)
+            if pm:
+                left_t, right_t = pm.group(1).strip(), pm.group(2).strip()
+                if 2 <= len(right_t) <= 35 and not right_t.isdigit() and 1 <= len(left_t.split()) <= 6:
+                    q = f"Ký hiệu hoặc thuật ngữ tiếng Anh của {left_t} là gì?"
+                    qk = _norm_key(q)
+                    if qk not in seen_q:
+                        sp_item = _make_span_sample(q, ctx, right_t, doc_id, split, "vi", excl=excl)
+                        if sp_item is not None:
+                            seen_q.add(qk)
+                            out.append(sp_item)
+                            continue
+
+            # 3. Colon-separated concise specification / short definition span
+            bm = re.match(r"^(?:[-•*]\s*)?([^:]{4,50}):\s+(.{6,95})$", sent)
+            if bm:
+                label = bm.group(1).strip()
+                val = bm.group(2).strip().rstrip(".;")
+                if 1 <= len(label.split()) <= 7 and 3 <= len(val) <= 90 and not label.lower().startswith(
+                    ("http", "hình", "bảng", "figure", "table")
+                ):
+                    q = f"Thông tin cụ thể của {label} là gì?"
+                    qk = _norm_key(q)
+                    if qk not in seen_q:
+                        sp_item = _make_span_sample(q, ctx, val, doc_id, split, "vi", excl=excl)
+                        if sp_item is not None:
+                            seen_q.add(qk)
+                            out.append(sp_item)
+                            continue
+
+            # 4. Year / date fact span
+            ym = _VI_YEAR_RE.search(sent)
+            if ym and 3 <= len(sec_clean) <= 65:
+                ans = ym.group(1).strip()
+                q = f"Mốc thời gian nào được đề cập trong phần {sec_clean}?"
+                qk = _norm_key(q)
+                if qk not in seen_q:
+                    sp_item = _make_span_sample(q, ctx, ans, doc_id, split, "vi", excl=excl)
+                    if sp_item is not None:
+                        seen_q.add(qk)
+                        out.append(sp_item)
+
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Head 3: Real-document extractive pair generator + strictly disjoint OOS pools
 # ---------------------------------------------------------------------------
@@ -1955,6 +2253,7 @@ def audit_zero_leakage(
     oos_queries: Sequence[str],
     doc_ids: Sequence[str],
     titles: Sequence[str],
+    spans: Sequence[SpanSample] = (),
     sft_filter_stats: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Any]:
     """Programmatically verify ZERO overlap against all 4 benchmark files and assert overlap == 0."""
@@ -2009,6 +2308,9 @@ def audit_zero_leakage(
                 hn = _norm_key(hd)
                 if len(hn) >= 3 and hn in excl["titles"]:
                     t_overlaps += 1
+    for sp_item in spans:
+        _check_q(sp_item.query)
+        _check_p(sp_item.context)
 
     total_overlap = q_overlaps + d_overlaps + t_overlaps + p_overlaps
     report = {
@@ -2129,6 +2431,7 @@ def _load_sft_en_corpus(
     empty_out = {
         "pairs_by_split": {"train": [], "val": []},
         "contrastive_by_split": {"train": [], "val": []},
+        "spans_by_split": {"train": [], "val": []},
         "docs_by_split": {"train": [], "val": []},
         "doc_ids_by_split": {"train": set(), "val": set()},
         "titles_by_split": {"train": set(), "val": set()},
@@ -2296,6 +2599,7 @@ def _load_sft_en_corpus(
 
     pairs_by_split: Dict[str, List[PairSample]] = {"train": [], "val": []}
     contrastive_by_split: Dict[str, List[ContrastiveSample]] = {"train": [], "val": []}
+    spans_by_split: Dict[str, List[SpanSample]] = {"train": [], "val": []}
 
     for sp in ("train", "val"):
         sp_docs = docs_by_split[sp]
@@ -2533,6 +2837,51 @@ def _load_sft_en_corpus(
                                     )
                                 )
                                 break
+
+                # 6. Head 5 (v3.0) Extractive Sub-Span Sample from exact verbatim answer substring
+                ans_raw = d["answer"].strip()
+                if ans_norm not in ("yes", "no") and 2 <= len(ans_raw) <= 120:
+                    q_toks_sp = _content_token_set(q)
+                    best_span_ctx: Optional[str] = None
+                    best_span_key = (-1, -1)
+                    ans_pat = re.compile(re.escape(ans_raw), flags=re.IGNORECASE)
+                    for pi in d["ans_idxs"][:2]:
+                        _h2_p, para_p = secs[pi]
+                        sents_p = [
+                            s.strip()
+                            for s in _SENT_SPLIT_RE.split(para_p.strip())
+                            if len(s.strip()) >= 12
+                        ]
+                        for s_idx, s_txt in enumerate(sents_p):
+                            if not ans_pat.search(s_txt):
+                                continue
+                            s_ov = len(q_toks_sp & _content_token_set(s_txt))
+                            # Mix single-sentence and 2-sentence context (<= 480 chars) around answer sentence
+                            ctx_cand = s_txt
+                            if rng.random() < 0.50:
+                                if s_idx + 1 < len(sents_p) and len(s_txt) + 1 + len(sents_p[s_idx + 1]) <= 470:
+                                    ctx_cand = f"{s_txt} {sents_p[s_idx + 1]}"
+                                elif s_idx > 0 and len(sents_p[s_idx - 1]) + 1 + len(s_txt) <= 470:
+                                    ctx_cand = f"{sents_p[s_idx - 1]} {s_txt}"
+                            key_s = (s_ov, -pi)
+                            if key_s > best_span_key:
+                                best_span_key = key_s
+                                best_span_ctx = ctx_cand
+                        if best_span_ctx is None and ans_pat.search(para_p):
+                            best_span_ctx = para_p
+                    if best_span_ctx is not None:
+                        sp_sample = _make_span_sample(
+                            q,
+                            best_span_ctx,
+                            ans_raw,
+                            did,
+                            sp,
+                            "en",
+                            excl=excl,
+                            max_chars=480,
+                        )
+                        if sp_sample is not None:
+                            spans_by_split[sp].append(sp_sample)
             else:
                 # EN REFUSAL sample: query vs unrelated document paragraph(s)
                 for h2, para in secs[:2]:
@@ -2554,6 +2903,7 @@ def _load_sft_en_corpus(
     return {
         "pairs_by_split": pairs_by_split,
         "contrastive_by_split": contrastive_by_split,
+        "spans_by_split": spans_by_split,
         "docs_by_split": docs_by_split,
         "doc_ids_by_split": doc_ids_by_split,
         "titles_by_split": titles_by_split,
@@ -2654,15 +3004,16 @@ def build_datasets(
     include_sft_en: bool = True,
     sft_max_qa_docs: int = 2200,
     sft_max_refusal_docs: int = 550,
-    doc_router_k: int = 10,
+    doc_router_k: int = 20,
 ) -> Dict[str, Any]:
     """
-    Build doc-disjoint Train & Val datasets for ALL 4 Homegrown AI v2.0 Heads:
-      - Head 1 (`contrastive_train`, `contrastive_val`)
-      - Head 2 (`structure_train`, `structure_val`)
-      - Head 3 v2 (`pairs_train`, `pairs_val`)
-      - Head 4 (`doc_router_train`, `doc_router_val`)
-    with strict programmatic zero-leakage verification against all 4 benchmark files.
+    Build doc-disjoint Train & Val datasets for ALL 5 Homegrown AI v3.0 Heads:
+      - Head 1 v3 (`contrastive_train`, `contrastive_val`)
+      - Head 2    (`structure_train`, `structure_val`)
+      - Head 3 v3 (`pairs_train`, `pairs_val`)
+      - Head 4 v3 (`doc_router_train`, `doc_router_val` — K=20 harder episodes)
+      - Head 5    (`spans_train`, `spans_val` — extractive sub-span pointer)
+    with strict programmatic zero-leakage verification against all 4 benchmark files + 5 corpus MDs.
     """
     rng = random.Random(seed)
     excl = load_benchmark_exclusion_index(repo_root)
@@ -2670,6 +3021,7 @@ def build_datasets(
     struct_by_split: Dict[str, List[StructureSample]] = {"train": [], "val": []}
     pairs_by_split: Dict[str, List[PairSample]] = {"train": [], "val": []}
     vi_sent_pairs_by_split: Dict[str, List[PairSample]] = {"train": [], "val": []}
+    spans_by_split: Dict[str, List[SpanSample]] = {"train": [], "val": []}
     passages_by_split: Dict[str, List[Tuple[str, str]]] = {"train": [], "val": []}
     doc_ids_by_split: Dict[str, Set[str]] = {"train": set(), "val": set()}
     vi_doc_catalog_by_split: Dict[str, Dict[str, Tuple[List[str], List[str]]]] = {"train": {}, "val": {}}
@@ -2724,6 +3076,16 @@ def build_datasets(
                 max_groups=35 if len(blocks) > 40 else 15,
             )
         )
+        spans_by_split[split].extend(
+            _extract_vi_real_doc_span_samples(
+                doc_id,
+                split,
+                blocks,
+                excl=excl,
+                rng=rng,
+                max_samples=45 if len(blocks) > 40 else 20,
+            )
+        )
 
     # 2. Doc-disjoint Vietnamese/bilingual synthetic structured documents
     for spec in _SYNTHETIC_TRAIN_DOMAINS:
@@ -2732,6 +3094,7 @@ def build_datasets(
         struct_by_split["train"].extend(s_items)
         pairs_by_split["train"].extend(syn_pairs)
         vi_sent_pairs_by_split["train"].extend(_build_synthetic_sentence_pairs(spec, "train"))
+        spans_by_split["train"].extend(_build_synthetic_span_samples(spec, "train", rng, excl=excl))
         txts_doc = []
         hds_doc = []
         for sec, blk in blocks:
@@ -2749,6 +3112,7 @@ def build_datasets(
         struct_by_split["val"].extend(s_items)
         pairs_by_split["val"].extend(syn_pairs)
         vi_sent_pairs_by_split["val"].extend(_build_synthetic_sentence_pairs(spec, "val"))
+        spans_by_split["val"].extend(_build_synthetic_span_samples(spec, "val", rng, excl=excl))
         txts_doc = []
         hds_doc = []
         for sec, blk in blocks:
@@ -2843,6 +3207,7 @@ def build_datasets(
         for sp in ("train", "val"):
             pairs_by_split[sp].extend(sft_en["pairs_by_split"][sp])
             contrastive_by_split[sp].extend(sft_en["contrastive_by_split"][sp])
+            spans_by_split[sp].extend(sft_en["spans_by_split"][sp])
             doc_ids_by_split[sp].update(sft_en["doc_ids_by_split"][sp])
             all_titles_checked.update(sft_en["titles_by_split"][sp])
 
@@ -2888,27 +3253,30 @@ def build_datasets(
     val_struct_norm = {normalize_vi_ascii(s.text) for s in struct_by_split["val"]}
     struct_by_split["train"] = _dedup_struct(struct_by_split["train"], val_struct_norm)
 
-    # Deduplicate cross-split exact normalized queries across Head 1, Head 3, Head 4
+    # Deduplicate cross-split exact normalized queries across Head 1, Head 3, Head 4, Head 5
     val_q_norm = (
         {_norm_key(p.query) for p in pairs_by_split["val"]}
         | {_norm_key(c.query) for c in contrastive_by_split["val"]}
         | {_norm_key(ep.query) for ep in doc_router_by_split["val"]}
+        | {_norm_key(sp_item.query) for sp_item in spans_by_split["val"]}
     )
     pairs_by_split["train"] = [p for p in pairs_by_split["train"] if _norm_key(p.query) not in val_q_norm]
     contrastive_by_split["train"] = [c for c in contrastive_by_split["train"] if _norm_key(c.query) not in val_q_norm]
     doc_router_by_split["train"] = [ep for ep in doc_router_by_split["train"] if _norm_key(ep.query) not in val_q_norm]
+    spans_by_split["train"] = [sp_item for sp_item in spans_by_split["train"] if _norm_key(sp_item.query) not in val_q_norm]
 
     oos_by_split = {
         "train": [_nfc(q) for q in OOS_QUERIES_TRAIN],
         "val": [_nfc(q) for q in OOS_QUERIES_VAL],
     }
 
-    # Strict programmatic Zero-Leakage Audit against ALL 4 benchmark files
+    # Strict programmatic Zero-Leakage Audit against ALL 4 benchmark files + 5 corpus MDs
     leakage_audit = audit_zero_leakage(
         excl=excl,
         pairs=pairs_by_split["train"] + pairs_by_split["val"],
         contrastive=contrastive_by_split["train"] + contrastive_by_split["val"],
         episodes=doc_router_by_split["train"] + doc_router_by_split["val"],
+        spans=spans_by_split["train"] + spans_by_split["val"],
         oos_queries=oos_by_split["train"] + oos_by_split["val"],
         doc_ids=sorted(doc_ids_by_split["train"] | doc_ids_by_split["val"]),
         titles=sorted(all_titles_checked),
@@ -2924,6 +3292,8 @@ def build_datasets(
         "pairs_val": pairs_by_split["val"],
         "doc_router_train": doc_router_by_split["train"],
         "doc_router_val": doc_router_by_split["val"],
+        "spans_train": spans_by_split["train"],
+        "spans_val": spans_by_split["val"],
         "passages_by_split": passages_by_split,
         "oos_queries_by_split": oos_by_split,
         "doc_ids_by_split": {

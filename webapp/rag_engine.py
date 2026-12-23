@@ -1001,6 +1001,7 @@ class DocumentRAGEngine:
                     }
                     for ch in new_chunks
                 ])
+                self.prewarm_unified_cache(new_chunks)
         return rec
 
     def consolidate_self_study_qa(self, doc_id: str) -> Optional[Dict[str, Any]]:
@@ -1355,6 +1356,101 @@ class DocumentRAGEngine:
             }
             for ch in new_chunks
         ])
+        self.prewarm_unified_cache(new_chunks)
+
+    def prewarm_unified_cache(self, target_chunks: Optional[Sequence[DocChunk]] = None) -> int:
+        """
+        Pre-warms the UnifiedEncoderRuntime 16,384-entry LRU passage cache in ONE GPU pass
+        when Head 3 or Head 4 is active so query-time scoring hits cache in <1 ms.
+        """
+        try:
+            from src.unified_encoder.runtime import (
+                UnifiedEncoderRuntime,
+                is_head3_enabled,
+                is_head4_enabled,
+            )
+
+            if not (is_head3_enabled() or is_head4_enabled()):
+                return 0
+            rt = UnifiedEncoderRuntime.get_instance()
+            if rt is None:
+                return 0
+        except Exception:
+            return 0
+
+        chunks_seq = list(target_chunks) if target_chunks is not None else [
+            ch for ch in self.chunks
+            if (self.documents.get(ch.doc_id) is None or self.documents[ch.doc_id].enabled)
+        ]
+        if not chunks_seq:
+            return 0
+
+        to_warm: List[str] = []
+        seen: set = set()
+        cap = 4000
+
+        def _add(s: str) -> None:
+            k = (s or "").strip()[:2000]
+            if k and k not in seen and len(to_warm) < cap:
+                seen.add(k)
+                to_warm.append(k)
+
+        # Pass 1: chunk texts (Head 4 DocRouter) & section-prefixed texts (Head 3 EvidenceVerifier)
+        for ch in chunks_seq:
+            txt = ch.text or ""
+            _add(txt)
+            sec = ch.section or ""
+            if sec and sec not in txt[:140]:
+                _add(f"{sec}\n{txt}")
+
+        # Pass 2: paragraphs & short lead sentences (Synthesizer Head 3) if corpus is compact and <= 4,000 strings
+        if len(chunks_seq) <= 300 and len(to_warm) < cap:
+            for ch in chunks_seq:
+                if len(to_warm) >= cap:
+                    break
+                txt = (ch.text or "").strip()
+                if not txt:
+                    continue
+                sec = (ch.section or "").strip()
+                paras = StructuredExtractiveSynthesizer._split_paragraphs(txt)
+                cand_paras = [
+                    p for p in paras
+                    if not (
+                        p.startswith("#")
+                        or p.startswith("|")
+                        or p.startswith("```")
+                        or StructuredExtractiveSynthesizer._is_universal_heading(p)
+                    )
+                ]
+                for p in cand_paras[:6]:
+                    _add(p)
+                    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", p) if len(s.strip()) > 15]
+                    for s_txt in sents[:6]:
+                        _add(s_txt)
+                        if len(to_warm) >= cap:
+                            break
+                    if len(to_warm) >= cap:
+                        break
+                if len(to_warm) < cap:
+                    flat_sents = [
+                        s.strip()
+                        for s in re.split(r"(?<=[.!?])\s+", txt.replace("\n", " "))
+                        if len(s.strip()) > 15
+                    ]
+                    if not flat_sents and txt:
+                        flat_sents = [txt[:360]]
+                    for s_txt in flat_sents[:6]:
+                        scored_s = f"{sec}: {s_txt}" if (sec and sec.lower() not in s_txt.lower()) else s_txt
+                        _add(scored_s)
+                        if len(to_warm) >= cap:
+                            break
+
+        if not to_warm:
+            return 0
+        try:
+            return int(rt.prewarm_passages(to_warm))
+        except Exception:
+            return 0
 
     def _rebuild_index(self, force: bool = False) -> None:
         with self.cms_memory.lock:
@@ -1364,6 +1460,7 @@ class DocumentRAGEngine:
                 stored_ids = self.vector_store.stored_chunk_ids()
                 current_ids = {ch.chunk_id for ch in self.chunks}
                 if stored_ids is not None and stored_ids == current_ids:
+                    self.prewarm_unified_cache()
                     return
             self.vector_store.clear()
             if self.chunks:
@@ -1382,6 +1479,7 @@ class DocumentRAGEngine:
                     }
                     for ch in self.chunks
                 ])
+                self.prewarm_unified_cache()
 
     def _fuzzy_expand_tokens(self, tokens: List[str]) -> List[str]:
         if not self._df:
@@ -2020,13 +2118,13 @@ class DocumentRAGEngine:
     # -------------------------------------------------------------------------
     # Answer Synthesis (100% Internal Structured SA-CMS Synthesizer)
     # -------------------------------------------------------------------------
-    def _synthesize_cms_rag_answer(
+    def _synthesize_cms_rag_result(
         self,
         query: str,
         citations: List[Dict[str, Any]],
         detail_level: str = "detailed",
         contradictions: Optional[List[Dict[str, Any]]] = None,
-    ) -> str:
+    ) -> Any:
         q_tokens = set(self._fuzzy_expand_tokens(expand_query_tokens(query, include_ml_synonyms=any(c["doc_id"].startswith("builtin_") for c in citations))))
         norm_q = strip_accents(query.lower())
         qa_info = QueryUnderstanding.analyze(query)
@@ -2034,18 +2132,32 @@ class DocumentRAGEngine:
             kw in norm_q
             for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "overview", "summarize", "all")
         )
-        res = self.synthesizer.synthesize(
+        return self.synthesizer.synthesize(
             query=query,
             citations=citations,
             q_tokens=q_tokens,
             extra={
                 "is_chapter_overview": is_chap_overview,
+                "is_overview": bool(qa_info.get("is_overview")),
                 "is_compare": bool(qa_info["is_compare"]),
                 "detail_level": detail_level,
                 "contradictions": list(contradictions or []),
             },
         )
-        return res.answer
+
+    def _synthesize_cms_rag_answer(
+        self,
+        query: str,
+        citations: List[Dict[str, Any]],
+        detail_level: str = "detailed",
+        contradictions: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        return self._synthesize_cms_rag_result(
+            query=query,
+            citations=citations,
+            detail_level=detail_level,
+            contradictions=contradictions,
+        ).answer
 
     @staticmethod
     def _extract_best_sentences(text: str, q_tokens: set, max_items: int = 3) -> List[str]:
@@ -2669,12 +2781,14 @@ class DocumentRAGEngine:
 
         context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, citations)
         t_syn0 = time.perf_counter()
-        answer = self._synthesize_cms_rag_answer(
+        synth_res = self._synthesize_cms_rag_result(
             retrieval_query,
             citations,
             detail_level=detail_level,
             contradictions=contradictions,
         )
+        answer = synth_res.answer
+        synth_tel = getattr(synth_res, "telemetry", None) or {}
         synth_ms = round((time.perf_counter() - t_syn0) * 1000.0, 2)
         ram_mb = 0.0
         try:
@@ -2693,18 +2807,28 @@ class DocumentRAGEngine:
 
         h1_active = False
         h4_active = False
+        h5_active = False
         try:
             from src.unified_encoder.runtime import UnifiedEncoderRuntime
 
             h1_active = UnifiedEncoderRuntime.is_head1_enabled()
             h4_active = UnifiedEncoderRuntime.is_head4_enabled()
+            h5_active = UnifiedEncoderRuntime.is_head5_enabled()
         except Exception:
             pass
         doc_router_top1 = None
+        top_doc_domain = "general"
+        top_doc_versions: List[str] = []
         if citations:
             cs0 = citations[0].get("channel_scores")
             if isinstance(cs0, dict) and "doc_router" in cs0:
                 doc_router_top1 = cs0["doc_router"]
+            top_did = str(citations[0].get("doc_id") or "")
+            if top_did:
+                d_node = self.cms_memory.get_document_node(top_did)
+                if d_node is not None:
+                    top_doc_domain = str(getattr(d_node, "domain_tag", "general") or "general")
+                    top_doc_versions = list(getattr(d_node, "version_tags", []) or [])
 
         telemetry = {
             "engine": (
@@ -2721,6 +2845,11 @@ class DocumentRAGEngine:
             "hybrid_retrieval_enabled": eff_cfg.enabled,
             "head1_contrastive_active": h1_active,
             "head4_doc_router_active": h4_active,
+            "head5_answer_span_active": h5_active,
+            "extracted_span": str(synth_tel.get("extracted_span") or ""),
+            "span_confidence": float(synth_tel.get("span_confidence") or 0.0),
+            "domain_tag": top_doc_domain,
+            "version_tags": top_doc_versions,
             "doc_router_top1_prob": doc_router_top1,
             "channel_counts": channel_counts,
             "timings_ms": retrieval_timings,

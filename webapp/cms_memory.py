@@ -113,6 +113,87 @@ class SectionMemoryNode:
     updated_at: float = field(default_factory=time.time)
 
 
+_DOMAIN_KEYWORDS: Dict[str, Tuple[str, ...]] = {
+    "finance": (
+        "doanh thu", "loi nhuan", "tai chinh", "ebitda", "arr", "nrr", "churn", "ngan sach",
+        "chi phi", "co tuc", "bao cao tai chinh", "bien loi nhuan", "revenue", "profit",
+        "financial", "fiscal", "quarterly", "budget", "balance sheet", "cash flow", "margin",
+    ),
+    "legal": (
+        "dieu khoan", "hop dong", "quy dinh", "phap ly", "nghi dinh", "thong tu", "bo luat",
+        "vi pham", "che tai", "quyen va nghia vu", "luat", "contract", "clause", "regulation",
+        "statute", "compliance", "liability", "legal", "gdpr", "policy",
+    ),
+    "medical": (
+        "benh nhan", "chan doan", "dieu tri", "huyet ap", "tim mach", "lam sang", "lieu luong",
+        "y te", "benh vien", "trieu chung", "duoc pham", "patient", "diagnosis", "clinical",
+        "treatment", "hypertension", "dosage", "medical", "hospital", "therapy", "lvef",
+    ),
+    "tech_ai": (
+        "hoc may", "hoc sau", "mang no ron", "kien truc", "thuat toan", "co so du lieu",
+        "bao mat", "ma hoa", "giao thuc", "transformer", "embedding", "bm25", "rag",
+        "neural", "algorithm", "software", "protocol", "latency", "api", "jwt", "docker",
+    ),
+    "academic": (
+        "nghien cuu", "luan van", "khoa luan", "bao cao chuyen nganh", "tai lieu tham khao",
+        "thuc nghiem", "phuong phap nghien cuu", "chuong 1", "abstract", "methodology",
+        "experiment", "bibliography", "thesis", "dissertation", "university",
+    ),
+}
+
+_VERSION_YEAR_RE = re.compile(r"\b(202\d|2030)\b")
+_VERSION_QUARTER_RE = re.compile(r"\b(?:q|quy\s*)([1-4])\b", re.IGNORECASE)
+_VERSION_NUM_RE = re.compile(r"\b(?:v|version\s*)([1-9](?:\.\d+)?)\b", re.IGNORECASE)
+
+
+def _infer_doc_domain_and_versions(doc_name: str, text_sample: str) -> Tuple[str, List[str]]:
+    """Lightweight deterministic classifier for SA-CMS Level-3 domain & version/period tags."""
+    name_norm = _strip_accents((doc_name or "").lower())
+    sample_norm = _strip_accents((text_sample or "")[:3000].lower())
+    combined = f"{name_norm} {sample_norm}"
+
+    best_domain = "general"
+    best_score = 0
+    for domain, cues in _DOMAIN_KEYWORDS.items():
+        score = 0
+        for cue in cues:
+            if len(cue) <= 4:
+                pat = r"\b" + re.escape(cue) + r"\b"
+                in_name = bool(re.search(pat, name_norm))
+                in_body = bool(re.search(pat, sample_norm))
+            else:
+                in_name = cue in name_norm
+                in_body = cue in sample_norm
+            if in_name:
+                score += 2
+            elif in_body:
+                score += 1
+        if score > best_score:
+            best_score = score
+            best_domain = domain
+    if best_score < 2:
+        best_domain = "general"
+
+    versions: List[str] = []
+    seen: set = set()
+    for m in _VERSION_YEAR_RE.findall(combined):
+        if m not in seen:
+            seen.add(m)
+            versions.append(m)
+    for m in _VERSION_QUARTER_RE.findall(combined):
+        tag = f"Q{m}"
+        if tag not in seen:
+            seen.add(tag)
+            versions.append(tag)
+    for m in _VERSION_NUM_RE.findall(combined):
+        tag = f"v{m}"
+        if tag not in seen:
+            seen.add(tag)
+            versions.append(tag)
+
+    return best_domain, versions[:8]
+
+
 @dataclass
 class DocumentMemoryNode:
     """Level-3 memory node representing an entire document."""
@@ -128,6 +209,8 @@ class DocumentMemoryNode:
     section_relations: List[str] = field(default_factory=list)
     section_ids: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    domain_tag: str = "general"
+    version_tags: List[str] = field(default_factory=list)
     last_accessed: float = field(default_factory=time.time)
 
 
@@ -920,6 +1003,11 @@ class MultiTimescaleMemory:
                 k for k, _ in sorted(all_term_counts.items(), key=lambda x: -x[1])[:12]
             ]
             doc_summary = " | ".join(sec_summaries[:4])[:500]
+            text_sample = " ".join(
+                (getattr(ch, "section", "") + " " + getattr(ch, "text", ""))
+                for ch in chunks[:6]
+            )[:3200]
+            domain_tag, version_tags = _infer_doc_domain_and_versions(doc_name, text_sample)
             self._documents[doc_id] = DocumentMemoryNode(
                 doc_id=doc_id,
                 doc_name=doc_name,
@@ -932,8 +1020,14 @@ class MultiTimescaleMemory:
                 section_relations=sec_relations[:20],
                 section_ids=sec_ids,
                 warnings=list(warnings or []),
+                domain_tag=domain_tag,
+                version_tags=version_tags,
             )
             self._evict_if_needed()
+
+    def get_document_node(self, doc_id: str) -> Optional[DocumentMemoryNode]:
+        with self._lock:
+            return self._documents.get(doc_id)
 
     def remove_document(self, doc_id: str) -> None:
         with self._lock:

@@ -195,48 +195,18 @@ class StructHopeHomegrownEncoder:
             self._tokenizer = tokenizer
             self.dim = int(cfg.d_model)
 
-    def _forward_struct_hope_batch(
-        self,
-        batch_texts: Sequence[str],
-        max_length: int,
-    ) -> np.ndarray:
+    def _run_struct_hope_hidden(self, inp: torch.Tensor) -> torch.Tensor:
         """
-        Extract L2-normalized FP32 neural representations `[B, 384]` directly from frozen `StructHOPE`.
-
-        Shapes:
-          - input_ids: [B, T] (right-padded with `<PAD>`, `T <= min(max_length, cfg.max_seq_len)`)
-          - mask:      [B, T, 1] float32 (1.0 on real tokens, 0.0 on `<PAD>`)
-          - hidden:    [B, T, 384] (`tok_emb + pos_emb -> blocks(eta_scale=0.0) -> ln_f`)
-          - pooled:    [B, 384] FP32 masked mean-pooled & L2-normalized
+        Run frozen `StructHOPE` backbone on `inp: [B, T]` -> de-biased FP32 hidden `[B, T, D]`.
 
         Because `CausalSelfAttention` is strictly causal and `HopeBlock` is evaluated with
         fresh initial memory states and `eta_scale=0.0`, real token representations `0..L_b-1`
         are mathematically invariant to right-padding and batch size.
         """
-        assert self._model is not None and self._tokenizer is not None and self._cfg is not None
+        assert self._model is not None and self._cfg is not None
         cfg = self._cfg
-        tok = self._tokenizer
         model = self._model
-
-        eff_max = max(1, min(int(max_length), int(cfg.max_seq_len)))
-        ids_list: List[List[int]] = []
-        max_t = 1
-        for text in batch_texts:
-            ids = tok.encode(text)[:eff_max]
-            if not ids:
-                ids = [tok.eos_id]
-            ids_list.append(ids)
-            if len(ids) > max_t:
-                max_t = len(ids)
-
-        bsz = len(ids_list)
-        inp = torch.full((bsz, max_t), tok.pad_id, dtype=torch.long, device=self.device)
-        mask = torch.zeros((bsz, max_t, 1), dtype=torch.float32, device=self.device)
-        for b, ids in enumerate(ids_list):
-            n_tok = len(ids)
-            inp[b, :n_tok] = torch.tensor(ids, dtype=torch.long, device=self.device)
-            mask[b, :n_tok, 0] = 1.0
-
+        bsz, max_t = inp.shape
         use_cuda = self.device.startswith("cuda")
 
         def _run_blocks(use_fp16: bool) -> torch.Tensor:
@@ -267,12 +237,140 @@ class StructHopeHomegrownEncoder:
             # Remove learned LayerNorm affine bias (weight-derived, zero data leakage) to reduce LM anisotropy
             if model.ln_f.bias is not None:
                 hidden = hidden - model.ln_f.bias.detach().to(dtype=torch.float32)
+            return hidden
 
+    def _forward_struct_hope_batch(
+        self,
+        batch_texts: Sequence[str],
+        max_length: int,
+    ) -> np.ndarray:
+        """
+        Extract L2-normalized FP32 neural representations `[B, 384]` directly from frozen `StructHOPE`.
+
+        Shapes:
+          - input_ids: [B, T] (right-padded with `<PAD>`, `T <= min(max_length, cfg.max_seq_len)`)
+          - mask:      [B, T, 1] float32 (1.0 on real tokens, 0.0 on `<PAD>`)
+          - hidden:    [B, T, 384] (`tok_emb + pos_emb -> blocks(eta_scale=0.0) -> ln_f`)
+          - pooled:    [B, 384] FP32 masked mean-pooled & L2-normalized
+        """
+        assert self._model is not None and self._tokenizer is not None and self._cfg is not None
+        cfg = self._cfg
+        tok = self._tokenizer
+
+        eff_max = max(1, min(int(max_length), int(cfg.max_seq_len)))
+        ids_list: List[List[int]] = []
+        max_t = 1
+        for text in batch_texts:
+            ids = tok.encode(text)[:eff_max]
+            if not ids:
+                ids = [tok.eos_id]
+            ids_list.append(ids)
+            if len(ids) > max_t:
+                max_t = len(ids)
+
+        bsz = len(ids_list)
+        inp = torch.full((bsz, max_t), tok.pad_id, dtype=torch.long, device=self.device)
+        mask = torch.zeros((bsz, max_t, 1), dtype=torch.float32, device=self.device)
+        for b, ids in enumerate(ids_list):
+            n_tok = len(ids)
+            inp[b, :n_tok] = torch.tensor(ids, dtype=torch.long, device=self.device)
+            mask[b, :n_tok, 0] = 1.0
+
+        with torch.inference_mode():
+            hidden = self._run_struct_hope_hidden(inp)  # [B, T, D]
             summed = (hidden * mask).sum(dim=1)  # [B, D]
             counts = mask.sum(dim=1).clamp(min=1e-9)  # [B, 1]
             pooled = summed / counts  # [B, D]
             pooled = F.normalize(pooled, p=2, dim=-1, eps=1e-12)  # [B, D]
             return pooled.detach().cpu().numpy().astype(np.float32, copy=False)
+
+    def encode_token_hidden_states(
+        self,
+        texts: Sequence[str],
+        max_length: int = HOMEGROWN_MAX_LENGTH,
+        batch_size: int = 32,
+    ) -> Tuple[np.ndarray, np.ndarray, List[List[Tuple[int, int]]]]:
+        """
+        Extract per-token L2-normalized FP32 hidden states from frozen `StructHOPE` WITHOUT pooling.
+
+        Returns:
+          - hidden_np:  np.ndarray `[B, T, 384]` float32 (L2-normalized per real token, 0.0 on `<PAD>`)
+          - mask_np:    np.ndarray `[B, T]` float32 (`1.0` on real tokens, `0.0` on `<PAD>`)
+          - char_spans: List[List[Tuple[int, int]]] of length `B`; entry `b` has length `real_len`
+                        with clamped `(char_start, char_end)` offsets directly into `texts[b]`.
+        """
+        self.ensure_loaded()
+        assert self._model is not None and self._tokenizer is not None and self._cfg is not None
+
+        n = len(texts)
+        if n == 0:
+            return (
+                np.zeros((0, 1, self.dim), dtype=np.float32),
+                np.zeros((0, 1), dtype=np.float32),
+                [],
+            )
+
+        tok = self._tokenizer
+        eff_max = max(1, min(int(max_length), int(self._cfg.max_seq_len)))
+
+        ids_list: List[List[int]] = []
+        char_spans: List[List[Tuple[int, int]]] = []
+        real_lens: List[int] = []
+        global_max_t = 1
+
+        for raw in texts:
+            s = raw or ""
+            slen = len(s)
+            if not s.strip():
+                ids_list.append([tok.eos_id])
+                char_spans.append([])
+                real_lens.append(0)
+                continue
+            enc = tok.tokenizer.encode(s)
+            ids = list(enc.ids)[:eff_max]
+            raw_offsets = list(enc.offsets)[:eff_max]
+            if not ids:
+                ids_list.append([tok.eos_id])
+                char_spans.append([])
+                real_lens.append(0)
+                continue
+            spans_b: List[Tuple[int, int]] = []
+            for cs, ce in raw_offsets:
+                cs_c = max(0, min(int(cs), slen))
+                ce_c = max(cs_c, min(int(ce), slen))
+                spans_b.append((cs_c, ce_c))
+            ids_list.append(ids)
+            char_spans.append(spans_b)
+            n_tok = len(ids)
+            real_lens.append(n_tok)
+            if n_tok > global_max_t:
+                global_max_t = n_tok
+
+        hidden_out = np.zeros((n, global_max_t, self.dim), dtype=np.float32)
+        mask_out = np.zeros((n, global_max_t), dtype=np.float32)
+        bs = max(1, int(batch_size))
+
+        with self._infer_lock, torch.inference_mode():
+            for start in range(0, n, bs):
+                end = min(start + bs, n)
+                sub_ids = ids_list[start:end]
+                sub_lens = real_lens[start:end]
+                sub_max_t = max(1, max(len(x) for x in sub_ids))
+                cur_b = end - start
+
+                inp = torch.full((cur_b, sub_max_t), tok.pad_id, dtype=torch.long, device=self.device)
+                mask = torch.zeros((cur_b, sub_max_t), dtype=torch.float32, device=self.device)
+                for loc_i, (ids_b, rlen) in enumerate(zip(sub_ids, sub_lens)):
+                    inp[loc_i, : len(ids_b)] = torch.tensor(ids_b, dtype=torch.long, device=self.device)
+                    if rlen > 0:
+                        mask[loc_i, :rlen] = 1.0
+
+                h = self._run_struct_hope_hidden(inp)  # [cur_b, sub_max_t, D]
+                h = F.normalize(h, p=2, dim=-1, eps=1e-12) * mask.unsqueeze(-1)
+                hidden_out[start:end, :sub_max_t, :] = h.detach().cpu().numpy().astype(np.float32, copy=False)
+                mask_out[start:end, :sub_max_t] = mask.detach().cpu().numpy().astype(np.float32, copy=False)
+
+        return hidden_out, mask_out, char_spans
 
     def encode_raw_embeddings(
         self,
@@ -328,15 +426,17 @@ class StructHopeHomegrownEncoder:
     def _ensure_head1_loaded(self) -> Any:
         """Lazily load optional Head 1 (`ContrastiveProjectionHead`) from `heads.pt` on CPU (<0.3ms/query)."""
         ckpt = _resolve_unified_heads_ckpt()
-        ckpt_key = str(ckpt)
-        if self._head1_ckpt_sig == (ckpt_key, 1):
-            return self._head1
-
         if not ckpt.is_file():
             return None
+        try:
+            sig = (str(ckpt.resolve()), int(ckpt.stat().st_mtime_ns))
+        except OSError:
+            return None
+        if self._head1_ckpt_sig == sig:
+            return self._head1
 
         with self._head1_lock:
-            if self._head1_ckpt_sig == (ckpt_key, 1):
+            if self._head1_ckpt_sig == sig:
                 return self._head1
             try:
                 payload = torch.load(str(ckpt), map_location="cpu", weights_only=False)
@@ -345,7 +445,7 @@ class StructHopeHomegrownEncoder:
                 c_sd = {k[len(c_prefix) :]: v for k, v in sd.items() if k.startswith(c_prefix)}
                 if not c_sd:
                     self._head1 = None
-                    self._head1_ckpt_sig = (ckpt_key, 1)
+                    self._head1_ckpt_sig = sig
                     return None
                 from src.unified_encoder.model import ContrastiveProjectionHead
 
@@ -361,11 +461,11 @@ class StructHopeHomegrownEncoder:
                 for param in head1.parameters():
                     param.requires_grad_(False)
                 self._head1 = head1
-                self._head1_ckpt_sig = (ckpt_key, 1)
+                self._head1_ckpt_sig = sig
                 return self._head1
             except Exception:
                 self._head1 = None
-                self._head1_ckpt_sig = (ckpt_key, 1)
+                self._head1_ckpt_sig = sig
                 return None
 
     def is_head1_contrastive_active(self) -> bool:
