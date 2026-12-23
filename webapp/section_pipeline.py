@@ -822,18 +822,36 @@ class OutOfScopeGuard:
 
         best_norm_cov = 0.0
         best_acc_cov = 0.0
-        for c in citations[:3]:
+        union_toks: set = set()
+        for idx_c, c in enumerate(citations[:4]):
             combo = f"{c.get('doc_name', '')} {c.get('section', '')} {c.get('section_path', '')} {c.get('text', '')}"
             c_toks = set(_norm_tokens(combo))
-            norm_cov = len(q_set & c_toks) / max(1, len(q_set))
-            if norm_cov > best_norm_cov:
-                best_norm_cov = norm_cov
+            union_toks |= c_toks
+            if idx_c < 3:
+                norm_cov = len(q_set & c_toks) / max(1, len(q_set))
+                if norm_cov > best_norm_cov:
+                    best_norm_cov = norm_cov
 
-            if q_accent:
-                c_acc = {w for w in re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFC", combo.lower())) if not w.isascii()}
-                acc_cov = len(q_accent & c_acc) / len(q_accent)
-                if acc_cov > best_acc_cov:
-                    best_acc_cov = acc_cov
+                if q_accent:
+                    c_acc = {w for w in re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFC", combo.lower())) if not w.isascii()}
+                    acc_cov = len(q_accent & c_acc) / len(q_accent)
+                    if acc_cov > best_acc_cov:
+                        best_acc_cov = acc_cov
+
+        # Non-accented (EN) long multi-hop queries may distribute evidence across top citations
+        if not q_accent and len(q_set) >= 6:
+            union_cov = len(q_set & union_toks) / max(1, len(q_set))
+            union_thr = 0.35 if len(q_set) >= 10 else 0.40
+            if union_cov >= union_thr:
+                return False
+            if (
+                len(citations) >= 2
+                and citations[0].get("evidence_label") == "direct_answer"
+                and citations[1].get("evidence_label") in ("direct_answer", "supporting")
+                and float(citations[0].get("evidence_score", 0.0) or 0.0) >= 0.55
+                and best_norm_cov >= 0.22
+            ):
+                return False
 
         # Refuse when normalized content coverage is too low (<0.40), or borderline (<0.55) with weak accented Vietnamese match
         if best_norm_cov < 0.40:

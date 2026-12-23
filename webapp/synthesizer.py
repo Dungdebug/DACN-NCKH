@@ -476,7 +476,11 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 return [top_p] + attached_bullets
 
         # Multi-bullet / multi-paragraph coverage when distinct query terms span multiple bullets (e.g. ARR+NRR+Churn)
-        max_bullets = min(max_items, 2) if is_secondary else max(max_items, 5)
+        top_h3_ans = h3_by_idx.get(top_idx, (0.0, 0.0))[1]
+        if is_secondary and top_h3_ans >= h3_ans_thr and not top_p.rstrip().endswith(":"):
+            max_bullets = 1
+        else:
+            max_bullets = min(max_items, 2) if is_secondary else max(max_items, 5)
         chosen_paras: List[Tuple[int, str]] = [(top_idx, top_p)]
         covered_toks = set(top_matched)
         remaining_toks = q_clean - covered_toks
@@ -518,16 +522,34 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", top_p) if len(s.strip()) > 15]
         if not sents:
             return [top_p]
-        if (not is_secondary and max_items >= 3 and len(top_p) <= 950) or len(sents) <= max_items:
+        head3_rt = _get_head3_runtime() if (query and len(sents) > 1) else None
+        can_trim_secondary = bool(is_secondary and head3_rt is not None and len(sents) >= 2 and max_items >= 2)
+        if not can_trim_secondary and (
+            (not is_secondary and max_items >= 3 and len(top_p) <= 950) or len(sents) <= max_items
+        ):
             return sents
 
-        scored_cands: List[Tuple[float, int, str]] = []
+        sent_h3: List[Tuple[float, float]] = []
+        if head3_rt is not None and (len(sents) > max_items or can_trim_secondary):
+            try:
+                sent_h3 = head3_rt.score_query_texts(query, sents)
+            except Exception:
+                sent_h3 = []
+
+        scored_cands: List[Tuple[float, int, str, float]] = []
         for pos, cand in enumerate(sents):
             toks = _tok_norm(cand)
             overlap = _spec_weight(toks & q_clean)
-            scored_cands.append((overlap * 2.0 + (0.2 if pos == 0 else 0.0), pos, cand))
+            lex_sc = overlap * 2.0 + (0.2 if pos == 0 else 0.0)
+            rel_p, ans_p = sent_h3[pos] if pos < len(sent_h3) else (0.0, 0.0)
+            fused_sc = lex_sc + (4.0 * ans_p + 1.5 * rel_p if sent_h3 else 0.0)
+            scored_cands.append((fused_sc, pos, cand, ans_p))
         scored_cands.sort(key=lambda x: (-x[0], x[1]))
-        chosen = sorted(scored_cands[:max_items], key=lambda x: x[1])
+        eff_max = max_items
+        sec_trim_thr = float(getattr(head3_rt, "refusal_threshold", 0.55)) if head3_rt is not None else 0.70
+        if is_secondary and sent_h3 and scored_cands and scored_cands[0][3] >= sec_trim_thr:
+            eff_max = 1
+        chosen = sorted(scored_cands[:eff_max], key=lambda x: x[1])
         return [c[2] for c in chosen]
 
     def synthesize(
@@ -734,9 +756,13 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             exact_path = str(exact_cit.get("section_path") or exact_cit.get("section") or "")
             child_prefix = f"{exact_path} > " if exact_path else ""
             q_clean_exact = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
+            ep_toks_exact = _tok_norm(f"{exact_cit.get('section', '')} {exact_para}")
+            uncovered_exact = q_clean_exact - ep_toks_exact
             max_sibs = 2 if len(q_clean_exact) >= 4 else 4
             exact_ev = float(exact_cit.get("evidence_score", 0.0) or 0.0)
-            sub_lines: List[str] = []
+
+            is_en_exact = not any(ord(ch) > 127 for ch in (query or ""))
+            sib_cands: List[Tuple[bool, int, float, Dict[str, Any]]] = []
             for sib in citations:
                 if sib is exact_cit or sib["doc_name"] != exact_cit["doc_name"]:
                     continue
@@ -745,10 +771,16 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 is_direct_sib = sib.get("evidence_label") == "direct_answer"
                 if not (is_child or is_direct_sib):
                     continue
+                sib_ev = float(sib.get("evidence_score", 0.0) or 0.0)
+                sib_novel = len(uncovered_exact & _tok_norm(f"{sib.get('section', '')} {sib.get('text', '')}"))
                 if len(q_clean_exact) >= 4 and not is_child:
-                    sib_ev = float(sib.get("evidence_score", 0.0) or 0.0)
-                    if sib_ev < exact_ev - 0.15:
+                    if sib_ev < exact_ev - 0.15 and (not is_en_exact or sib_novel == 0):
                         continue
+                sib_cands.append((is_child, sib_novel, sib_ev, sib))
+
+            sib_cands.sort(key=lambda item: (item[0], item[1] > 0, item[1], item[2]), reverse=True)
+            sub_lines: List[str] = []
+            for is_child, _, _, sib in sib_cands:
                 sib_sents = _filter_unique(
                     self.extract_best_sentences(
                         sib["text"],
@@ -823,7 +855,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             q_clean = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
             p0_ev = float(primary.get("evidence_score", 0.0) or 0.0)
             p0_toks = _tok_norm(
-                f"{primary.get('doc_name', '')} {primary.get('section_path', '')} "
+                f"{primary.get('section_path', '')} "
                 f"{primary.get('section', '')} {primary.get('text', '')}"
             )
             uncovered = q_clean - p0_toks
@@ -831,32 +863,83 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             p0_path = str(primary.get("section_path") or primary.get("section") or "")
             p0_child_prefix = f"{p0_path} > " if p0_path else ""
             has_ev_labels = bool(primary.get("evidence_label"))
-            kept_extra = 0
-            for c in citations[1:max_cits]:
+
+            is_en_multihop = (not any(ord(ch) > 127 for ch in (query or ""))) and len(q_clean) >= 6
+            sec_pool = list(citations[1:max_cits])
+            sec_max_ans: Dict[int, float] = {}
+            if is_en_multihop and sec_pool and query:
+                head3_rt = _get_head3_runtime()
+                if head3_rt is not None:
+                    flat_sents: List[str] = []
+                    flat_owners: List[int] = []
+                    for s_idx, c in enumerate(sec_pool):
+                        sec_hdr = str(c.get("section") or "").strip()
+                        c_sents = [
+                            s.strip()
+                            for s in re.split(r"(?<=[.!?])\s+", (c.get("text") or "").replace("\n", " "))
+                            if len(s.strip()) > 15
+                        ]
+                        if not c_sents and (c.get("text") or "").strip():
+                            c_sents = [(c.get("text") or "").strip()[:360]]
+                        for s_txt in c_sents[:6]:
+                            scored_s = f"{sec_hdr}: {s_txt}" if (sec_hdr and sec_hdr.lower() not in s_txt.lower()) else s_txt
+                            flat_sents.append(scored_s)
+                            flat_owners.append(s_idx)
+                    if flat_sents:
+                        try:
+                            h3_out = head3_rt.score_query_texts(query, flat_sents)
+                            for owner_idx, (_, ans_p) in zip(flat_owners, h3_out):
+                                if ans_p > sec_max_ans.get(owner_idx, 0.0):
+                                    sec_max_ans[owner_idx] = float(ans_p)
+                        except Exception:
+                            sec_max_ans = {}
+
+            sec_meta: List[Tuple[int, Dict[str, Any], bool, bool, float, int, float, bool]] = []
+            for s_idx, c in enumerate(sec_pool):
                 is_direct = (c.get("evidence_label") == "direct_answer") if has_ev_labels else True
                 c_path = str(c.get("section_path") or c.get("section") or "")
                 is_child = bool(p0_child_prefix and c_path.startswith(p0_child_prefix))
                 c_ev = float(c.get("evidence_score", 0.0) or 0.0)
+                c_toks = _tok_norm(f"{c.get('section', '')} {c.get('text', '')}")
+                novel_hits = len(uncovered & c_toks)
+                c_ans_p = sec_max_ans.get(s_idx, 0.0)
+                c_is_bridge = is_en_multihop and ("2nd-hop same-doc bridge" in str(c.get("evidence_reason") or ""))
+                sec_meta.append((s_idx, c, is_direct, is_child, c_ev, novel_hits, c_ans_p, c_is_bridge))
+
+            sec_meta.sort(
+                key=lambda item: (
+                    item[3],
+                    item[5] > 0 or item[6] >= 0.55 or item[7],
+                    item[5],
+                    round(item[6], 3),
+                    item[4],
+                ),
+                reverse=True,
+            )
+
+            kept_extra = 0
+            for _, c, is_direct, is_child, c_ev, novel_hits, c_ans_p, c_is_bridge in sec_meta:
                 if len(q_clean) >= 4:
-                    if kept_extra >= 2 and not is_child:
+                    extra_cap = 3 if (is_en_multihop and (novel_hits >= 1 or c_ans_p >= 0.55 or c_is_bridge)) else 2
+                    if kept_extra >= extra_cap and not is_child:
                         continue
-                    c_toks = _tok_norm(f"{c.get('section', '')} {c.get('text', '')}")
-                    novel_hits = len(uncovered & c_toks)
                     keep = (
                         is_child
                         or (novel_hits >= 1 and (p0_cov < 0.90 or c_ev >= p0_ev - 0.15))
                         or (p0_cov < 0.75 and is_direct and c_ev >= p0_ev - 0.12)
+                        or (is_en_multihop and (c_ans_p >= 0.55 or c_is_bridge))
                     )
                     if not keep:
                         continue
                 else:
                     if not (is_child or (is_direct and c_ev >= p0_ev - 0.10)):
                         continue
+                sec_max_items = 1 if (not is_child and (p0_cov >= (0.75 if is_en_multihop else 0.65))) else 2
                 sents = _filter_unique(
                     self.extract_best_sentences(
                         c["text"],
                         q_tokens,
-                        max_items=1 if (p0_cov >= 0.75 and not is_child) else 2,
+                        max_items=sec_max_items,
                         query=query,
                         is_secondary=True,
                     )

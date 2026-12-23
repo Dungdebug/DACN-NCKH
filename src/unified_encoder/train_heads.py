@@ -158,6 +158,77 @@ def compute_refusal_metrics(
     return out
 
 
+def compute_sentence_span_metrics(
+    pairs: Sequence[PairSample],
+    ans_prob: np.ndarray,
+) -> Dict[str, Any]:
+    """
+    Evaluate sentence-level answer-span selection on query-shared `*_sent_pos_ans`
+    vs `*_sent_neg_same_para` pairs:
+      - `sent_ans_acc1`: fraction of queries where max(ans_p(pos_sent)) > max(ans_p(neg_same_para_sents))
+      - `sent_ans_mrr` : mean reciprocal rank of top pos_sent among same-paragraph candidates
+    Broken down by overall, VI (`vi_*`), and EN (`en_*`).
+    """
+    grouped: Dict[Tuple[str, str], Dict[str, List[int]]] = defaultdict(lambda: {"pos": [], "neg": []})
+    for idx, p in enumerate(pairs):
+        if p.pair_type.endswith("_sent_pos_ans"):
+            grouped[(p.lang, p.query)]["pos"].append(idx)
+        elif p.pair_type.endswith("_sent_neg_same_para"):
+            grouped[(p.lang, p.query)]["neg"].append(idx)
+
+    def _agg(rows: List[Tuple[float, float, float]]) -> Dict[str, Any]:
+        if not rows:
+            return {"query_count": 0, "acc1": 0.0, "mrr": 0.0, "margin_mean": 0.0}
+        arr = np.asarray(rows, dtype=np.float64)
+        return {
+            "query_count": int(len(rows)),
+            "acc1": round(float(np.mean(arr[:, 0])), 4),
+            "mrr": round(float(np.mean(arr[:, 1])), 4),
+            "margin_mean": round(float(np.mean(arr[:, 2])), 4),
+        }
+
+    all_rows: List[Tuple[float, float, float]] = []
+    lang_rows: Dict[str, List[Tuple[float, float, float]]] = {"vi": [], "en": []}
+
+    for (lang, _q), buckets in grouped.items():
+        pos_ids = buckets["pos"]
+        neg_ids = buckets["neg"]
+        if not pos_ids or not neg_ids:
+            continue
+        max_pos = max(float(ans_prob[i]) for i in pos_ids)
+        neg_vals = [float(ans_prob[j]) for j in neg_ids]
+        max_neg = max(neg_vals)
+        hit = 1.0 if max_pos > max_neg else 0.0
+        # Conservative tie-breaking: negatives >= max_pos rank ahead of positive
+        rank = 1 + sum(1 for nv in neg_vals if nv >= max_pos)
+        rr = 1.0 / float(rank)
+        margin = max_pos - max_neg
+        rec = (hit, rr, margin)
+        all_rows.append(rec)
+        if lang in lang_rows:
+            lang_rows[lang].append(rec)
+
+    overall = _agg(all_rows)
+    vi_m = _agg(lang_rows["vi"])
+    en_m = _agg(lang_rows["en"])
+    return {
+        "sent_ans_query_count": overall["query_count"],
+        "sent_ans_acc1": overall["acc1"],
+        "sent_ans_mrr": overall["mrr"],
+        "sent_ans_margin_mean": overall["margin_mean"],
+        "vi_sent_ans_acc1": vi_m["acc1"],
+        "vi_sent_ans_mrr": vi_m["mrr"],
+        "vi_sent_ans_query_count": vi_m["query_count"],
+        "en_sent_ans_acc1": en_m["acc1"],
+        "en_sent_ans_mrr": en_m["mrr"],
+        "en_sent_ans_query_count": en_m["query_count"],
+        "by_language": {
+            "vi": vi_m,
+            "en": en_m,
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # Master Raw Embedding Table (frozen backbone encoded ONCE across all 4 heads)
 # ---------------------------------------------------------------------------
@@ -643,6 +714,7 @@ def train_head3_sentence_refusal(
     lr: float = 1.5e-3,
     weight_decay: float = 2e-2,
     rank_margin: float = 0.25,
+    sent_rank_margin: float = 0.35,
     patience: int = 10,
     seed: int = 42,
 ) -> Dict[str, Any]:
@@ -659,14 +731,23 @@ def train_head3_sentence_refusal(
     train_lex = np.asarray([p.lex_features for p in bal_train], dtype=np.float32)
     train_y = np.asarray([[p.rel_label, p.ans_label] for p in bal_train], dtype=np.float32)
 
-    # Build query-shared (pos_idx, neg_idx) pairs for Pairwise Margin Ranking Loss
+    # 1. Chunk-level query-shared (pos_idx, neg_idx) pairs for Pairwise Margin Ranking Loss (rel=1,ans=1 vs rel=0,ans=0)
     by_q_pos: Dict[str, List[int]] = defaultdict(list)
     by_q_neg: Dict[str, List[int]] = defaultdict(list)
+    # 2. Sentence-level query-shared (*_sent_pos_ans vs *_sent_neg_same_para) pairs strictly on ans_label logit
+    by_q_spos: Dict[str, List[int]] = defaultdict(list)
+    by_q_sneg: Dict[str, List[int]] = defaultdict(list)
+
     for i, p in enumerate(bal_train):
-        if p.ans_label == 1:
+        if p.pair_type.endswith("_sent_pos_ans"):
+            by_q_spos[p.query].append(i)
+        elif p.pair_type.endswith("_sent_neg_same_para"):
+            by_q_sneg[p.query].append(i)
+        elif p.ans_label == 1:
             by_q_pos[p.query].append(i)
-        else:
+        elif p.rel_label == 0 and p.ans_label == 0:
             by_q_neg[p.query].append(i)
+
     rank_pos_idx: List[int] = []
     rank_neg_idx: List[int] = []
     rng_py = np.random.default_rng(seed + 7)
@@ -681,12 +762,32 @@ def train_head3_sentence_refusal(
     rank_pos_arr = np.asarray(rank_pos_idx, dtype=np.int64)
     rank_neg_arr = np.asarray(rank_neg_idx, dtype=np.int64)
 
+    sent_pos_idx: List[int] = []
+    sent_neg_idx: List[int] = []
+    for q_str, pids in by_q_spos.items():
+        nids = by_q_sneg.get(q_str)
+        if not nids:
+            continue
+        for pi in pids:
+            ni = nids[int(rng_py.integers(0, len(nids)))]
+            sent_pos_idx.append(pi)
+            sent_neg_idx.append(ni)
+    sent_pos_arr = np.asarray(sent_pos_idx, dtype=np.int64)
+    sent_neg_arr = np.asarray(sent_neg_idx, dtype=np.int64)
+
     val_u = head1_vecs[emb_table.indices([p.query for p in val_pairs])]
     val_v = head1_vecs[emb_table.indices([p.candidate for p in val_pairs])]
     val_lex = np.asarray([p.lex_features for p in val_pairs], dtype=np.float32)
     val_y = np.asarray([[p.rel_label, p.ans_label] for p in val_pairs], dtype=np.float32)
     val_pair_types = [p.pair_type for p in val_pairs]
     val_langs = np.asarray([p.lang for p in val_pairs])
+
+    is_sent_val = np.array(
+        [pt.endswith(("_sent_pos_ans", "_sent_neg_same_para", "_sent_neg_same_doc")) for pt in val_pair_types],
+        dtype=bool,
+    )
+    chunk_val_mask = ~is_sent_val
+    chunk_val_pts = [pt for pt, keep in zip(val_pair_types, chunk_val_mask.tolist()) if keep]
 
     pos_rel = max(float(np.sum(train_y[:, 0] == 1)), 1.0)
     neg_rel = max(float(np.sum(train_y[:, 0] == 0)), 1.0)
@@ -729,6 +830,7 @@ def train_head3_sentence_refusal(
     history: List[Dict[str, float]] = []
 
     n_rank = len(rank_pos_arr)
+    n_sent_rank = len(sent_pos_arr)
 
     for epoch in range(1, epochs + 1):
         head.train()
@@ -746,7 +848,7 @@ def train_head3_sentence_refusal(
             loss_ans = bce_ans(logits[:, 1:2], by[:, 1:2])
             loss = loss_rel + 1.25 * loss_ans
 
-            # Pairwise Margin Ranking Loss (margin=0.25) on query-matched (pos, neg) pairs
+            # Chunk-level Pairwise Margin Ranking Loss (margin=0.25) on query-matched (pos, neg) pairs
             if n_rank > 0:
                 r_take = min(batch_size, n_rank)
                 r_sel = rng_py.integers(0, n_rank, size=r_take)
@@ -772,6 +874,27 @@ def train_head3_sentence_refusal(
                 )
                 loss = loss + 1.0 * loss_rank_prob + 0.15 * loss_rank_logit
 
+            # Sentence-Level Answer-Span Pairwise Margin Ranking Loss (margin=0.35)
+            # strictly on ans_label logit/prob (logits[:, 1]) between *_sent_pos_ans vs *_sent_neg_same_para
+            if n_sent_rank > 0:
+                s_take = min(batch_size, n_sent_rank)
+                s_sel = rng_py.integers(0, n_sent_rank, size=s_take)
+                spi = sent_pos_arr[s_sel]
+                sni = sent_neg_arr[s_sel]
+                sup = tr_u_t[spi].to(device)
+                svp = tr_v_t[spi].to(device)
+                slp = tr_lex_t[spi].to(device)
+                sun = tr_u_t[sni].to(device)
+                svn = tr_v_t[sni].to(device)
+                sln = tr_lex_t[sni].to(device)
+                slog_p = head(sup, svp, slp, apply_temperature=False)
+                slog_n = head(sun, svn, sln, apply_temperature=False)
+                sprob_p = torch.sigmoid(slog_p)
+                sprob_n = torch.sigmoid(slog_n)
+                loss_sent_logit = F.relu(sent_rank_margin - (slog_p[:, 1] - slog_n[:, 1])).mean()
+                loss_sent_prob = F.relu(sent_rank_margin - (sprob_p[:, 1] - sprob_n[:, 1])).mean()
+                loss = loss + 1.25 * loss_sent_prob + 0.35 * loss_sent_logit
+
             if not torch.isfinite(loss):
                 raise RuntimeError(f"Non-finite Head 3 loss at epoch {epoch}: {loss.item()}")
             loss.backward()
@@ -789,9 +912,18 @@ def train_head3_sentence_refusal(
             v_logits = head(val_u_t, val_v_t, val_lex_t, apply_temperature=False)
             v_probs = torch.sigmoid(v_logits).cpu().numpy()
 
-        rel_f1 = compute_binary_f1(val_rel_true, (v_probs[:, 0] >= 0.5).astype(np.int64))["f1"]
-        ref_m = compute_refusal_metrics(val_ans_true, v_probs[:, 1], threshold=0.5, pair_types=val_pair_types)
-        composite = 0.40 * rel_f1 + 0.40 * ref_m["refusal_f1"] + 0.20 * ref_m["answerable_f1"]
+        rel_f1 = compute_binary_f1(
+            val_rel_true[chunk_val_mask], (v_probs[chunk_val_mask, 0] >= 0.5).astype(np.int64)
+        )["f1"]
+        ref_m = compute_refusal_metrics(
+            val_ans_true[chunk_val_mask], v_probs[chunk_val_mask, 1], threshold=0.5, pair_types=chunk_val_pts
+        )
+        sent_m = compute_sentence_span_metrics(val_pairs, v_probs[:, 1])
+        if sent_m["vi_sent_ans_query_count"] > 0 and sent_m["en_sent_ans_query_count"] > 0:
+            sent_bal = 0.5 * (sent_m["vi_sent_ans_acc1"] + sent_m["en_sent_ans_acc1"])
+        else:
+            sent_bal = sent_m["sent_ans_acc1"]
+        composite = 0.30 * rel_f1 + 0.35 * ref_m["refusal_f1"] + 0.15 * ref_m["answerable_f1"] + 0.20 * sent_bal
         train_loss = total_loss / max(n_batches, 1)
         history.append(
             {
@@ -801,6 +933,9 @@ def train_head3_sentence_refusal(
                 "val_refusal_f1": ref_m["refusal_f1"],
                 "val_far": ref_m["far"],
                 "val_frr": ref_m["frr"],
+                "val_sent_ans_acc1": sent_m["sent_ans_acc1"],
+                "val_vi_sent_ans_acc1": sent_m["vi_sent_ans_acc1"],
+                "val_en_sent_ans_acc1": sent_m["en_sent_ans_acc1"],
             }
         )
 
@@ -840,29 +975,33 @@ def train_head3_sentence_refusal(
         nll_after = float(F.binary_cross_entropy_with_logits(cal_logits, val_y_t).item())
         cal_probs = torch.sigmoid(cal_logits).cpu().numpy()
 
-    # --- Threshold Calibration ---
+    # --- Threshold Calibration on Chunk-Level Val (preserving chunk refusal & OOS-Hard FAR == 0.00) ---
     best_rel_th = 0.5
     best_rel_f1 = -1.0
     for th in np.linspace(0.20, 0.80, 61):
-        f1 = compute_binary_f1(val_rel_true, (cal_probs[:, 0] >= th).astype(np.int64))["f1"]
+        f1 = compute_binary_f1(
+            val_rel_true[chunk_val_mask], (cal_probs[chunk_val_mask, 0] >= th).astype(np.int64)
+        )["f1"]
         if f1 > best_rel_f1:
             best_rel_f1 = f1
             best_rel_th = float(th)
 
-    # Search refusal_threshold with explicit constraint FAR <= 0.08 AND FRR <= 0.10
+    # Search refusal_threshold with explicit constraint FAR <= 0.08 AND FRR <= 0.10, prioritizing OOS-Hard FAR == 0.00
     best_ref_th = 0.5
     best_feasible_score = -1e9
     best_fallback_th = 0.5
     best_fallback_key = (1e9, -1e9)
     for th in np.linspace(0.25, 0.75, 101):
-        m = compute_refusal_metrics(val_ans_true, cal_probs[:, 1], threshold=float(th), pair_types=val_pair_types)
+        m = compute_refusal_metrics(
+            val_ans_true[chunk_val_mask], cal_probs[chunk_val_mask, 1], threshold=float(th), pair_types=chunk_val_pts
+        )
         oos_far = float(m.get("oos_hard_far", 0.0) or 0.0)
-        score = m["refusal_f1"] + 0.5 * m["answerable_f1"] - 0.15 * oos_far - 0.01 * ((float(th) - 0.50) ** 2)
+        score = m["refusal_f1"] + 0.5 * m["answerable_f1"] - 1.5 * oos_far - 0.01 * ((float(th) - 0.50) ** 2)
         if m["far"] <= 0.08 and m["frr"] <= 0.10:
             if score > best_feasible_score:
                 best_feasible_score = score
                 best_ref_th = float(th)
-        viol = max(0.0, m["far"] - 0.08) + max(0.0, m["frr"] - 0.10)
+        viol = max(0.0, m["far"] - 0.08) + max(0.0, m["frr"] - 0.10) + 2.0 * oos_far
         key = (round(viol, 5), -score)
         if key < best_fallback_key:
             best_fallback_key = key
@@ -874,13 +1013,23 @@ def train_head3_sentence_refusal(
     model.relevance_threshold = round(best_rel_th, 4)
     model.refusal_threshold = round(best_ref_th, 4)
 
-    rel_final = compute_binary_f1(val_rel_true, (cal_probs[:, 0] >= best_rel_th).astype(np.int64))
-    ref_final = compute_refusal_metrics(val_ans_true, cal_probs[:, 1], threshold=best_ref_th, pair_types=val_pair_types)
+    rel_final = compute_binary_f1(
+        val_rel_true[chunk_val_mask], (cal_probs[chunk_val_mask, 0] >= best_rel_th).astype(np.int64)
+    )
+    ref_final = compute_refusal_metrics(
+        val_ans_true[chunk_val_mask], cal_probs[chunk_val_mask, 1], threshold=best_ref_th, pair_types=chunk_val_pts
+    )
+    sent_final = compute_sentence_span_metrics(val_pairs, cal_probs[:, 1])
 
-    # Per-language Val breakdown (VI Val vs EN Val)
+    all_rel_final = compute_binary_f1(val_rel_true, (cal_probs[:, 0] >= best_rel_th).astype(np.int64))
+    all_ref_final = compute_refusal_metrics(
+        val_ans_true, cal_probs[:, 1], threshold=best_ref_th, pair_types=val_pair_types
+    )
+
+    # Per-language Val breakdown (VI Val vs EN Val on chunk-level pairs + sentence-span Acc@1/MRR)
     per_lang: Dict[str, Any] = {}
     for lang_tag in ("vi", "en"):
-        mask = val_langs == lang_tag
+        mask = (val_langs == lang_tag) & chunk_val_mask
         if np.any(mask):
             l_rel = compute_binary_f1(val_rel_true[mask], (cal_probs[mask, 0] >= best_rel_th).astype(np.int64))
             l_pts = [pt for pt, keep in zip(val_pair_types, mask.tolist()) if keep]
@@ -889,6 +1038,7 @@ def train_head3_sentence_refusal(
                 "count": int(np.sum(mask)),
                 "relevance_f1": l_rel["f1"],
                 **l_ref,
+                "sent_span": sent_final["by_language"].get(lang_tag, {}),
             }
 
     t_list = head.effective_temperature().detach().cpu().tolist()
@@ -898,6 +1048,8 @@ def train_head3_sentence_refusal(
         "vi_oversample_mult": vi_mult,
         "train_samples_balanced": len(bal_train),
         "pairwise_rank_pairs": n_rank,
+        "sent_rank_pairs": n_sent_rank,
+        "sent_rank_margin": sent_rank_margin,
         "final_train_loss": history[best_epoch - 1]["train_loss"] if best_epoch > 0 else 0.0,
         "temperature_rel": round(float(t_list[0]), 4),
         "temperature_ans": round(float(t_list[1]), 4),
@@ -909,6 +1061,20 @@ def train_head3_sentence_refusal(
         "relevance_recall": rel_final["recall"],
         "relevance_accuracy": rel_final["accuracy"],
         **ref_final,
+        "sent_ans_query_count": sent_final["sent_ans_query_count"],
+        "sent_ans_acc1": sent_final["sent_ans_acc1"],
+        "sent_ans_mrr": sent_final["sent_ans_mrr"],
+        "sent_ans_margin_mean": sent_final["sent_ans_margin_mean"],
+        "vi_sent_ans_acc1": sent_final["vi_sent_ans_acc1"],
+        "vi_sent_ans_mrr": sent_final["vi_sent_ans_mrr"],
+        "en_sent_ans_acc1": sent_final["en_sent_ans_acc1"],
+        "en_sent_ans_mrr": sent_final["en_sent_ans_mrr"],
+        "sentence_span": sent_final,
+        "all_pairs_metrics": {
+            "count": int(len(val_pairs)),
+            "relevance_f1": all_rel_final["f1"],
+            **all_ref_final,
+        },
         "by_language": per_lang,
     }
 
@@ -1265,7 +1431,7 @@ def main() -> None:
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
-    print(f"[Homegrown-AI-v2.0] Device={device} | Seeds={seeds} | max_length={args.max_length}")
+    print(f"[Homegrown-AI-v2.5] Device={device} | Seeds={seeds} | max_length={args.max_length}")
 
     # 1. Build leak-free doc-disjoint datasets for all 4 heads
     t_ds = time.perf_counter()
@@ -1445,14 +1611,18 @@ def main() -> None:
         composite = (
             0.25 * (0.5 * head1_m["vi_mrr_at_5"] + 0.5 * head1_m["en_mrr_at_5"])
             + 0.20 * float(head2_m["macro_f1"])
-            + 0.30 * (0.45 * float(head3_m["relevance_f1"]) + 0.55 * float(head3_m["refusal_f1"]))
+            + 0.30 * (
+                0.35 * float(head3_m["relevance_f1"])
+                + 0.45 * float(head3_m["refusal_f1"])
+                + 0.20 * float(head3_m["sent_ans_acc1"])
+            )
             + 0.25 * (0.5 * float(head4_m["vi_top1_acc"]) + 0.5 * float(head4_m["en_top1_acc"]))
         )
         print(
             f"[Seed {seed}] "
             f"H1(VI MRR5={head1_m['vi_mrr_at_5']}, EN pos={head1_m['en_pos_cos']}/neg={head1_m['en_wrong_doc_cos']}/MRR5={head1_m['en_mrr_at_5']}) | "
             f"H2(MacroF1={head2_m['macro_f1']}) | "
-            f"H3(RelF1={head3_m['relevance_f1']}, RefF1={head3_m['refusal_f1']}, FAR={head3_m['far']}, FRR={head3_m['frr']}, OOS_FAR={head3_m.get('oos_hard_far')}, T=[{head3_m['temperature_rel']},{head3_m['temperature_ans']}], th={head3_m['refusal_threshold']}) | "
+            f"H3v2.5(RelF1={head3_m['relevance_f1']}, RefF1={head3_m['refusal_f1']}, FAR={head3_m['far']}, FRR={head3_m['frr']}, OOS_FAR={head3_m.get('oos_hard_far')}, SentAcc1={head3_m['sent_ans_acc1']}[VI={head3_m['vi_sent_ans_acc1']},EN={head3_m['en_sent_ans_acc1']}]/MRR={head3_m['sent_ans_mrr']}, T=[{head3_m['temperature_rel']},{head3_m['temperature_ans']}], th={head3_m['refusal_threshold']}) | "
             f"H4(VI Top1={head4_m['vi_top1_acc']}/MRR={head4_m['vi_mrr']}, EN Top1={head4_m['en_top1_acc']}/MRR={head4_m['en_mrr']}) | "
             f"comp={composite:.4f}"
         )
@@ -1505,6 +1675,13 @@ def main() -> None:
             "far",
             "frr",
             "oos_hard_far",
+            "sent_ans_acc1",
+            "sent_ans_mrr",
+            "sent_ans_margin_mean",
+            "vi_sent_ans_acc1",
+            "vi_sent_ans_mrr",
+            "en_sent_ans_acc1",
+            "en_sent_ans_mrr",
             "temperature_rel",
             "temperature_ans",
             "refusal_threshold",
@@ -1520,6 +1697,7 @@ def main() -> None:
     total_params = sum(p.numel() for p in best_model.parameters())
     extra_meta = {
         "format_version": 2,
+        "version": "v2.5",
         "seeds": seeds,
         "selected_seed": best_seed,
         "dataset_seed": args.dataset_seed,
@@ -1581,6 +1759,7 @@ def main() -> None:
 
     log_payload: Dict[str, Any] = {
         "format_version": 2,
+        "version": "v2.5",
         "provenance": best_model.provenance,
         "leakage_audit": leakage_audit,
         "hardware": {

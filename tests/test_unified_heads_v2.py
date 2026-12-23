@@ -71,16 +71,21 @@ def test_checkpoint_metadata_size_and_zero_leakage() -> None:
     assert prov["zero_llm"] is True
     assert prov["homegrown_100pct"] is True
 
-    # Zero-leakage recorded in checkpoint extra_meta
+    # Zero-leakage & v2.5 version tag recorded in checkpoint extra_meta
+    assert meta["extra_meta"].get("version") == "v2.5"
     audit = meta["extra_meta"]["leakage_audit"]
     assert audit["overlap_count"] == 0
     assert audit["zero_leakage_verified"] is True
 
-    # Zero-leakage recorded in training log
+    # Zero-leakage & v2.5 version tag recorded in training log
     assert TRAIN_LOG_PATH.is_file(), f"Missing train log: {TRAIN_LOG_PATH}"
     log_data = json.loads(TRAIN_LOG_PATH.read_text(encoding="utf-8"))
+    assert log_data.get("version") == "v2.5"
     assert log_data["leakage_audit"]["overlap_count"] == 0
     assert log_data["leakage_audit"]["zero_leakage_verified"] is True
+    h3_log = log_data["metrics"]["head3_sentence_refusal"]
+    assert "sent_ans_acc1" in h3_log and "sent_ans_mrr" in h3_log
+    assert "vi_sent_ans_acc1" in h3_log and "en_sent_ans_acc1" in h3_log
 
 
 def test_head1_contrastive_separation_and_env_toggle(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -191,6 +196,51 @@ def test_head3_v2_en_multihop_and_vi_oos_refusal(runtime: UnifiedEncoderRuntime)
         max_ans = max(a for _r, a in scores)
         assert max_ans < runtime.refusal_threshold, (
             f"OOS query {oos_q!r} falsely accepted: max_ans={max_ans:.4f} >= th={runtime.refusal_threshold:.4f}"
+        )
+
+
+def test_head3_v25_sentence_span_discrimination(runtime: UnifiedEncoderRuntime) -> None:
+    """Verify Head 3 v2.5 ranks exact answer-bearing sentences above same-paragraph background sentences."""
+    os.environ["USE_HEAD1_CONTRASTIVE"] = "1"
+
+    # Unseen English paragraph: answer-bearing sentence vs same-paragraph background sentences
+    en_q = "What dosage of intravenous labetalol is recommended as the initial bolus for acute hypertension?"
+    en_pos_sent = (
+        "For acute hypertension emergencies, clinicians administer an initial intravenous labetalol bolus of 20 mg over two minutes."
+    )
+    en_bg_sent_1 = (
+        "Acute hypertension management requires continuous arterial line monitoring in the intensive care unit."
+    )
+    en_bg_sent_2 = (
+        "This clinical guideline applies to hospitalized adult patients presenting with severe blood pressure elevation."
+    )
+    en_scores = runtime.score_query_texts(en_q, [en_pos_sent, en_bg_sent_1, en_bg_sent_2])
+    assert en_scores[0][1] > en_scores[1][1] and en_scores[0][1] > en_scores[2][1], (
+        f"EN answer sentence failed to outscore same-paragraph background sentences: {en_scores}"
+    )
+
+    # Unseen Vietnamese paragraph: answer-bearing sentence vs same-paragraph background sentences
+    vi_q = "Tốc độ truyền tải tối đa của giao thức mạng vệ tinh quỹ đạo thấp đạt bao nhiêu?"
+    vi_pos_sent = (
+        "Kết quả đo kiểm thực địa cho thấy tốc độ truyền tải tối đa của giao thức mạng vệ tinh quỹ đạo thấp đạt 450 Mbps với độ trễ 28 ms."
+    )
+    vi_bg_sent_1 = (
+        "Hệ thống mạng vệ tinh quỹ đạo thấp được thiết kế nhằm phủ sóng internet cho các khu vực hải đảo và vùng sâu."
+    )
+    vi_bg_sent_2 = (
+        "Nhóm kỹ sư triển khai thử nghiệm thiết bị thu phát vệ tinh trên tàu khảo sát trong suốt sáu tháng liên tục."
+    )
+    vi_scores = runtime.score_query_texts(vi_q, [vi_pos_sent, vi_bg_sent_1, vi_bg_sent_2])
+    assert vi_scores[0][1] > vi_scores[1][1] and vi_scores[0][1] > vi_scores[2][1], (
+        f"VI answer sentence failed to outscore same-paragraph background sentences: {vi_scores}"
+    )
+
+    # Re-verify unseen OOS compound refusal stays strictly below threshold
+    for oos_q in ("triết học là gì", "vật lý lượng tử là gì"):
+        oos_scores = runtime.score_query_texts(oos_q, [vi_pos_sent, vi_bg_sent_1, en_pos_sent])
+        max_ans = max(a for _r, a in oos_scores)
+        assert max_ans < runtime.refusal_threshold, (
+            f"OOS query {oos_q!r} falsely accepted on sentence candidates: max_ans={max_ans:.4f} >= th={runtime.refusal_threshold:.4f}"
         )
 
 

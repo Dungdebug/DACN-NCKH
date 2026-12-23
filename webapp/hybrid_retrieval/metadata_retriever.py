@@ -59,6 +59,7 @@ def extract_structural_cues(query: str, corpus: CorpusView, allowed_doc_ids: Set
     norm_q = strip_accents((query or "").lower())
 
     # Mentioned document names / stems
+    q_compact = re.sub(r"[^a-z0-9]+", "", norm_q)
     mentioned_doc_ids: Set[str] = set()
     for did in allowed_doc_ids:
         rec = corpus.documents.get(did)
@@ -69,10 +70,12 @@ def extract_structural_cues(query: str, corpus: CorpusView, allowed_doc_ids: Set
         stem = strip_accents(Path(rec.name.split(" (")[0]).stem.lower())
         stem_clean = re.sub(r"^[0-9a-f]{8}_", "", stem)
         stem_spaced = re.sub(r"[_\-]+", " ", stem_clean).strip()
+        stem_compact = re.sub(r"[^a-z0-9]+", "", stem_clean)
         if (
             (len(stem_clean) >= 4 and stem_clean in norm_q)
             or (len(stem_spaced) >= 5 and stem_spaced in norm_q)
             or (len(base_disp) >= 5 and base_disp in norm_q)
+            or (len(stem_compact) >= 6 and stem_compact in q_compact)
         ):
             mentioned_doc_ids.add(did)
 

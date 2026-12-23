@@ -1144,6 +1144,101 @@ def _build_synthetic_doc(
     return struct_samples, blocks, pairs
 
 
+def _build_synthetic_sentence_pairs(
+    spec: Dict[str, Any],
+    split: str,
+) -> List[PairSample]:
+    """
+    Build Vietnamese sentence-level answer-span pairs (`vi_sent_pos_ans` with rel=1,ans=1
+    vs `vi_sent_neg_same_para` with rel=1,ans=0) for one doc-disjoint synthetic document.
+    All negatives are same-paragraph background sentences mentioning the same system/topic
+    without answering the targeted question predicate.
+    """
+    doc_id = spec["doc_id"]
+    title = spec["title"]
+    tech = spec["tech"]
+    en_term = spec["en_term"]
+    metric_name = spec["metric_name"]
+    metric_val = spec["metric_val"]
+    feat_a = spec["feature_a"]
+    det_a = spec["detail_a"]
+    feat_b = spec["feature_b"]
+    det_b = spec["detail_b"]
+
+    m_a = re.match(r"^(.*?)\s*\(([^)]+)\)$", feat_a)
+    fa_vi = m_a.group(1).strip() if m_a else feat_a
+    m_b = re.match(r"^(.*?)\s*\(([^)]+)\)$", feat_b)
+    fb_vi = m_b.group(1).strip() if m_b else feat_b
+
+    body1 = f"{title} được thiết kế dựa trên {tech} nhằm nâng cao độ tin cậy vận hành thực tế."
+    body2 = f"Kết quả kiểm thử ghi nhận {metric_name} của {title.lower()} đạt {metric_val}."
+    body3 = f"Chức năng {feat_a}: {det_a}"
+    body4 = f"Chức năng {feat_b}: {det_b}"
+    body5 = f"Chương trình thử nghiệm {title.lower()} diễn ra liên tục trong 90 ngày tại môi trường thực tế."
+    body6 = f"Phần mềm giám sát của {title.lower()} thu thập nhật ký hoạt động giúp kỹ sư đánh giá hiệu năng."
+    body7 = f"100% dữ liệu trao đổi trong {title.lower()} đều được kiểm tra tính toàn vẹn trước khi lưu trữ."
+    body8 = f"Mục tiêu dài hạn của nhóm phát triển {title.lower()} là mở rộng quy mô vận hành thực tế."
+    intro_a = f"Trong {title.lower()}, mô-đun {fa_vi.lower()} đóng vai trò quan trọng trong kiến trúc tổng thể."
+    intro_b = f"Thành phần {fb_vi.lower()} được tích hợp trực tiếp vào quy trình vận hành của {title.lower()}."
+    intro_en = f"Tài liệu này trình bày tổng quan phạm vi ứng dụng thực tế của {en_term}."
+    tech_en_sent = f"Công nghệ lõi ({en_term}): Áp dụng {tech} cho toàn bộ luồng xử lý chính."
+
+    def _mk(q: str, c: str, rel: int, ans: int, ptype: str) -> PairSample:
+        qn, cn = _nfc(q), _nfc(c)
+        return PairSample(
+            query=qn,
+            candidate=cn,
+            rel_label=rel,
+            ans_label=ans,
+            lex_features=extract_pair_lexical_features(qn, cn),
+            doc_id=doc_id,
+            split=split,
+            pair_type=ptype,
+            lang="vi",
+        )
+
+    groups: List[Tuple[str, List[str], List[str]]] = [
+        (
+            f"Công nghệ lõi nào được sử dụng để thiết kế {title.lower()}?",
+            [body1],
+            [body5, body8],
+        ),
+        (
+            f"Giá trị đo đạc của {metric_name} trong {title.lower()} đạt mức nào?",
+            [body2],
+            [body6, body5],
+        ),
+        (
+            f"Cơ chế và thông số vận hành của tính năng {fa_vi} là gì?",
+            [body3, det_a] if (split == "train" and len(det_a) >= 20) else [body3],
+            [intro_a, body7],
+        ),
+        (
+            f"Tính năng {fb_vi} trong {title.lower()} thực hiện xử lý cụ thể ra sao?",
+            [body4, det_b] if (split == "train" and len(det_b) >= 20) else [body4],
+            [intro_b, body8],
+        ),
+        (
+            f"Giải pháp kỹ thuật chính của {en_term} là gì?",
+            [tech_en_sent],
+            [intro_en, body6],
+        ),
+        (
+            f"Thời gian thử nghiệm thực tế của {title.lower()} kéo dài bao lâu?",
+            [body5],
+            [body1, body6],
+        ),
+    ]
+
+    out: List[PairSample] = []
+    for q, pos_list, neg_list in groups:
+        for ps in pos_list:
+            out.append(_mk(q, ps, 1, 1, "vi_sent_pos_ans"))
+        for ns in neg_list:
+            out.append(_mk(q, ns, 1, 0, "vi_sent_neg_same_para"))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Head 3: Real-document extractive pair generator + strictly disjoint OOS pools
 # ---------------------------------------------------------------------------
@@ -1460,6 +1555,153 @@ def _extract_real_doc_pairs(
         pairs.append(_mk(aq, cand_u, 0, 0, "neg_adversarial"))
 
     return pairs
+
+
+def _extract_vi_sentence_pairs(
+    doc_id: str,
+    split: str,
+    blocks: List[Tuple[str, str]],
+    *,
+    excl: Dict[str, Any],
+    max_groups: int = 35,
+) -> List[PairSample]:
+    """
+    Extract Vietnamese sentence-level answer-span pairs (`vi_sent_pos_ans` rel=1,ans=1
+    vs `vi_sent_neg_same_para` rel=1,ans=0) by splitting multi-sentence positive passages
+    and same-section sibling sentences from real workspace documents.
+    Strictly skips any sentence colliding with benchmark passage fingerprints.
+    """
+    if not blocks:
+        return []
+
+    def _is_clean_sent(s: str) -> bool:
+        if len(s) < 20 or len(s) > 450:
+            return False
+        pref, h = _passage_fingerprint(s)
+        if pref and (pref in excl["passage_prefixes"] or h in excl["passage_hashes"]):
+            return False
+        return True
+
+    def _mk(q: str, c: str, rel: int, ans: int, ptype: str) -> PairSample:
+        qn, cn = _nfc(q), _nfc(c)
+        return PairSample(
+            query=qn,
+            candidate=cn,
+            rel_label=rel,
+            ans_label=ans,
+            lex_features=extract_pair_lexical_features(qn, cn),
+            doc_id=doc_id,
+            split=split,
+            pair_type=ptype,
+            lang="vi",
+        )
+
+    # Collect multi-sentence passages: (section_title, [s1, s2, ...])
+    passages: List[Tuple[str, List[str]]] = []
+    by_sec: Dict[str, List[str]] = defaultdict(list)
+    seen_block: Set[str] = set()
+    for sec, blk in blocks:
+        sec_c = _nfc(sec)
+        blk_c = _nfc(blk)
+        if len(blk_c) < 25:
+            continue
+        bk = normalize_vi_ascii(blk_c)[:140]
+        if bk in seen_block:
+            continue
+        seen_block.add(bk)
+        sents = [s.strip() for s in _SENT_SPLIT_RE.split(blk_c) if _is_clean_sent(s.strip())]
+        if len(sents) >= 2:
+            passages.append((sec_c, sents[:8]))
+        elif len(sents) == 1:
+            by_sec[sec_c].append(sents[0])
+
+    for sec_c, s_list in by_sec.items():
+        if len(s_list) >= 2:
+            passages.append((sec_c, s_list[:8]))
+
+    out: List[PairSample] = []
+    seen_q: Set[str] = set()
+    n_groups = 0
+
+    for sec_c, sents in passages:
+        if n_groups >= max_groups:
+            break
+        sec_clean = re.sub(
+            r"^(?:CHƯƠNG|PHẦN|CHAPTER|MỤC)?\s*[\d.IVX]+\s*[:.-]?\s*",
+            "",
+            sec_c,
+            flags=re.IGNORECASE,
+        ).strip()
+        sent_norms = [_norm_key(s) for s in sents]
+        sent_toks = [_content_token_set(s) for s in sents]
+
+        group_added = False
+        for i, s_pos in enumerate(sents):
+            if n_groups >= max_groups or group_added:
+                break
+            q_cand = ""
+            key_terms: Set[str] = set()
+            require_no_num = False
+
+            # Cue 1: Parenthetical bilingual term localized in s_pos
+            pm = _PAREN_TERM_RE.search(s_pos)
+            if pm:
+                left_t, right_t = pm.group(1).strip(), pm.group(2).strip()
+                if 2 <= len(right_t) <= 30 and not right_t.isdigit():
+                    q_cand = f"Thuật ngữ {left_t} ({right_t}) được mô tả như thế nào?"
+                    key_terms = _content_token_set(right_t)
+                    if not key_terms:
+                        key_terms = _content_token_set(left_t)
+
+            # Cue 2: Colon bullet/term label localized in s_pos
+            if not q_cand:
+                bm = re.match(r"^(?:[-•*]\s*)?([^:]{4,55}):\s+(.{15,})", s_pos)
+                if bm:
+                    label = bm.group(1).strip()
+                    if 1 <= len(label.split()) <= 7 and not label.lower().startswith(("http", "hình", "bảng", "figure", "table")):
+                        q_cand = f"Nội dung cụ thể của mục {label} là gì?"
+                        key_terms = _content_token_set(label)
+
+            # Cue 3: Numeric / metric fact localized in s_pos (sibling has no numeric fact)
+            if not q_cand and _NUM_FACT_RE.search(s_pos):
+                if 4 <= len(sec_clean) <= 65:
+                    q_cand = f"Số liệu định lượng cụ thể về {sec_clean} là gì?"
+                    require_no_num = True
+
+            if not q_cand:
+                continue
+            qn = _norm_key(q_cand)
+            if len(qn) < 6 or qn in seen_q or qn in excl["questions"]:
+                continue
+
+            # Select sibling non-answer sentences from the SAME passage
+            negs: List[str] = []
+            for j, s_neg in enumerate(sents):
+                if j == i:
+                    continue
+                if sent_norms[j] == sent_norms[i]:
+                    continue
+                if require_no_num and _NUM_FACT_RE.search(s_neg):
+                    continue
+                if key_terms:
+                    ov_k = len(key_terms & sent_toks[j]) / max(len(key_terms), 1)
+                    if ov_k >= 0.5:
+                        continue
+                negs.append(s_neg)
+                if len(negs) >= 2:
+                    break
+
+            if not negs:
+                continue
+
+            seen_q.add(qn)
+            out.append(_mk(q_cand, s_pos, 1, 1, "vi_sent_pos_ans"))
+            for ns in negs:
+                out.append(_mk(q_cand, ns, 1, 0, "vi_sent_neg_same_para"))
+            n_groups += 1
+            group_added = True
+
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -2173,6 +2415,124 @@ def _load_sft_en_corpus(
                         lang="en",
                     )
                 )
+
+                # 5. Sentence-level answer-span pairs (Head 3 v2.5):
+                #    exact answer-bearing sentence (rel=1, ans=1) vs same-paragraph
+                #    non-answer background sentences (rel=1, ans=0) + same-doc distractor sent (0, 0).
+                ans_norm = _norm_key(d["answer"])
+                if ans_norm not in ("yes", "no") and len(ans_norm) >= 2:
+                    q_toks = _content_token_set(q)
+
+                    def _sent_not_in_bench(txt: str) -> bool:
+                        pref, h = _passage_fingerprint(txt)
+                        return not (pref and (pref in excl["passage_prefixes"] or h in excl["passage_hashes"]))
+
+                    best_cand_tuple = None
+                    best_sort_key = (-1, -1, 0)
+                    for pi in d["ans_idxs"][:2]:
+                        h2_p, para_p = secs[pi]
+                        sents_p = [
+                            s.strip()
+                            for s in _SENT_SPLIT_RE.split(para_p.strip())
+                            if len(s.strip()) >= 20 and _sent_not_in_bench(s.strip())
+                        ]
+                        ans_sents = [s for s in sents_p if ans_norm in _norm_key(s)]
+                        non_ans_sents = [s for s in sents_p if ans_norm not in _norm_key(s)]
+                        if not ans_sents or not non_ans_sents:
+                            continue
+                        # Rank answer sentences by query content-token overlap (tie-broken by earliest position)
+                        ranked_ans = sorted(
+                            enumerate(ans_sents),
+                            key=lambda item: (len(q_toks & _content_token_set(item[1])), -item[0]),
+                            reverse=True,
+                        )
+                        top_ans_sent = ranked_ans[0][1]
+                        ans_ov = len(q_toks & _content_token_set(top_ans_sent))
+                        para_ov = len(q_toks & _content_token_set(f"{h2_p} {para_p}"))
+                        if ans_ov == 0 and para_ov < 2:
+                            continue
+                        skey = (ans_ov, para_ov, -pi)
+                        if skey > best_sort_key:
+                            best_sort_key = skey
+                            best_cand_tuple = (h2_p, top_ans_sent, non_ans_sents)
+
+                    if best_cand_tuple is not None:
+                        h2_p, ans_sent, non_ans_sents = best_cand_tuple
+                        # Always emit bare ans_sent (matches synthesizer.py sentence scoring)
+                        pairs_by_split[sp].append(
+                            PairSample(
+                                query=q,
+                                candidate=ans_sent,
+                                rel_label=1,
+                                ans_label=1,
+                                lex_features=extract_pair_lexical_features(q, ans_sent),
+                                doc_id=did,
+                                split=sp,
+                                pair_type="en_sent_pos_ans",
+                                lang="en",
+                            )
+                        )
+                        # In Train, also emit heading-prefixed `f"{h2}: {ans_sent}"` for pronoun co-reference robustness;
+                        # keep Val strictly bare-vs-bare so Val sent_ans_acc1/MRR has zero title-prefix shortcut.
+                        if sp == "train" and h2_p:
+                            titled_ans = _nfc(f"{h2_p}: {ans_sent}")
+                            if titled_ans != ans_sent and _sent_not_in_bench(titled_ans):
+                                pairs_by_split[sp].append(
+                                    PairSample(
+                                        query=q,
+                                        candidate=titled_ans,
+                                        rel_label=1,
+                                        ans_label=1,
+                                        lex_features=extract_pair_lexical_features(q, titled_ans),
+                                        doc_id=did,
+                                        split=sp,
+                                        pair_type="en_sent_pos_ans",
+                                        lang="en",
+                                    )
+                                )
+                        # 1-2 same-paragraph non-answer hard negatives (rel=1, ans=0), prioritizing hardest overlap first
+                        ranked_non_ans = sorted(
+                            enumerate(non_ans_sents),
+                            key=lambda item: (len(q_toks & _content_token_set(item[1])), -item[0]),
+                            reverse=True,
+                        )
+                        for _idx_na, na_sent in ranked_non_ans[:2]:
+                            pairs_by_split[sp].append(
+                                PairSample(
+                                    query=q,
+                                    candidate=na_sent,
+                                    rel_label=1,
+                                    ans_label=0,
+                                    lex_features=extract_pair_lexical_features(q, na_sent),
+                                    doc_id=did,
+                                    split=sp,
+                                    pair_type="en_sent_neg_same_para",
+                                    lang="en",
+                                )
+                            )
+                        # 1 same-doc distractor-section sentence (rel=0, ans=0)
+                        for ni in d["neg_idxs"][:2]:
+                            dist_sents = [
+                                s.strip()
+                                for s in _SENT_SPLIT_RE.split(secs[ni][1].strip())
+                                if len(s.strip()) >= 20 and _sent_not_in_bench(s.strip())
+                            ]
+                            if dist_sents:
+                                dist_s = dist_sents[0]
+                                pairs_by_split[sp].append(
+                                    PairSample(
+                                        query=q,
+                                        candidate=dist_s,
+                                        rel_label=0,
+                                        ans_label=0,
+                                        lex_features=extract_pair_lexical_features(q, dist_s),
+                                        doc_id=did,
+                                        split=sp,
+                                        pair_type="en_sent_neg_same_doc",
+                                        lang="en",
+                                    )
+                                )
+                                break
             else:
                 # EN REFUSAL sample: query vs unrelated document paragraph(s)
                 for h2, para in secs[:2]:
@@ -2309,6 +2669,7 @@ def build_datasets(
 
     struct_by_split: Dict[str, List[StructureSample]] = {"train": [], "val": []}
     pairs_by_split: Dict[str, List[PairSample]] = {"train": [], "val": []}
+    vi_sent_pairs_by_split: Dict[str, List[PairSample]] = {"train": [], "val": []}
     passages_by_split: Dict[str, List[Tuple[str, str]]] = {"train": [], "val": []}
     doc_ids_by_split: Dict[str, Set[str]] = {"train": set(), "val": set()}
     vi_doc_catalog_by_split: Dict[str, Dict[str, Tuple[List[str], List[str]]]] = {"train": {}, "val": {}}
@@ -2354,6 +2715,15 @@ def build_datasets(
             max_positives=90 if len(blocks) > 40 else 20,
         )
         pairs_by_split[split].extend(doc_pairs)
+        vi_sent_pairs_by_split[split].extend(
+            _extract_vi_sentence_pairs(
+                doc_id,
+                split,
+                blocks,
+                excl=excl,
+                max_groups=35 if len(blocks) > 40 else 15,
+            )
+        )
 
     # 2. Doc-disjoint Vietnamese/bilingual synthetic structured documents
     for spec in _SYNTHETIC_TRAIN_DOMAINS:
@@ -2361,6 +2731,7 @@ def build_datasets(
         s_items, blocks, syn_pairs = _build_synthetic_doc(spec, "train", rng)
         struct_by_split["train"].extend(s_items)
         pairs_by_split["train"].extend(syn_pairs)
+        vi_sent_pairs_by_split["train"].extend(_build_synthetic_sentence_pairs(spec, "train"))
         txts_doc = []
         hds_doc = []
         for sec, blk in blocks:
@@ -2377,6 +2748,7 @@ def build_datasets(
         s_items, blocks, syn_pairs = _build_synthetic_doc(spec, "val", rng)
         struct_by_split["val"].extend(s_items)
         pairs_by_split["val"].extend(syn_pairs)
+        vi_sent_pairs_by_split["val"].extend(_build_synthetic_sentence_pairs(spec, "val"))
         txts_doc = []
         hds_doc = []
         for sec, blk in blocks:
@@ -2452,6 +2824,9 @@ def build_datasets(
             max_chunks_per_doc=8,
         )
         doc_router_by_split[sp].extend(vi_eps)
+        # Append VI sentence-level answer-span pairs AFTER Head 1 / Head 4 construction
+        # so Head 1 & Head 4 datasets stay 100% untouched from v2.0.
+        pairs_by_split[sp].extend(vi_sent_pairs_by_split[sp])
 
     # 4. Leak-free EN corpus parsed from `data/struct_hope_bin/sft_train.jsonl`
     sft_filter_stats: Dict[str, int] = {}

@@ -80,7 +80,9 @@ _SUBJECT_PREFIX_RE = re.compile(
 _SUBJECT_SUFFIX_RE = re.compile(
     r"\s*(?:là\s+gì|la\s+gi|là\s+như\s+thế\s+nào|như\s+thế\s+nào|nhu\s+the\s+nao|"
     r"gồm\s+những\s+(?:gì|mặt\s+nào|phần\s+nào|nội\s+dung\s+nào|yếu\s+tố\s+nào)|"
-    r"bao\s+gồm\s+những\s+gì|có\s+(?:những\s+)?(?:đặc\s+điểm|ưu\s+điểm|nhược\s+điểm|vai\s+trò|tác\s+dụng|ý\s+nghĩa|chức\s+năng)\s+(?:gì|nào)|"
+    r"bao\s+gồm\s+những\s+gì|có\s+(?:những\s+)?gì|co\s+(?:nhung\s+)?gi|"
+    r"gồm\s+(?:những\s+)?gì|gom\s+(?:nhung\s+)?gi|nói\s+về\s+gì|noi\s+ve\s+gi|"
+    r"có\s+(?:những\s+)?(?:đặc\s+điểm|ưu\s+điểm|nhược\s+điểm|vai\s+trò|tác\s+dụng|ý\s+nghĩa|chức\s+năng)\s+(?:gì|nào)|"
     r"được\s+(?:hiểu|định\s+nghĩa|chia|phân\s+loại)\s+như\s+thế\s+nào|có\s+nghĩa\s+là\s+gì|"
     r"ra\s+đời\s+(?:khi\s+nào|trong\s+điều\s+kiện\s+nào)|ở\s+đâu|khi\s+nào|tại\s+sao|vì\s+sao|"
     r"what\s+is|how\s+does|why\s+is)\b.*$",
@@ -182,7 +184,14 @@ class QueryUnderstanding:
         entities = cls.extract_entities(q)
 
         is_compare = any(kw in norm_q for kw in ("so sanh", "khac nhau", "giong nhau", "compare", "vs", "versus", "hon gi"))
-        is_overview = any(kw in norm_q for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "overview", "summarize", "summary"))
+        is_overview = any(
+            kw in norm_q
+            for kw in (
+                "tong quan", "tom tat", "tat ca", "toan bo", "noi dung",
+                "co gi", "co nhung gi", "gom gi", "noi ve gi",
+                "overview", "summarize", "summary",
+            )
+        )
         is_section_list = any(
             kw in norm_q
             for kw in (
