@@ -2,10 +2,10 @@
   "device": "cuda:0",
   "leakage_audit": {
     "zero_leakage_enforced": true,
-    "excluded_val_test_doc_ids": 103,
-    "excluded_val_test_titles": 103,
+    "excluded_val_test_doc_ids": 102,
+    "excluded_val_test_titles": 104,
     "excluded_val_test_questions": 100,
-    "blocked_overlap_count": 18,
+    "blocked_overlap_count": 0,
     "bpe_compression": {
       "vocab_size": 8192,
       "english": {
@@ -16,17 +16,17 @@
       },
       "vietnamese": {
         "words": 43,
-        "tokens": 129,
-        "tokens_per_word": 3.0,
-        "chars_per_token": 1.504
+        "tokens": 105,
+        "tokens_per_word": 2.442,
+        "chars_per_token": 1.848
       },
       "vi_compression_warning": true
     },
-    "stream_en_share_pct": 95.08,
-    "total_train_tokens": 20001503
+    "stream_en_share_pct": 10.22,
+    "total_train_tokens": 20000192
   },
-  "convergence_chart": "D:\\DACN-NCKH-baseline-hoan-chinh\\results\\struct_hope_convergence.png",
-  "tables_markdown": "D:\\DACN-NCKH-baseline-hoan-chinh\\results\\struct_hope_eval_tables.md",
+  "convergence_chart": null,
+  "tables_markdown": "D:\\NCKH-DACN\\results\\struct_hope_eval_tables.md",
   "table_1_main": {
     "baseline_hope": {
       "params": {
@@ -34,19 +34,19 @@
         "trainable": 15162672,
         "frozen": 0
       },
-      "val_loss": 3.33027,
-      "val_ppl": 27.946,
-      "doc_boundary_loss": 3.34105,
-      "section_boundary_loss": 3.38586,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 5.0,
-      "qa_f1_pct": 8.55,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 0.51,
+      "val_loss": 5.05357,
+      "val_ppl": 156.581,
+      "doc_boundary_loss": 5.13124,
+      "section_boundary_loss": 5.14171,
+      "qa_samples_eval": 24,
+      "qa_em_pct": 0.0,
+      "qa_f1_pct": 2.08,
+      "summary_samples_eval": 12,
+      "summary_rouge_l_pct": 0.0,
       "peak_vram_mb": 310.41,
-      "infer_tok_per_sec": 10374.1,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\baseline_hope\\best.pt",
-      "tokens_trained": 100003840
+      "infer_tok_per_sec": 24078.6,
+      "checkpoint": "D:\\NCKH-DACN\\checkpoints\\baseline_hope\\best.pt",
+      "tokens_trained": 40960000
     },
     "struct_hope": {
       "params": {
@@ -54,163 +54,19 @@
         "trainable": 14868582,
         "frozen": 294912
       },
-      "val_loss": 3.32043,
-      "val_ppl": 27.672,
-      "doc_boundary_loss": 3.3377,
-      "section_boundary_loss": 3.3812,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 5.0,
-      "qa_f1_pct": 9.17,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 0.6,
-      "peak_vram_mb": 310.46,
-      "infer_tok_per_sec": 9933.0,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\struct_hope\\best.pt",
-      "tokens_trained": 100003840
-    },
-    "baseline_hope_sft": {
-      "params": {
-        "total": 15162672,
-        "trainable": 15162672,
-        "frozen": 0
-      },
-      "val_loss": 3.68547,
-      "val_ppl": 39.864,
-      "doc_boundary_loss": 3.73836,
-      "section_boundary_loss": 3.77457,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 6.0,
-      "qa_f1_pct": 11.64,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 4.29,
-      "peak_vram_mb": 307.12,
-      "infer_tok_per_sec": 10322.9,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\baseline_hope_sft\\best.pt",
-      "tokens_trained": 5998651
-    },
-    "struct_hope_sft": {
-      "params": {
-        "total": 15163494,
-        "trainable": 14868582,
-        "frozen": 294912
-      },
-      "val_loss": 3.67254,
-      "val_ppl": 39.352,
-      "doc_boundary_loss": 3.73506,
-      "section_boundary_loss": 3.7693,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 8.0,
-      "qa_f1_pct": 13.86,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 4.69,
-      "peak_vram_mb": 306.59,
-      "infer_tok_per_sec": 10026.7,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\struct_hope_sft\\best.pt",
-      "tokens_trained": 3817289
-    }
-  },
-  "table_2_ablation_20m": {
-    "struct_hope_20m_fair": {
-      "params": {
-        "total": 15163494,
-        "trainable": 14868582,
-        "frozen": 294912
-      },
-      "val_loss": 4.68691,
-      "val_ppl": 108.518,
-      "doc_boundary_loss": 4.69502,
-      "section_boundary_loss": 4.71463,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 4.0,
-      "qa_f1_pct": 4.0,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 2.68,
+      "val_loss": 5.05834,
+      "val_ppl": 157.329,
+      "doc_boundary_loss": 5.13324,
+      "section_boundary_loss": 5.14338,
+      "qa_samples_eval": 24,
+      "qa_em_pct": 0.0,
+      "qa_f1_pct": 2.08,
+      "summary_samples_eval": 12,
+      "summary_rouge_l_pct": 4.21,
       "peak_vram_mb": 311.21,
-      "infer_tok_per_sec": 8315.8,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\struct_hope_20m_fair\\best.pt",
-      "tokens_trained": 20008960
-    },
-    "ablation_no_st_cms": {
-      "params": {
-        "total": 15163494,
-        "trainable": 14868582,
-        "frozen": 294912
-      },
-      "val_loss": 4.68953,
-      "val_ppl": 108.802,
-      "doc_boundary_loss": 4.70406,
-      "section_boundary_loss": 4.72193,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 4.0,
-      "qa_f1_pct": 4.0,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 8.16,
-      "peak_vram_mb": 310.46,
-      "infer_tok_per_sec": 10061.0,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\ablation_no_st_cms\\best.pt",
-      "tokens_trained": 20008960
-    },
-    "ablation_no_struct_dgd": {
-      "params": {
-        "total": 15163446,
-        "trainable": 14868534,
-        "frozen": 294912
-      },
-      "val_loss": 4.68516,
-      "val_ppl": 108.328,
-      "doc_boundary_loss": 4.69424,
-      "section_boundary_loss": 4.71573,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 1.0,
-      "qa_f1_pct": 1.11,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 10.66,
-      "peak_vram_mb": 311.18,
-      "infer_tok_per_sec": 9886.6,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\ablation_no_struct_dgd\\best.pt",
-      "tokens_trained": 20008960
-    }
-  },
-  "models": {
-    "baseline_hope": {
-      "params": {
-        "total": 15162672,
-        "trainable": 15162672,
-        "frozen": 0
-      },
-      "val_loss": 3.33027,
-      "val_ppl": 27.946,
-      "doc_boundary_loss": 3.34105,
-      "section_boundary_loss": 3.38586,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 5.0,
-      "qa_f1_pct": 8.55,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 0.51,
-      "peak_vram_mb": 310.41,
-      "infer_tok_per_sec": 10374.1,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\baseline_hope\\best.pt",
-      "tokens_trained": 100003840
-    },
-    "baseline_hope_sft": {
-      "params": {
-        "total": 15162672,
-        "trainable": 15162672,
-        "frozen": 0
-      },
-      "val_loss": 3.68547,
-      "val_ppl": 39.864,
-      "doc_boundary_loss": 3.73836,
-      "section_boundary_loss": 3.77457,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 6.0,
-      "qa_f1_pct": 11.64,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 4.29,
-      "peak_vram_mb": 307.12,
-      "infer_tok_per_sec": 10322.9,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\baseline_hope_sft\\best.pt",
-      "tokens_trained": 5998651
+      "infer_tok_per_sec": 20711.9,
+      "checkpoint": "D:\\NCKH-DACN\\checkpoints\\struct_hope\\best.pt",
+      "tokens_trained": 40960000
     },
     "baseline_hope_20m": {
       "params": {
@@ -218,59 +74,19 @@
         "trainable": 15162672,
         "frozen": 0
       },
-      "val_loss": 4.37919,
-      "val_ppl": 79.774,
-      "doc_boundary_loss": 4.38057,
-      "section_boundary_loss": 4.40546,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 5.0,
-      "qa_f1_pct": 5.0,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 6.49,
-      "peak_vram_mb": 312.47,
-      "infer_tok_per_sec": 10463.5,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\baseline_hope\\checkpoint_20m.pt",
-      "tokens_trained": 20008960
-    },
-    "struct_hope": {
-      "params": {
-        "total": 15163494,
-        "trainable": 14868582,
-        "frozen": 294912
-      },
-      "val_loss": 3.32043,
-      "val_ppl": 27.672,
-      "doc_boundary_loss": 3.3377,
-      "section_boundary_loss": 3.3812,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 5.0,
-      "qa_f1_pct": 9.17,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 0.6,
-      "peak_vram_mb": 310.46,
-      "infer_tok_per_sec": 9933.0,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\struct_hope\\best.pt",
-      "tokens_trained": 100003840
-    },
-    "struct_hope_sft": {
-      "params": {
-        "total": 15163494,
-        "trainable": 14868582,
-        "frozen": 294912
-      },
-      "val_loss": 3.67254,
-      "val_ppl": 39.352,
-      "doc_boundary_loss": 3.73506,
-      "section_boundary_loss": 3.7693,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 8.0,
-      "qa_f1_pct": 13.86,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 4.69,
-      "peak_vram_mb": 306.59,
-      "infer_tok_per_sec": 10026.7,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\struct_hope_sft\\best.pt",
-      "tokens_trained": 3817289
+      "val_loss": 5.47451,
+      "val_ppl": 238.533,
+      "doc_boundary_loss": 5.52493,
+      "section_boundary_loss": 5.52447,
+      "qa_samples_eval": 24,
+      "qa_em_pct": 0.0,
+      "qa_f1_pct": 0.0,
+      "summary_samples_eval": 12,
+      "summary_rouge_l_pct": 0.0,
+      "peak_vram_mb": 311.72,
+      "infer_tok_per_sec": 26520.1,
+      "checkpoint": "D:\\NCKH-DACN\\checkpoints\\baseline_hope\\checkpoint_20m.pt",
+      "tokens_trained": 20004864
     },
     "struct_hope_20m": {
       "params": {
@@ -278,79 +94,142 @@
         "trainable": 14868582,
         "frozen": 294912
       },
-      "val_loss": 4.38165,
-      "val_ppl": 79.97,
-      "doc_boundary_loss": 4.38575,
-      "section_boundary_loss": 4.4126,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 5.0,
-      "qa_f1_pct": 6.25,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 0.63,
-      "peak_vram_mb": 310.46,
-      "infer_tok_per_sec": 8197.7,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\struct_hope\\checkpoint_20m.pt",
-      "tokens_trained": 20008960
-    },
-    "struct_hope_20m_fair": {
-      "params": {
-        "total": 15163494,
-        "trainable": 14868582,
-        "frozen": 294912
-      },
-      "val_loss": 4.68691,
-      "val_ppl": 108.518,
-      "doc_boundary_loss": 4.69502,
-      "section_boundary_loss": 4.71463,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 4.0,
-      "qa_f1_pct": 4.0,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 2.68,
+      "val_loss": 5.48265,
+      "val_ppl": 240.484,
+      "doc_boundary_loss": 5.53151,
+      "section_boundary_loss": 5.52857,
+      "qa_samples_eval": 24,
+      "qa_em_pct": 0.0,
+      "qa_f1_pct": 1.33,
+      "summary_samples_eval": 12,
+      "summary_rouge_l_pct": 0.0,
       "peak_vram_mb": 311.21,
-      "infer_tok_per_sec": 8315.8,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\struct_hope_20m_fair\\best.pt",
-      "tokens_trained": 20008960
+      "infer_tok_per_sec": 20509.5,
+      "checkpoint": "D:\\NCKH-DACN\\checkpoints\\struct_hope\\checkpoint_20m.pt",
+      "tokens_trained": 20004864
     },
-    "ablation_no_st_cms": {
+    "struct_hope_sft": {
       "params": {
         "total": 15163494,
         "trainable": 14868582,
         "frozen": 294912
       },
-      "val_loss": 4.68953,
-      "val_ppl": 108.802,
-      "doc_boundary_loss": 4.70406,
-      "section_boundary_loss": 4.72193,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 4.0,
-      "qa_f1_pct": 4.0,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 8.16,
-      "peak_vram_mb": 310.46,
-      "infer_tok_per_sec": 10061.0,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\ablation_no_st_cms\\best.pt",
-      "tokens_trained": 20008960
-    },
-    "ablation_no_struct_dgd": {
+      "val_loss": 5.17607,
+      "val_ppl": 176.985,
+      "doc_boundary_loss": 5.3246,
+      "section_boundary_loss": 5.32827,
+      "qa_samples_eval": 24,
+      "qa_em_pct": 0.0,
+      "qa_f1_pct": 1.85,
+      "summary_samples_eval": 12,
+      "summary_rouge_l_pct": 7.08,
+      "peak_vram_mb": 305.84,
+      "infer_tok_per_sec": 19570.7,
+      "checkpoint": "D:\\NCKH-DACN\\checkpoints\\struct_hope_sft\\best.pt",
+      "tokens_trained": 5668127
+    }
+  },
+  "table_2_ablation_20m": {},
+  "models": {
+    "baseline_hope": {
       "params": {
-        "total": 15163446,
-        "trainable": 14868534,
+        "total": 15162672,
+        "trainable": 15162672,
+        "frozen": 0
+      },
+      "val_loss": 5.05357,
+      "val_ppl": 156.581,
+      "doc_boundary_loss": 5.13124,
+      "section_boundary_loss": 5.14171,
+      "qa_samples_eval": 24,
+      "qa_em_pct": 0.0,
+      "qa_f1_pct": 2.08,
+      "summary_samples_eval": 12,
+      "summary_rouge_l_pct": 0.0,
+      "peak_vram_mb": 310.41,
+      "infer_tok_per_sec": 24078.6,
+      "checkpoint": "D:\\NCKH-DACN\\checkpoints\\baseline_hope\\best.pt",
+      "tokens_trained": 40960000
+    },
+    "baseline_hope_20m": {
+      "params": {
+        "total": 15162672,
+        "trainable": 15162672,
+        "frozen": 0
+      },
+      "val_loss": 5.47451,
+      "val_ppl": 238.533,
+      "doc_boundary_loss": 5.52493,
+      "section_boundary_loss": 5.52447,
+      "qa_samples_eval": 24,
+      "qa_em_pct": 0.0,
+      "qa_f1_pct": 0.0,
+      "summary_samples_eval": 12,
+      "summary_rouge_l_pct": 0.0,
+      "peak_vram_mb": 311.72,
+      "infer_tok_per_sec": 26520.1,
+      "checkpoint": "D:\\NCKH-DACN\\checkpoints\\baseline_hope\\checkpoint_20m.pt",
+      "tokens_trained": 20004864
+    },
+    "struct_hope": {
+      "params": {
+        "total": 15163494,
+        "trainable": 14868582,
         "frozen": 294912
       },
-      "val_loss": 4.68516,
-      "val_ppl": 108.328,
-      "doc_boundary_loss": 4.69424,
-      "section_boundary_loss": 4.71573,
-      "qa_samples_eval": 100,
-      "qa_em_pct": 1.0,
-      "qa_f1_pct": 1.11,
-      "summary_samples_eval": 24,
-      "summary_rouge_l_pct": 10.66,
-      "peak_vram_mb": 311.18,
-      "infer_tok_per_sec": 9886.6,
-      "checkpoint": "D:\\DACN-NCKH-baseline-hoan-chinh\\checkpoints\\ablation_no_struct_dgd\\best.pt",
-      "tokens_trained": 20008960
+      "val_loss": 5.05834,
+      "val_ppl": 157.329,
+      "doc_boundary_loss": 5.13324,
+      "section_boundary_loss": 5.14338,
+      "qa_samples_eval": 24,
+      "qa_em_pct": 0.0,
+      "qa_f1_pct": 2.08,
+      "summary_samples_eval": 12,
+      "summary_rouge_l_pct": 4.21,
+      "peak_vram_mb": 311.21,
+      "infer_tok_per_sec": 20711.9,
+      "checkpoint": "D:\\NCKH-DACN\\checkpoints\\struct_hope\\best.pt",
+      "tokens_trained": 40960000
+    },
+    "struct_hope_sft": {
+      "params": {
+        "total": 15163494,
+        "trainable": 14868582,
+        "frozen": 294912
+      },
+      "val_loss": 5.17607,
+      "val_ppl": 176.985,
+      "doc_boundary_loss": 5.3246,
+      "section_boundary_loss": 5.32827,
+      "qa_samples_eval": 24,
+      "qa_em_pct": 0.0,
+      "qa_f1_pct": 1.85,
+      "summary_samples_eval": 12,
+      "summary_rouge_l_pct": 7.08,
+      "peak_vram_mb": 305.84,
+      "infer_tok_per_sec": 19570.7,
+      "checkpoint": "D:\\NCKH-DACN\\checkpoints\\struct_hope_sft\\best.pt",
+      "tokens_trained": 5668127
+    },
+    "struct_hope_20m": {
+      "params": {
+        "total": 15163494,
+        "trainable": 14868582,
+        "frozen": 294912
+      },
+      "val_loss": 5.48265,
+      "val_ppl": 240.484,
+      "doc_boundary_loss": 5.53151,
+      "section_boundary_loss": 5.52857,
+      "qa_samples_eval": 24,
+      "qa_em_pct": 0.0,
+      "qa_f1_pct": 1.33,
+      "summary_samples_eval": 12,
+      "summary_rouge_l_pct": 0.0,
+      "peak_vram_mb": 311.21,
+      "infer_tok_per_sec": 20509.5,
+      "checkpoint": "D:\\NCKH-DACN\\checkpoints\\struct_hope\\checkpoint_20m.pt",
+      "tokens_trained": 20004864
     }
   }
 }

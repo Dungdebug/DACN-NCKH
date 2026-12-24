@@ -35,9 +35,9 @@ class TrainConfig:
     log_jsonl: str = "results/struct_hope_train_log.jsonl"
 
     seed: int = 42
-    target_tokens: int = 60_000_000
+    target_tokens: int = 50_000_000
     max_steps: Optional[int] = None
-    micro_batch_size: int = 10
+    micro_batch_size: int = 8
     grad_accum_steps: int = 2
     chunk_size: int = 512
     tbptt_chunks: int = 2
@@ -190,6 +190,20 @@ def run_training(
     nan_rollbacks = 0
     saved_milestones: set = set()
 
+    if not train_cfg.resume and not smoke_test_only:
+        if log_path.exists():
+            log_path.unlink()
+        for old_ckpt in (latest_ckpt, best_ckpt):
+            if old_ckpt.exists():
+                old_ckpt.unlink()
+        for m_tok in train_cfg.milestone_tokens:
+            m_int = int(m_tok)
+            if m_int > 0:
+                tag = f"{m_int // 1_000_000}m" if m_int % 1_000_000 == 0 else str(m_int)
+                m_path = out_dir / f"checkpoint_{tag}.pt"
+                if m_path.exists():
+                    m_path.unlink()
+
     if train_cfg.resume and latest_ckpt.exists() and not smoke_test_only:
         ckpt = torch.load(str(latest_ckpt), map_location=device, weights_only=False)
         model.load_state_dict(ckpt["model_state_dict"])
@@ -297,6 +311,7 @@ def run_training(
                         {
                             "arch": train_cfg.arch,
                             "model_cfg": model_cfg.to_dict(),
+                            "train_cfg": dict(train_cfg.__dict__),
                             "model_state_dict": model.state_dict(),
                             "optimizer_state_dict": optimizer.state_dict(),
                             "scaler_state_dict": scaler.state_dict() if use_amp else None,
@@ -308,6 +323,13 @@ def run_training(
                         },
                         best_ckpt,
                     )
+
+            print(
+                f"[{train_cfg.arch}] step={step}/{total_steps} tokens={tokens_seen:,}/{train_cfg.target_tokens:,} "
+                f"loss={accum_loss:.4f} val_loss={val_metrics['val_loss']:.4f} val_ppl={val_metrics['val_ppl']:.3f} "
+                f"lr={cur_lr:.6f} tok/s={tok_per_sec:.1f} vram={vram_mb:.1f}MB",
+                flush=True,
+            )
 
         if step == 1 or step % train_cfg.log_interval_steps == 0 or step == total_steps or is_eval_step:
             _append_jsonl(
@@ -339,6 +361,7 @@ def run_training(
                                 "arch": train_cfg.arch,
                                 "milestone_tokens": m_int,
                                 "model_cfg": model_cfg.to_dict(),
+                                "train_cfg": dict(train_cfg.__dict__),
                                 "model_state_dict": model.state_dict(),
                                 "optimizer_state_dict": optimizer.state_dict(),
                                 "scaler_state_dict": scaler.state_dict() if use_amp else None,
@@ -370,6 +393,7 @@ def run_training(
                 {
                     "arch": train_cfg.arch,
                     "model_cfg": model_cfg.to_dict(),
+                    "train_cfg": dict(train_cfg.__dict__),
                     "model_state_dict": model.state_dict(),
                     "optimizer_state_dict": optimizer.state_dict(),
                     "scaler_state_dict": scaler.state_dict() if use_amp else None,

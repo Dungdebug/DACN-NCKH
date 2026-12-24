@@ -519,9 +519,11 @@ def main() -> None:
             "answers": [q["gold_answer"]],
         })
 
-    print("[1/3] Running Long-Context 16K Streaming & Token-Exact Post-Boundary Loss (100M Pretrain)...")
-    base_100m, _ = _load_model(ROOT / "checkpoints" / "baseline_hope" / "best.pt", device)
-    struct_100m, _ = _load_model(ROOT / "checkpoints" / "struct_hope" / "best.pt", device)
+    print("[1/3] Running Long-Context 16K Streaming & Token-Exact Post-Boundary Loss (50M Fair Pretrain)...")
+    base_ckpt_path = ROOT / "checkpoints" / "baseline_hope" / "best.pt"
+    struct_ckpt_path = ROOT / "checkpoints" / "struct_hope" / "best.pt"
+    base_100m, _ = _load_model(base_ckpt_path, device)
+    struct_100m, _ = _load_model(struct_ckpt_path, device)
 
     lc_base = benchmark_long_context_16k(base_100m, val_tokens, device, num_streams=args.streams)
     lc_struct = benchmark_long_context_16k(struct_100m, val_tokens, device, num_streams=args.streams)
@@ -536,6 +538,7 @@ def main() -> None:
     print("[2/4] Running 20M Fair Ablations on 16K Long-Context & Post-Boundary Loss...")
     ab20_candidates = [
         ("baseline_hope_20m", ROOT / "checkpoints" / "baseline_hope" / "checkpoint_20m.pt"),
+        ("struct_hope_20m", ROOT / "checkpoints" / "struct_hope" / "checkpoint_20m.pt"),
         ("struct_hope_20m_fair", ROOT / "checkpoints" / "struct_hope_20m_fair" / "best.pt"),
         ("ablation_no_st_cms", ROOT / "checkpoints" / "ablation_no_st_cms" / "best.pt"),
         ("ablation_no_struct_dgd", ROOT / "checkpoints" / "ablation_no_struct_dgd" / "best.pt"),
@@ -554,8 +557,17 @@ def main() -> None:
             torch.cuda.empty_cache()
 
     print("[3/4] Running Multi-Document Continual Streaming, BWT & Struct-Bridge 2-Hop RRF (N = 1, 4, 8, 16, 20)...")
-    base_sft, _ = _load_model(ROOT / "checkpoints" / "baseline_hope_sft" / "best.pt", device)
-    struct_sft, _ = _load_model(ROOT / "checkpoints" / "struct_hope_sft" / "best.pt", device)
+    base_sft_path = ROOT / "checkpoints" / "baseline_hope_sft" / "best.pt"
+    struct_sft_path = ROOT / "checkpoints" / "struct_hope_sft" / "best.pt"
+    # Fair comparison: only use SFT pair if BOTH exist; otherwise compare the matched 50M pretrained pair
+    if base_sft_path.exists() and struct_sft_path.exists():
+        md_base_path, md_struct_path = base_sft_path, struct_sft_path
+        md_pair_label = "sft_pair"
+    else:
+        md_base_path, md_struct_path = base_ckpt_path, struct_ckpt_path
+        md_pair_label = "pretrain_50m_fair_pair"
+    base_sft, _ = _load_model(md_base_path, device)
+    struct_sft, _ = _load_model(md_struct_path, device)
     md_res = benchmark_multidoc_continual_streaming(base_sft, struct_sft, tok, qa_samples, device)
 
     peak_mb = torch.cuda.max_memory_allocated(device) / (1024 * 1024) if device.type == "cuda" else 0.0
@@ -565,6 +577,13 @@ def main() -> None:
         "device": dev_label,
         "peak_vram_mb": round(peak_mb, 2),
         "elapsed_sec": round(elapsed, 2),
+        "multidoc_pair": md_pair_label,
+        "checkpoints_evaluated": {
+            "baseline_hope": str(base_ckpt_path),
+            "struct_hope": str(struct_ckpt_path),
+            "multidoc_baseline": str(md_base_path),
+            "multidoc_struct": str(md_struct_path),
+        },
         "long_context_16k": {"baseline_hope": lc_base, "struct_hope": lc_struct},
         "post_boundary_exact": {"baseline_hope": pb_base, "struct_hope": pb_struct},
         "ablation_20m_longctx": ablation_20m_longctx,

@@ -16,8 +16,8 @@
     },
     "memory": {
       "ram_total_gb": 15.71,
-      "ram_available_gb": 5.28,
-      "disk_free_gb": 202.8
+      "ram_available_gb": 4.65,
+      "disk_free_gb": 192.71
     },
     "accelerator": {
       "type": "cuda",
@@ -57,7 +57,7 @@
     "train_steps": 160,
     "max_steps": 160,
     "baseline_steps": 100,
-    "target_tokens": 60000000,
+    "target_tokens": 50000000,
     "precision": "tf32",
     "safe_vram_cap_mb": 2712.2,
     "vram_memory_fraction": 0.75,
@@ -73,7 +73,7 @@
       "micro_batch_size": 8,
       "grad_accum_steps": 2,
       "chunk_size": 512,
-      "target_tokens": 60000000,
+      "target_tokens": 50000000,
       "max_vram_mb": 2712.2,
       "vram_memory_fraction": 0.75
     }

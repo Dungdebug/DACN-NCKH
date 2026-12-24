@@ -109,11 +109,11 @@ def main() -> int:
             )
         return "\n".join(lines)
 
-    table1_keys = ["baseline_hope", "struct_hope", "baseline_hope_sft", "struct_hope_sft"]
+    table1_keys = ["baseline_hope", "struct_hope", "baseline_hope_20m", "struct_hope_20m", "baseline_hope_sft", "struct_hope_sft"]
     table2_keys = ["struct_hope_20m_fair", "ablation_no_st_cms", "ablation_no_struct_dgd"]
     tables_md = (
         "# Struct-HOPE Quantitative Evaluation Report\n\n"
-        + _fmt_md_table("Table 1: Main Comparison — 100M Pretrain & Stage 2 SFT", table1_keys)
+        + _fmt_md_table("Table 1: Main Fair Comparison — 50M Pretrain & Milestones", table1_keys)
         + "\n\n"
         + _fmt_md_table("Table 2: Fair 20M Ablation Study (Identical 20M Cosine LR Schedule)", table2_keys)
         + "\n"

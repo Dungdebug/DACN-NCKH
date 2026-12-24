@@ -144,6 +144,7 @@ def main() -> int:
         vram_memory_fraction=resolved_vram_frac,
         resume=args.resume,
     )
+    print(f"[Fair Train Config] {json.dumps(tcfg.__dict__, indent=2, ensure_ascii=False)}", flush=True)
     res = run_training(model, cfg, tcfg, smoke_test_only=(args.mode == "smoke"))
     print(json.dumps(res, indent=2))
     return 0

@@ -306,7 +306,7 @@ def _classify_hardware_tier(hw: Dict[str, Any]) -> Dict[str, Any]:
         seq_len = 96
         train_steps = 160
         baseline_steps = 100
-        target_tokens = 60_000_000
+        target_tokens = 50_000_000
         vram_memory_fraction = 0.75
         safe_vram_cap_mb = round(max(1536.0, vram_gb * 1024.0 * vram_memory_fraction), 1)
         corpus_cfg = {"n_tinystories": 280, "n_fineweb": 180, "n_wikitext_val": 80}
@@ -315,10 +315,10 @@ def _classify_hardware_tier(hw: Dict[str, Any]) -> Dict[str, Any]:
         torch_threads = max(2, min(8, phys // 2))
         pin_memory = True
         struct_hope_cfg = {
-            "micro_batch_size": 8 if vram_gb <= 4.2 else 10,
+            "micro_batch_size": 8,
             "grad_accum_steps": 2,
             "chunk_size": 512,
-            "target_tokens": 60_000_000,
+            "target_tokens": 50_000_000,
             "max_vram_mb": safe_vram_cap_mb,
             "vram_memory_fraction": vram_memory_fraction,
         }

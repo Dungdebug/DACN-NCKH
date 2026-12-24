@@ -3407,6 +3407,7 @@ html[data-theme="dark"] .rag-legend-pill.neg { color: #f87171; }
 
 .rag-mini-fill {
   height: 100%;
+  min-width: 8px;
   border-radius: var(--radius-pill);
   transition: width 320ms ease;
 }

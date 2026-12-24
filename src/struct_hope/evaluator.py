@@ -177,9 +177,12 @@ def _load_jsonl_series(log_path: Path) -> Tuple[List[int], List[float], List[int
 
 
 def plot_convergence_curves(log_files: Dict[str, Path], output_png: Path) -> Optional[Path]:
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return None
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.8), dpi=150)
     plotted_any = False
