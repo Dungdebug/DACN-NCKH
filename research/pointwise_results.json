@@ -1,0 +1,17 @@
+{
+  "n": 2653,
+  "original@1": 1800,
+  "original@5": 2332,
+  "stage1@1": 1802,
+  "stage1@5": 2320,
+  "learned@1": 1566,
+  "learned@5": 2168,
+  "accepted_correct": 860,
+  "rejected_answerable": 1519,
+  "wins": 327,
+  "losses": 561,
+  "impossible": 1161,
+  "reject_impossible": 790,
+  "candidates": 557,
+  "excluded": 0
+}

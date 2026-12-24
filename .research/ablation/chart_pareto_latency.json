@@ -1,1 +1,0 @@
-{"title": "100% Homegrown Quality vs Median Latency Trade-off (R0 -> R3)", "x_label": "p50 Latency (ms) [lower is better]", "y_label": "Overall Pass Rate (%)", "items": [{"label": "R0 Hash", "x": 22.9, "y": 91.67}, {"label": "R1 +Struct-HOPE", "x": 38.4, "y": 91.67}, {"label": "R2 +Head2", "x": 99.1, "y": 91.67}, {"label": "R3 Full", "x": 115.5, "y": 97.22, "highlight": true}]}

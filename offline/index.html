@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="vi">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>StructQA · Thư viện cá nhân</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f8f8f3;
+      color: #192e2a;
+      font: 16px/1.58 system-ui;
+      display: grid;
+      grid-template-columns: 300px 1fr;
+      height: 100dvh;
+    }
+    aside {
+      padding: 28px 22px;
+      background: #e8eee8;
+      overflow: auto;
+    }
+    strong {
+      font-size: 22px;
+    }
+    small {
+      display: block;
+      color: #536b62;
+      font-size: 13px;
+    }
+    button,
+    .upload,
+    a {
+      cursor: pointer;
+      font: inherit;
+      color: #166455;
+    }
+    button,
+    .upload {
+      border: 1px solid #b7ccc1;
+      border-radius: 10px;
+      background: none;
+      padding: 8px 14px;
+      font-size: 14px;
+    }
+    button:hover,
+    .upload:hover {
+      opacity: 0.8;
+    }
+    button:disabled {
+      opacity: 0.5;
+    }
+    .upload,
+    form button {
+      background: #125844;
+      color: white;
+      display: block;
+      text-align: center;
+    }
+    .upload {
+      margin: 30px 0 12px;
+    }
+    a {
+      font-size: 13px;
+    }
+    main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+    }
+    header,
+    footer {
+      padding: 18px 5%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    header {
+      border-bottom: 1px solid #dae3da;
+      font-size: 14px;
+    }
+    section {
+      flex: 1;
+      overflow: auto;
+      padding: 2vw 5%;
+    }
+    article,
+    form,
+    .start {
+      max-width: 810px;
+      margin: 0 auto;
+    }
+    article {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      margin-bottom: 24px;
+    }
+    article.q {
+      width: fit-content;
+      margin-right: max(0px, calc((100% - 810px) / 2));
+      background: #deebe3;
+      border-radius: 20px 20px 3px 20px;
+      padding: 12px 18px;
+    }
+    form {
+      display: flex;
+      flex: 1;
+      background: white;
+      border-radius: 18px;
+      border: 1px solid #cbdacf;
+      padding: 10px;
+      gap: 8px;
+      box-shadow: 0 6px 30px #2549350a;
+    }
+    input {
+      min-width: 0;
+      flex: 1;
+      font: inherit;
+      border: none;
+      background: none;
+      padding: 6px;
+    }
+    h1 {
+      font: normal 38px/1.2 Georgia;
+      margin-top: 12vh;
+    }
+    aside div div {
+      padding: 14px 0;
+      border-bottom: 1px solid #ccdbcf;
+      overflow-wrap: anywhere;
+    }
+    aside button {
+      margin: 6px 6px 0 0;
+      padding: 3px 9px;
+    }
+    #status {
+      color: #8e4b22;
+      white-space: pre-wrap;
+    }
+    article a {
+      display: block;
+      margin: 6px 0;
+    }
+    @media (max-width: 700px) {
+      body {
+        display: block;
+      }
+      aside {
+        padding: 12px;
+        max-height: 32dvh;
+      }
+      main {
+        height: 68dvh;
+      }
+      .upload {
+        margin: 5px 0;
+      }
+      h1 {
+        margin-top: 3vh;
+        font-size: 28px;
+      }
+      header,
+      footer {
+        padding: 10px;
+      }
+      article {
+        font-size: 15px;
+      }
+    }
+  </style>
+  <aside>
+    <strong>◫ StructQA</strong><small>Thư viện cục bộ · SA-CMS</small
+    ><label class="upload"
+      >＋ Thêm tài liệu<input
+        hidden
+        id="files"
+        type="file"
+        multiple
+        accept=".pdf,.docx,.txt,.md" /></label
+    ><small>PDF, DOCX, TXT, MD · tối đa 32 MiB/tệp</small
+    ><small id="status" role="status"></small>
+    <details>
+      <summary>Lịch sử trò chuyện</summary>
+      <div id="threads"></div>
+    </details>
+    <div id="library"></div>
+    <p><a href="/backup">Tải bản sao lưu SQLite</a></p>
+    <small
+      >Bản sao gồm tất cả tài liệu, phiên bản và lịch sử. Tắt tài liệu chỉ ngừng
+      truy xuất.</small
+    >
+  </aside>
+  <main>
+    <header>
+      <span>● &nbsp; Hỏi đáp ngoại tuyến</span
+      ><button id="fresh">Cuộc trò chuyện mới</button>
+    </header>
+    <section id="feed">
+      <div class="start">
+        <h1>Bạn muốn tìm gì<br />trong tài liệu?</h1>
+        <p>
+          Chọn tệp rồi đặt câu hỏi. Câu trả lời trích nguyên văn, có tên tài
+          liệu, mục và số trang nếu có.
+        </p>
+        <small
+          >Hãy đối chiếu các số liệu quan trọng với bản gốc, nhất là trang
+          quét.</small
+        >
+      </div>
+    </section>
+    <footer>
+      <form>
+        <input
+          id="q"
+          placeholder="Đặt câu hỏi hoặc hỏi tiếp…"
+          maxlength="1200"
+          required
+          aria-label="Câu hỏi"
+        /><button>Gửi ↑</button>
+      </form>
+    </footer>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      feed = $("feed"),
+      statusEl = $("status");
+    let session = (localStorage.sid ||= crypto.randomUUID());
+    function add(parent, tag, text, cls = "") {
+      const e = document.createElement(tag);
+      e.className = cls;
+      e.textContent = text;
+      parent.append(e);
+      return e;
+    }
+    async function api(url, body) {
+      const r = await fetch(
+        url,
+        body == null
+          ? {}
+          : {
+              method: "POST",
+              headers: {
+                "X-Local": "1",
+                ...(typeof body === "string"
+                  ? { "Content-Type": "application/json" }
+                  : {}),
+              },
+              body,
+            },
+      );
+      if (!r.ok) throw Error((await r.json()).detail);
+      return r.json();
+    }
+    async function refresh() {
+      const docs = await api("/docs-list");
+      $("library").replaceChildren();
+      for (const d of docs) {
+        let box = add($("library"), "div", d.name);
+        add(box, "small", d.id.slice(0, 8) + " · " + d.created + " UTC");
+        add(
+          box,
+          "small",
+          d.report.processed_pages +
+            "/" +
+            d.report.total_pages +
+            " trang · " +
+            (d.enabled ? "Đang bật" : d.active ? "Đã tắt" : "Bản cũ"),
+        );
+        if (d.report.ocr_pages.length)
+          add(box, "small", "OCR trang " + d.report.ocr_pages);
+        for (const w of d.report.warnings) add(box, "small", w);
+        add(
+          box,
+          "button",
+          d.enabled ? "Tắt" : d.active ? "Bật" : "Khôi phục",
+        ).onclick = async () => {
+          await api("/select/" + d.id + "?enabled=" + !d.enabled, "{}");
+          await refresh();
+        };
+        add(box, "a", "Tải gốc").href = "/source/" + d.id;
+      }
+    }
+    $("files").onchange = async (e) => {
+      let errors = [];
+      for (const f of e.target.files) {
+        statusEl.textContent = "Đang đọc " + f.name;
+        const data = new FormData();
+        data.append("file", f);
+        try {
+          await api("/upload", data);
+        } catch (err) {
+          errors.push(f.name + " · " + err.message);
+        }
+      }
+      statusEl.textContent = errors.join("\n");
+      e.target.value = "";
+      await refresh();
+    };
+    function show(r) {
+      if (r.q) add(feed, "article", r.q, "q");
+      let a = add(feed, "article", r.answer);
+      if (r.context) add(a, "small", "Ngữ cảnh từ lượt trước · " + r.context);
+      r.sources.forEach((s, i) => {
+        add(
+          a,
+          "a",
+          "[" +
+            (i + 1) +
+            "] " +
+            s.name +
+            " · " +
+            s.section +
+            (s.page ? " · tr. " + s.page : "") +
+            " · đoạn " +
+            s.pos +
+            " · " +
+            s.id.slice(0, 8),
+        ).href = "/source/" + s.id;
+      });
+      feed.scrollTop = feed.scrollHeight;
+    }
+    $("fresh").onclick = () => {
+      localStorage.sid = crypto.randomUUID();
+      location.reload();
+    };
+    document.querySelector("form").onsubmit = async (e) => {
+      e.preventDefault();
+      let query = $("q").value.trim();
+      if (!query || $("q").disabled) return;
+      feed.querySelector(".start")?.remove();
+      add(feed, "article", query, "q");
+      $("q").value = "";
+      $("q").disabled = true;
+      let wait = add(feed, "article", "Đang tra cứu…");
+      feed.scrollTop = feed.scrollHeight;
+      try {
+        show(await api("/ask", JSON.stringify({ query, session })));
+      } catch (err) {
+        add(feed, "article", err.message);
+      } finally {
+        threads();
+        wait.remove();
+        $("q").disabled = false;
+        $("q").focus();
+      }
+    };
+    function threads() {
+      api("/sessions").then((rows) => {
+        $("threads").replaceChildren();
+        for (let r of rows) {
+          add($("threads"), "button", r.question).onclick = () => {
+            localStorage.sid = r.session;
+            location.reload();
+          };
+        }
+      });
+    }
+    threads();
+    refresh();
+    api("/history/" + encodeURIComponent(session)).then((rows) => {
+      if (rows.length) feed.replaceChildren();
+      rows.forEach(show);
+    });
+  </script>
+</html>
