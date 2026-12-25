@@ -204,6 +204,10 @@ def _format_word_paragraph(
 
     is_caption = bool(re.match(r"^(?:hinh|bang|figure|fig\.?|table)\s+\d+", norm_line, re.I))
 
+    depth = re.fullmatch(r"heading\s*([1-9])", style_low)
+    if depth or (outline_lvl is not None and 0 <= outline_lvl <= 8):
+        level = int(depth[1]) if depth else outline_lvl + 1
+        return "#" * level + " " + txt
     if outline_lvl == 0 or style_low.startswith("heading 1") or style_low in ("heading1", "title"):
         return f"# {txt}"
     if outline_lvl == 1 or style_low.startswith("heading 2") or style_low == "heading2":
@@ -236,6 +240,40 @@ def _format_word_paragraph(
     return txt
 
 
+def _word_heading_numbering(numbering, ns):
+    val, ilvl = f"{ns}val", f"{ns}ilvl"
+    abstracts, nums, counters = {}, {}, {}
+    manual = re.compile(r"^\d+(?:(?:\.\d+)+(?:\s+|$)|(?:\.\d+)*[.):](?:\s+|(?=\D)|$))")
+    if numbering is not None:
+        for ab in numbering.findall(f"{ns}abstractNum"):
+            lvls = {}
+            for el in ab.findall(f"{ns}lvl"):
+                fmt, txt, st = el.find(f"{ns}numFmt"), el.find(f"{ns}lvlText"), el.find(f"{ns}start")
+                if el.get(ilvl) is not None and (fmt is None or fmt.get(val) in (None, "", "decimal")):
+                    lvls[int(el.get(ilvl))] = (int(st.get(val) or 1) if st is not None else 1, (txt.get(val) or "") if txt is not None else "")
+            abstracts[ab.get(f"{ns}abstractNumId")] = lvls
+        for num in numbering.findall(f"{ns}num"):
+            aid = num.find(f"{ns}abstractNumId")
+            lvls = dict(abstracts.get(aid.get(val), {})) if aid is not None and aid.get(val) is not None else {}
+            for ov in num.findall(f"{ns}lvlOverride"):
+                k, so = ov.get(ilvl), ov.find(f"{ns}startOverride")
+                if k is not None and so is not None and int(k) in lvls:
+                    lvls[int(k)] = (int(so.get(val) or lvls[int(k)][0]), lvls[int(k)][1])
+            nums[num.get(f"{ns}numId")] = lvls
+    def prefix(num_id, level, title):
+        nid, lvl = "" if num_id is None else str(num_id), -1 if level is None else int(level)
+        lvls = nums.get(nid)
+        if not lvls or lvl not in lvls or "%" not in lvls[lvl][1] or not title or not title.strip():
+            return title
+        st = {k: v for k, v in counters.get(nid, {}).items() if k <= lvl}
+        st[lvl] = st.get(lvl, lvls[lvl][0] - 1) + 1
+        counters[nid] = st
+        label = re.sub(r"%(\d+)", lambda m: str(st.get(int(m.group(1)) - 1, lvls.get(int(m.group(1)) - 1, (1,))[0])), lvls[lvl][1]).strip()
+        clean, core = title.lstrip(), label.rstrip(".:) ")
+        return title if (not label or manual.match(clean) or (core and re.match(rf"^{re.escape(core)}[.:)]?(?:\s+|$)", clean, re.I))) else f"{label} {clean}"
+    return prefix
+
+
 def _extract_docx_via_xml(fpath: Path) -> str:
     """
     Recursive pure-Python `.docx` OOXML parser (zipfile + ElementTree).
@@ -255,12 +293,21 @@ def _extract_docx_via_xml(fpath: Path) -> str:
         if "word/document.xml" not in names:
             raise ValueError("Tệp .docx không hợp lệ (thiếu word/document.xml).")
         root = ET.fromstring(zf.read("word/document.xml"))
+        try:
+            numbering = ET.fromstring(zf.read("word/numbering.xml")) if "word/numbering.xml" in names else None
+            prefix = _word_heading_numbering(numbering, w_ns)
+        except (ET.ParseError, ValueError):
+            prefix = _word_heading_numbering(None, w_ns)
         style_map: Dict[str, str] = {}
+        style_numbers = {}
         if "word/styles.xml" in names:
             try:
                 s_root = ET.fromstring(zf.read("word/styles.xml"))
                 for st in s_root.findall(f"{w_ns}style"):
                     sid = st.attrib.get(f"{w_ns}styleId", "")
+                    num = st.find(f"{w_ns}pPr/{w_ns}numPr/{w_ns}numId")
+                    if num is not None:
+                        style_numbers[sid] = num.get(f"{w_ns}val")
                     nm_el = st.find(f"{w_ns}name")
                     if sid and nm_el is not None:
                         style_map[sid] = nm_el.attrib.get(f"{w_ns}val", sid) or sid
@@ -333,6 +380,7 @@ def _extract_docx_via_xml(fpath: Path) -> str:
             style_id = ""
             outline_lvl: Optional[int] = None
             num_ilvl: Optional[int] = None
+            num_id = None
             p_pr = p_el.find(f"{w_ns}pPr")
             if p_pr is not None:
                 p_style = p_pr.find(f"{w_ns}pStyle")
@@ -346,6 +394,9 @@ def _extract_docx_via_xml(fpath: Path) -> str:
                         outline_lvl = None
                 num_pr = p_pr.find(f"{w_ns}numPr")
                 if num_pr is not None:
+                    num = num_pr.find(f"{w_ns}numId")
+                    if num is not None:
+                        num_id = num.get(f"{w_ns}val")
                     ilvl_el = num_pr.find(f"{w_ns}ilvl")
                     if ilvl_el is not None:
                         try:
@@ -353,6 +404,8 @@ def _extract_docx_via_xml(fpath: Path) -> str:
                         except ValueError:
                             num_ilvl = 0
             style_name = style_map.get(style_id, style_id)
+            if re.match(r"^toc(?:\d|\s|heading|$)", style_name, re.I) or re.match(r"^toc\d", style_id, re.I):
+                return
             all_bold = _is_paragraph_all_bold(p_el, p_pr)
             formatted = _format_word_paragraph(
                 txt,
@@ -361,6 +414,11 @@ def _extract_docx_via_xml(fpath: Path) -> str:
                 outline_lvl=outline_lvl,
                 num_ilvl=num_ilvl,
             )
+            if formatted.startswith("#"):
+                marker, _, title = formatted.partition(" ")
+                level = num_ilvl if num_ilvl is not None else len(marker) - 1
+                title = prefix(num_id or style_numbers.get(style_id), level, title)
+                formatted = f"{marker} {title}"
             if formatted:
                 parts.append(formatted)
         # Also extract any embedded textboxes/shapes (`w:txbxContent`) inside this paragraph
@@ -816,3 +874,9 @@ def extract_file_text_with_warnings(fpath: Path) -> Tuple[str, List[str]]:
     """Extracts text + warnings from `.pdf`, `.docx`, `.doc`, `.txt`, `.md`, `.json`, `.csv`."""
     rep = extract_file_report(fpath)
     return rep.text, rep.warnings
+
+
+def classify_heading(line: str) -> Optional[Tuple[int, str]]:
+    """Recognize the same heading levels as the PDF indexer."""
+    from webapp.section_pipeline import _classify_pdf_heading
+    return _classify_pdf_heading(line, in_footnote_zone=False)

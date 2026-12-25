@@ -50,6 +50,7 @@ class HopeConfig:
     use_struct_dgd: bool = False
     use_asymmetric_lite: bool = False
     use_elastic_anchor: bool = False
+    per_stream_cms: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return dict(self.__dict__)
@@ -270,6 +271,7 @@ class MultiTimescaleCMS(nn.Module):
         super().__init__()
         self.d_model = cfg.d_model
         self.use_st_cms = cfg.use_st_cms
+        self.per_stream_cms = cfg.per_stream_cms and cfg.use_st_cms
         self.mid_period = cfg.mid_period_chunks
         self.low_period = cfg.low_period_chunks
 
@@ -290,16 +292,16 @@ class MultiTimescaleCMS(nn.Module):
         return {
             "s_mid": torch.zeros((batch_size, self.d_model), dtype=torch.float32, device=device),
             "s_low": torch.zeros((batch_size, self.d_model), dtype=torch.float32, device=device),
-            "mid_age": 0,
-            "low_age": 0,
+            "mid_age": torch.zeros(batch_size, dtype=torch.long, device=device) if self.per_stream_cms else 0,
+            "low_age": torch.zeros(batch_size, dtype=torch.long, device=device) if self.per_stream_cms else 0,
         }
 
     def forward(
         self,
         x: torch.Tensor,
         state: Optional[Dict[str, Any]],
-        has_mid_boundary: bool,
-        has_low_boundary: bool,
+        has_mid_boundary: Any,
+        has_low_boundary: Any,
         eta_scale: float = 1.0,
         telemetry_sink: Optional[Dict[str, Any]] = None,
     ) -> Tuple[torch.Tensor, Dict[str, Any]]:
@@ -310,8 +312,12 @@ class MultiTimescaleCMS(nn.Module):
 
         s_mid = state["s_mid"].float()
         s_low = state["s_low"].float()
-        mid_age = int(state["mid_age"]) + 1
-        low_age = int(state["low_age"]) + 1
+        if self.per_stream_cms:
+            mid_age = torch.as_tensor(state["mid_age"], device=device).expand(B) + 1
+            low_age = torch.as_tensor(state["low_age"], device=device).expand(B) + 1
+        else:
+            mid_age = int(state["mid_age"]) + 1
+            low_age = int(state["low_age"]) + 1
 
         h_fast = self.mlp_fast(x)
         h_mid = self.mlp_mid(x + s_mid.unsqueeze(1).to(x.dtype))
@@ -320,8 +326,11 @@ class MultiTimescaleCMS(nn.Module):
         w = F.softmax(self.level_gates.to(x.dtype), dim=0)
         out = w[0] * h_fast + w[1] * h_mid + w[2] * h_low
 
-        trig_mid = (has_mid_boundary or mid_age >= self.mid_period) if self.use_st_cms else (mid_age >= self.mid_period)
-        trig_low = (has_low_boundary or low_age >= self.low_period) if self.use_st_cms else (low_age >= self.low_period)
+        trig_mid = mid_age >= self.mid_period
+        trig_low = low_age >= self.low_period
+        if self.use_st_cms:
+            trig_mid = has_mid_boundary | trig_mid
+            trig_low = has_low_boundary | trig_low
 
         if telemetry_sink is not None:
             w_f = F.softmax(self.level_gates.float(), dim=0)
@@ -330,19 +339,25 @@ class MultiTimescaleCMS(nn.Module):
             hl_n = float(h_low.float().norm(dim=-1).mean().item())
             telemetry_sink["cms_w"] = [float(w_f[0].item()), float(w_f[1].item()), float(w_f[2].item())]
             telemetry_sink["h_norms"] = [hf_n, hm_n, hl_n]
-            telemetry_sink["trig_mid"] = bool(trig_mid)
-            telemetry_sink["trig_low"] = bool(trig_low)
+            telemetry_sink["trig_mid"] = bool(trig_mid.any()) if self.per_stream_cms else trig_mid
+            telemetry_sink["trig_low"] = bool(trig_low.any()) if self.per_stream_cms else trig_low
 
         if eta_scale == 0.0:
             return out, state
 
         with (torch.cuda.amp.autocast(enabled=False) if x.is_cuda else nullcontext()):
-            if trig_mid:
-                s_mid = 0.70 * s_mid + 0.30 * h_mid.float().mean(dim=1)
-                mid_age = 0
-            if trig_low:
-                s_low = 0.85 * s_low + 0.15 * h_low.float().mean(dim=1)
-                low_age = 0
+            if self.per_stream_cms:
+                s_mid = torch.where(trig_mid.unsqueeze(-1), 0.70 * s_mid + 0.30 * h_mid.float().mean(dim=1), s_mid)
+                s_low = torch.where(trig_low.unsqueeze(-1), 0.85 * s_low + 0.15 * h_low.float().mean(dim=1), s_low)
+                mid_age = torch.where(trig_mid, torch.zeros_like(mid_age), mid_age)
+                low_age = torch.where(trig_low, torch.zeros_like(low_age), low_age)
+            else:
+                if trig_mid:
+                    s_mid = 0.70 * s_mid + 0.30 * h_mid.float().mean(dim=1)
+                    mid_age = 0
+                if trig_low:
+                    s_low = 0.85 * s_low + 0.15 * h_low.float().mean(dim=1)
+                    low_age = 0
 
         return out, {"s_mid": s_mid, "s_low": s_low, "mid_age": mid_age, "low_age": low_age}
 
@@ -369,8 +384,8 @@ class HopeBlock(nn.Module):
         x: torch.Tensor,
         state: Optional[Dict[str, Any]],
         doc_boundary_flag: torch.Tensor,
-        has_mid_boundary: bool,
-        has_low_boundary: bool,
+        has_mid_boundary: Any,
+        has_low_boundary: Any,
         eta_scale: float = 1.0,
         telemetry_sink: Optional[Dict[str, Any]] = None,
     ) -> Tuple[torch.Tensor, Dict[str, Any]]:
@@ -448,8 +463,12 @@ class HopeLanguageModel(nn.Module):
             memory_states = self.init_memory_states(B, device)
 
         doc_boundary_flag = (input_ids == self.cfg.doc_token_id).any(dim=1).float()
-        has_mid_boundary = bool(((input_ids == self.cfg.h2_token_id) | (input_ids == self.cfg.table_token_id)).any().item())
-        has_low_boundary = bool(((input_ids == self.cfg.h1_token_id) | (input_ids == self.cfg.doc_token_id)).any().item())
+        has_mid_boundary = ((input_ids == self.cfg.h2_token_id) | (input_ids == self.cfg.table_token_id)).any(dim=1)
+        has_low_boundary = ((input_ids == self.cfg.h1_token_id) | (input_ids == self.cfg.doc_token_id)).any(dim=1)
+        per_stream = self.cfg.per_stream_cms and self.cfg.use_st_cms
+        if not per_stream:
+            has_mid_boundary = bool(has_mid_boundary.any())
+            has_low_boundary = bool(has_low_boundary.any())
 
         pos = torch.arange(0, T, device=device, dtype=torch.long).unsqueeze(0)
         x = self.drop(self.tok_emb(input_ids) + self.pos_emb(pos))
@@ -498,8 +517,8 @@ class HopeLanguageModel(nn.Module):
             "m_slow_norm": round(sum(t["m_slow_norm"] for t in layer_telemetry) / n_l, 4),
             "trig_mid_layers": sum(1 for t in layer_telemetry if t["trig_mid"]),
             "trig_low_layers": sum(1 for t in layer_telemetry if t["trig_low"]),
-            "has_mid_boundary": has_mid_boundary,
-            "has_low_boundary": has_low_boundary,
+            "has_mid_boundary": bool(has_mid_boundary.any()) if per_stream else has_mid_boundary,
+            "has_low_boundary": bool(has_low_boundary.any()) if per_stream else has_low_boundary,
             "doc_boundary_flag": float(doc_boundary_flag.mean().item()),
         }
         return logits, loss, new_states, telemetry

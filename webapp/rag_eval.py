@@ -250,7 +250,9 @@ DATASET_FORMAT_GUIDE: Dict[str, Any] = {
         "Câu có should_refuse=true: đạt khi hệ thống từ chối trả lời. "
         "Câu có thể trả lời: đạt khi không từ chối nhầm, truy xuất đúng tài liệu/đoạn chuẩn (nếu có nhãn doc/chunk), "
         "không trộn trích dẫn từ tài liệu ngoài nhãn (nếu có nhãn doc), đạt Required Fact Recall >= 50% (nếu có required_facts), "
-        "và nếu chỉ có gold_answer thì đạt Token F1 >= 30% hoặc Exact Match."
+        "và nếu chỉ có gold_answer thì đạt Token F1 >= 30% hoặc Exact Match. "
+        "Với đáp án nhị phân (yes/no, có/không, đúng/sai), hệ thống ghi nhận thêm chỉ số phụ "
+        "binary_accuracy và strict_binary_pass_rate để kiểm tra kết luận mở đầu rõ ràng."
     ),
     "sample_json": json.dumps(
         {
@@ -767,6 +769,21 @@ def _build_gold_doc_groups(item: Dict[str, Any]) -> List[Set[str]]:
     return groups
 
 
+def _binary_answer(text: str, *, gold: bool = False) -> Optional[bool]:
+    """Accept a standalone decision or a leading decision with a separator."""
+    line = (text or "").strip().casefold().replace("**", "")
+    if not gold:
+        line = re.sub(r"^(?:key answer|answer|trọng tâm|trả lời|đáp án)\s*:\s*", "", line)
+    labels = {"yes": True, "no": False, "có": True, "không": False, "đúng": True, "sai": False}
+    if gold:
+        return labels.get(line)
+    match = re.match(r"^(yes|no|có|không|đúng|sai)(?=$|[.,!:;\n–—])", line)
+    if not match or re.match(r"^[\s.,!:;/–—-]*(?:or|hoặc|hay|yes|no|có|không|đúng|sai)\b",
+                             line[match.end():]):
+        return None
+    return labels[match.group()]
+
+
 def evaluate_predictions(
     items: Sequence[Dict[str, Any]],
     predictions: Sequence[Dict[str, Any]],
@@ -782,6 +799,8 @@ def evaluate_predictions(
     output_words_list: List[float] = []
 
     pass_scores: List[float] = []
+    strict_binary_scores: List[float] = []
+    binary_scores: List[float] = []
     recall5_scores: List[float] = []
     mrr_scores: List[float] = []
     ndcg5_scores: List[float] = []
@@ -934,6 +953,9 @@ def evaluate_predictions(
         item_passed: Optional[bool] = None
         error_type: Optional[str] = None
 
+        binary_gold = _binary_answer(gold_answer, gold=True) if gold_answer else None
+        binary_correct = None
+        strict_binary_passed = None
         if has_any_label:
             if is_refusal:
                 if pred_refused:
@@ -974,6 +996,14 @@ def evaluate_predictions(
                 else:
                     item_passed = True
 
+            strict_binary_passed = item_passed
+            if binary_gold is not None:
+                decision = _binary_answer(answer)
+                binary_correct = not pred_refused and decision == binary_gold
+                binary_scores.append(float(binary_correct))
+                if strict_binary_passed or error_type == "low_answer_overlap":
+                    strict_binary_passed = binary_correct
+            strict_binary_scores.append(float(strict_binary_passed))
             pass_scores.append(1.0 if item_passed else 0.0)
             b = str(item.get("bucket") or "").strip()
             if b:
@@ -986,6 +1016,8 @@ def evaluate_predictions(
                 "id": qid,
                 "bucket": str(item.get("bucket") or ""),
                 "passed": item_passed,
+                "strict_binary_passed": strict_binary_passed,
+                "binary_correct": binary_correct,
                 "error_type": error_type,
                 "refused": pred_refused,
                 "latency_ms": round(lat_ms, 2),
@@ -1053,6 +1085,14 @@ def evaluate_predictions(
         }
 
     metrics: Dict[str, Dict[str, Any]] = {
+        "strict_binary_pass_rate": _metric_entry(
+            _mean_or_none(strict_binary_scores), len(strict_binary_scores), "Thiếu nhãn chuẩn",
+            unit="ratio", higher_is_better=True,
+        ),
+        "binary_accuracy": _metric_entry(
+            _mean_or_none(binary_scores), len(binary_scores), "Thiếu nhãn có/không",
+            unit="ratio", higher_is_better=True,
+        ),
         "pass_rate": _metric_entry(
             _mean_or_none(pass_scores),
             len(pass_scores),

@@ -408,7 +408,7 @@ class HybridReranker:
             for ch in corpus.chunks:
                 if ch.doc_id not in req.allowed_doc_ids or cls._is_toc_chunk(ch):
                     continue
-                skey = (ch.doc_id, ch.section)
+                skey = (ch.doc_id, getattr(ch, "section_path", "") or ch.section)
                 if skey in seen_sec_eval:
                     continue
                 seen_sec_eval.add(skey)
@@ -472,8 +472,8 @@ class HybridReranker:
                     continue
                 ch_path = getattr(ch, "section_path", "") or ch.section
                 if (
-                    (ch.doc_id, ch.section) == sec_key
-                    or (sec_id and (getattr(ch, "parent_section_id", None) == sec_id or getattr(ch, "parent_id", None) == sec_id))
+                    (ch.doc_id, getattr(ch, "section_path", "") or ch.section) == sec_key
+                    or (sec_id and (sec_id in getattr(ch, "ancestor_ids", ()) or getattr(ch, "parent_section_id", None) == sec_id or getattr(ch, "parent_id", None) == sec_id))
                     or (path_prefix and ch_path.startswith(path_prefix))
                 ):
                     out_sec.append(_wrap_chunk(ch, base_ref))

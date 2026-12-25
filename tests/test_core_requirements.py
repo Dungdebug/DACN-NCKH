@@ -77,7 +77,7 @@ def test_all_7_core_requirements_end_to_end(tmp_path: Path):
         allow_online=False,
     )
     assert ans_ood["telemetry"]["refused"] is True
-    assert "Từ chối" in ans_ood["answer"] or "Không đủ" in ans_ood["answer"]
+    assert any(k in ans_ood["answer"] for k in ("Từ chối", "Không đủ", "đủ căn cứ"))
 
     # 7. Quản lý kho tài liệu: Sao lưu -> Cập nhật phiên bản mới (v1 -> v2) -> Khôi phục bộ nhớ v1
     snap_dir = tmp_path / "webapp" / "data" / "snapshots"

@@ -304,6 +304,16 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
 
         BLOCK_MAX_CHARS = 8000
         collected = [paras[best_idx]]
+        from webapp.doc_parser import classify_heading
+        root = classify_heading(collected[0].splitlines()[0])
+
+        def ends_block(para: str) -> bool:
+            if root:
+                heading = classify_heading(para.splitlines()[0])
+                if heading:
+                    return heading[0] <= root[0]
+            return cls._is_new_block_boundary(para)
+
         total_chars = len(paras[best_idx])
         # Collect consecutive paragraphs & list items belonging to this topic until the next topic boundary
         for j in range(best_idx + 1, len(paras)):
@@ -313,7 +323,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             if re.match(r"^_{3,}$", nxt.strip()) or re.match(r"^\d+\.\s+[A-ZÀ-Ỹ]\.", nxt.strip()):
                 # Skip page-bottom footnotes without aborting cross-page continuation
                 break
-            if cls._is_new_block_boundary(nxt):
+            if ends_block(nxt):
                 if len(collected) == 1 and len(collected[0].strip()) < 90 and ":" not in collected[0]:
                     return None
                 return "\n\n".join(collected)
@@ -337,7 +347,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 if re.match(r"^_{3,}$", np.strip()) or re.match(r"^\d+\.\s+[A-ZÀ-Ỹ]\.", np.strip()):
                     # Skip page-bottom footnotes on this page and continue to next page if any
                     break
-                if cls._is_new_block_boundary(np) or total_chars + len(np) > BLOCK_MAX_CHARS:
+                if ends_block(np) or total_chars + len(np) > BLOCK_MAX_CHARS:
                     hit_hard_boundary = True
                     break
                 collected.append(np)
@@ -826,7 +836,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             grouped: List[Tuple[str, str, List[Dict[str, Any]]]] = []
             group_idx: Dict[Tuple[str, str], int] = {}
             for c in citations:
-                key = (c["doc_name"], c["section"])
+                key = (c.get("doc_id") or c["doc_name"], c.get("section_uid") or c["section"])
                 if key not in group_idx:
                     group_idx[key] = len(grouped)
                     grouped.append((c["doc_name"], c["section"], [c]))
@@ -837,8 +847,12 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 sec_bullets: List[str] = []
                 for c in sec_cits:
                     paras = [p for p in self._split_paragraphs(c["text"]) if not p.startswith("#")]
+                    if c.get("is_section_exact"):
+                        paras = [p for p in paras if p.strip() != sec_title.strip()]
                     unique_paras = _filter_unique(paras)
-                    if len(citations) >= 4:
+                    if c.get("overview_root"):
+                        unique_paras = unique_paras[:1]
+                    elif len(citations) >= 4:
                         para_cap = 2 if (unique_paras and unique_paras[0].rstrip().endswith(":")) else 1
                         unique_paras = unique_paras[:para_cap]
                     elif is_concise:
@@ -857,6 +871,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                         if (len(grouped) >= 4 and grp_i > 0)
                         else (sec_cits[0].get("section_path") or sec_title)
                     )
+                    sec_label = sec_cits[0].get("overview_root") or sec_label
                     p_starts = [p for c in sec_cits for p in (c.get("page_start"), c.get("page_number")) if p]
                     p_ends = [p for c in sec_cits for p in (c.get("page_end"), c.get("page_number")) if p]
                     if p_starts and p_ends and min(p_starts) != max(p_ends):
@@ -897,7 +912,9 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 for nxt_c in citations[idx_c + 1:]:
                     if (
                         nxt_c["doc_name"] == cand_c["doc_name"]
-                        and (nxt_c["section"] == cand_c["section"] or cand_c["section"].startswith("Trang "))
+                        and ((nxt_c.get("section_id") or nxt_c.get("section_path") or nxt_c["section"])
+                             == (cand_c.get("section_id") or cand_c.get("section_path") or cand_c["section"])
+                             or cand_c["section"].startswith("Trang "))
                         and nxt_c.get("order_index", -1) == prev_ord + 1
                     ):
                         cont_texts.append(nxt_c["text"])
@@ -929,6 +946,11 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             pg = exact_cit.get("page_number")
             pg_tag = f" • Trang {pg}" if pg else ""
             parts.append(f"### {exact_cit['section']} (*{exact_cit['doc_name'].split(' (')[0]}{pg_tag}*) `[{exact_cit['index']}]`")
+            short_topic = len(query.split()) <= 2 and query.rstrip().endswith("?") and not is_compare
+            if short_topic:
+                exact_para = "\n".join(self.extract_best_sentences(
+                    exact_para, q_tokens, max_items=2, query=query, h3_score_cache=h3_cache
+                )) or exact_para.split("\n")[0]
             parts.append(exact_para)
 
             # Include child subsections & same-doc direct_answer siblings so parent/short queries stay complete
@@ -942,7 +964,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
 
             is_en_exact = not any(ord(ch) > 127 for ch in (query or ""))
             sib_cands: List[Tuple[bool, int, float, Dict[str, Any]]] = []
-            for sib in citations:
+            for sib in (() if short_topic else citations):
                 if sib is exact_cit or sib["doc_name"] != exact_cit["doc_name"]:
                     continue
                 sib_path = str(sib.get("section_path") or sib.get("section") or "")
@@ -981,7 +1003,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 parts.append("\n".join(sub_lines))
 
             _append_contradiction_block()
-            if not is_concise:
+            if not is_concise and not short_topic:
                 followups = self._generate_followup_questions(query, citations, exclude_text=exact_para)
                 if followups:
                     parts.append("**Gợi ý hỏi tiếp:**\n" + "\n".join(followups[:3]))

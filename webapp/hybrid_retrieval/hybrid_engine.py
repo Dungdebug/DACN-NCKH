@@ -227,7 +227,7 @@ class HybridRetrievalEngine:
             w2 = float(cms_weights.get("w2", 0.25))
             w3 = float(cms_weights.get("w3", 0.05))
             for c in fused:
-                sb = sec_boost.get((c.chunk.doc_id, c.chunk.section), 0.0)
+                sb = sec_boost.get((c.chunk.doc_id, getattr(c.chunk, "section_path", "") or c.chunk.section), 0.0)
                 db = doc_boost.get(c.chunk.doc_id, 0.0)
                 c.final_score = c.rrf_score * (0.4 + w1 + w2 * sb + w3 * db)
             fused.sort(key=lambda c: c.final_score, reverse=True)

@@ -950,10 +950,17 @@ class MultiTimescaleMemory:
                 return
 
             sec_groups: Dict[str, List[Any]] = {}
+            parents = {}
             all_term_counts: Dict[str, int] = {}
             for ch in chunks:
                 sec = getattr(ch, "section", "Tổng quan") or "Tổng quan"
-                sec_groups.setdefault(sec, []).append(ch)
+                path = getattr(ch, "section_path", "") or sec
+                sec_groups.setdefault(path, []).append(ch)
+                titles = path.split(" > ")
+                ancestors = getattr(ch, "ancestor_ids", ())
+                for depth, uid in enumerate(ancestors):
+                    key = " > ".join(titles[:depth + 1])
+                    parents.setdefault(key, (uid, ancestors[depth - 1] if depth else None, []))[2].append(ch)
                 for tok in _tokenize_simple(getattr(ch, "text", "")):
                     all_term_counts[tok] = all_term_counts.get(tok, 0) + 1
 
@@ -963,7 +970,8 @@ class MultiTimescaleMemory:
             objectives_scope = ""
             conclusions = ""
 
-            for sec_idx, (sec, ch_list) in enumerate(sec_groups.items()):
+            for sec_idx, (path, ch_list) in enumerate(sec_groups.items()):
+                sec = getattr(ch_list[0], "section", "") or path
                 summary = self._extract_section_summary([c.text for c in ch_list], max_sents=2)
                 sec_summaries.append(f"{sec}: {summary}")
                 sec_id = getattr(ch_list[0], "section_id", f"{doc_id}::sec_{sec_idx}")
@@ -986,7 +994,7 @@ class MultiTimescaleMemory:
 
                 vec = embed_text_local(f"{sec}. {summary}", dim=384)
                 fact_cards = self._extract_fact_cards(sec, [c.text for c in ch_list], max_cards=10)
-                self._sections[(doc_id, sec)] = SectionMemoryNode(
+                self._sections[(doc_id, path)] = SectionMemoryNode(
                     doc_id=doc_id,
                     doc_name=doc_name,
                     section_id=sec_id,
@@ -998,6 +1006,23 @@ class MultiTimescaleMemory:
                     segment_ids=[c.chunk_id for c in ch_list],
                     fact_cards=fact_cards,
                 )
+
+            # Keep structural parents even when their first paragraph belongs to a child.
+            for path, (uid, parent_id, descendants) in parents.items():
+                if path in sec_groups:
+                    continue
+                title = path.split(" > ")[-1]
+                summary = self._extract_section_summary([c.text for c in descendants[:3]], max_sents=2)
+                self._sections[(doc_id, path)] = SectionMemoryNode(
+                    doc_id=doc_id, doc_name=doc_name, section_id=uid,
+                    parent_section_id=parent_id, section=title, summary=summary,
+                    vector=embed_text_local(f"{path}. {summary}", dim=384),
+                    key_concepts=list(dict.fromkeys(_tokenize_simple(title)))[:8],
+                    segment_ids=[c.chunk_id for c in descendants], fact_cards=[],
+                )
+                sec_ids.append(uid)
+                if parent_id:
+                    sec_relations.append(f"{parent_id} -> {uid}")
 
             top_terms = [
                 k for k, _ in sorted(all_term_counts.items(), key=lambda x: -x[1])[:12]
@@ -1013,7 +1038,7 @@ class MultiTimescaleMemory:
                 doc_name=doc_name,
                 summary=doc_summary,
                 key_terms=top_terms,
-                num_sections=len(sec_groups),
+                num_sections=len(sec_ids),
                 main_topics=list(sec_groups.keys())[:8],
                 objectives_scope=objectives_scope or (sec_summaries[0] if sec_summaries else ""),
                 conclusions=conclusions or (sec_summaries[-1] if sec_summaries else ""),
@@ -1074,7 +1099,7 @@ class MultiTimescaleMemory:
 
         sec_l1_agg: Dict[Tuple[str, str], float] = {}
         for sc, ch in chunk_candidates:
-            key = (ch.doc_id, ch.section)
+            key = (ch.doc_id, getattr(ch, "section_path", "") or ch.section)
             prev = sec_l1_agg.get(key, 0.0)
             sec_l1_agg[key] = max(prev, sc) + 0.25 * min(prev, sc)
 
@@ -1107,9 +1132,15 @@ class MultiTimescaleMemory:
             prop_updates: Dict[Tuple[str, str], float] = {}
             for key, s_sc in list(sec_scores.items()):
                 node = self._sections.get(key)
-                if node and node.parent_section_id and node.parent_section_id in sec_id_to_key:
+                visited = {key}
+                while node and node.parent_section_id in sec_id_to_key:
                     p_key = sec_id_to_key[node.parent_section_id]
-                    prop_updates[p_key] = max(prop_updates.get(p_key, 0.0), s_sc * 0.25)
+                    if p_key in visited or p_key[0] != key[0]:
+                        break
+                    visited.add(p_key)
+                    s_sc *= 0.25
+                    prop_updates[p_key] = max(prop_updates.get(p_key, 0.0), s_sc)
+                    node = self._sections.get(p_key)
             for p_key, bonus in prop_updates.items():
                 sec_scores[p_key] = round(sec_scores.get(p_key, 0.0) + bonus, 4)
 
@@ -1236,6 +1267,7 @@ class MultiTimescaleMemory:
                     "doc_id": did,
                     "doc_name": node.doc_name,
                     "section_id": node.section_id,
+                    "section_path": sec,
                     "parent_section_id": node.parent_section_id,
                     "section": node.section,
                     "summary": node.summary,

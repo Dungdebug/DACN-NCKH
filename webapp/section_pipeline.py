@@ -14,6 +14,7 @@ Solves 4 production issues with toggleable feature flags (turning flags OFF reve
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
+from itertools import groupby
 import os
 import re
 import time
@@ -253,13 +254,13 @@ def _classify_pdf_heading(line: str, in_footnote_zone: bool) -> Optional[Tuple[i
         # Guard: avoid numbered prose sentences (> 14 words) or bibliographic refs
         if len(title_part.split()) <= 14 and ":" not in title_part[:40]:
             depth = num_part.count(".")
-            lvl = 2 if depth == 0 else (3 if depth == 1 else 4)
+            lvl = 3 + depth
             return (lvl, ln[:95])
     m_alpha = _ALPHA_SUBHEAD_RE.match(ln)
     if m_alpha:
         title_part = m_alpha.group(2)
         if len(title_part.split()) <= 14:
-            return (3, ln[:95])
+            return (7, ln[:95])
     return None
 
 
@@ -267,6 +268,7 @@ def _classify_pdf_heading(line: str, in_footnote_zone: bool) -> Optional[Tuple[i
 class _SectionAccum:
     section_uid: str
     parent_uid: Optional[str]
+    ancestor_ids: Tuple[str, ...]
     title: str
     section_path: str
     level: int
@@ -331,6 +333,7 @@ def chunk_pdf_by_headings(
         sec_path = " > ".join(title_by_level[k] for k in sorted(title_by_level.keys()))
         acc = _SectionAccum(
             section_uid=uid,
+            ancestor_ids=tuple(parent_by_level[k] for k in sorted(parent_by_level) if k < lvl),
             parent_uid=parent_uid or f"{doc_id}::root",
             title=title,
             section_path=sec_path or title,
@@ -343,6 +346,9 @@ def chunk_pdf_by_headings(
         return acc
 
     current_sec = _start_section(1, "Mở đầu", page_pairs[0][0])
+    # The synthetic introduction is not a chapter above numbered headings.
+    parent_by_level.clear()
+    title_by_level.clear()
     head2_rt = _get_head2_runtime()
     neural_bullet_lines: Set[Tuple[int, str]] = set()
     _H2_LEVEL_MAP = {"CHAPTER": 1, "SECTION": 2, "SUBSECTION": 3}
@@ -356,6 +362,12 @@ def chunk_pdf_by_headings(
         )
         in_footnote = False
         raw_lines = body.splitlines()
+        if is_toc_page and "muc luc" in body_head_norm:
+            # A printed contents list and the first chapter may share a page.
+            entries = [i for i, line in enumerate(raw_lines) if re.search(r"\.{3,}\s*\d+\s*$", line)]
+            if entries:
+                raw_lines = raw_lines[entries[-1] + 1:]
+                is_toc_page = False
 
         # Optional trained Head 2 Structure Classifier tie-breaker for PDF lines
         h2_preds: Dict[int, Tuple[str, float]] = {}
@@ -396,7 +408,9 @@ def chunk_pdf_by_headings(
                 neural_bullet_lines.add((page_num, ln))
 
             if not is_toc_page:
-                hd = _classify_pdf_heading(ln, in_footnote_zone=in_footnote)
+                hd = _classify_pdf_heading(ln, in_footnote_zone=False)
+                if hd and in_footnote:
+                    in_footnote = False
                 if (
                     hd is None
                     and not in_footnote
@@ -410,7 +424,8 @@ def chunk_pdf_by_headings(
                     hd = (_H2_LEVEL_MAP[h2_lbl], ln[:95])
                 if hd is not None:
                     lvl, title = hd
-                    # Merge consecutive chapter subtitle line if previous section was a bare "Chương X" with no body yet
+                    if title == current_sec.title and page_num > current_sec.page_end and li == 0:
+                        continue
                     current_sec = _start_section(lvl, title, page_num)
                     current_sec.lines.append((page_num, title))
                     continue
@@ -424,68 +439,29 @@ def chunk_pdf_by_headings(
     chunk_idx = 0
     global_cursor = 0
 
-    for sec in sections:
-        # Join lines into clean paragraphs while tracking approximate page number per offset
-        para_parts: List[str] = []
-        offset_pages: List[Tuple[int, int]] = []  # (char_offset, page_num)
-        buf_lines: List[str] = []
-        buf_page = sec.page_start
-        cur_len = 0
-
-        def _flush_para() -> None:
-            nonlocal cur_len
-            if not buf_lines:
-                return
-            para_txt = " ".join(buf_lines).strip()
-            if para_txt:
-                if para_parts:
-                    cur_len += 2
-                offset_pages.append((cur_len, buf_page))
-                para_parts.append(para_txt)
-                cur_len += len(para_txt)
-            buf_lines.clear()
-
-        for p_num, ln in sec.lines:
-            if not ln:
-                _flush_para()
-                continue
-            if not buf_lines:
-                buf_page = p_num
-            # Keep heading line as its own paragraph
-            if len(para_parts) == 0 and not buf_lines and ln == sec.title:
-                buf_lines.append(ln)
-                _flush_para()
-                continue
-            # Start new paragraph on explicit list/bullet markers, Head 2 BULLET_ITEM, or discourse cues
-            if buf_lines and (
-                re.match(r"^[-*•+]\s+", ln)
-                or (p_num, ln) in neural_bullet_lines
-                or re.match(r"^(?:Thứ\s+(?:nhất|hai|ba|tư|năm)|Tóm\s+lại|Một\s+là|Hai\s+là)", ln)
+    # Keep page citations exact while retaining one identity across continuations.
+    page_groups = ((sec, page, lines) for sec in sections
+                   for page, lines in groupby(sec.lines, key=lambda row: row[0]))
+    for sec, page, lines in page_groups:
+        paragraphs: List[str] = []
+        buf: List[str] = []
+        for _, ln in lines:
+            if not ln or (page, ln) in neural_bullet_lines or re.match(
+                r"^(?:[-*•+]\s+|Thứ\s+(?:nhất|hai|ba|tư|năm)|Tóm\s+lại|Một\s+là|Hai\s+là)", ln
             ):
-                _flush_para()
-                buf_page = p_num
-            buf_lines.append(ln)
-        _flush_para()
-
-        sec_text = "\n\n".join(para_parts).strip()
-        if not sec_text or len(sec_text) < 25:
+                if buf:
+                    paragraphs.append(" ".join(buf))
+                    buf.clear()
+            if ln == sec.title and not paragraphs and not buf:
+                paragraphs.append(ln)
+            elif ln:
+                buf.append(ln)
+        if buf:
+            paragraphs.append(" ".join(buf))
+        sec_text = "\n\n".join(paragraphs)
+        if not sec_text or sec_text == sec.title:
             continue
-
-        def _page_at_offset(off: int) -> int:
-            pg = sec.page_start
-            for o, p in offset_pages:
-                if o <= off:
-                    pg = p
-                else:
-                    break
-            return pg
-
-        splits = word_safe_split(sec_text, max_chars=max_chars, overlap_chars=overlap_chars)
-        for s_off, e_off, piece in splits:
-            if len(piece) < 25:
-                continue
-            ch_p_start = _page_at_offset(s_off)
-            ch_p_end = _page_at_offset(max(s_off, e_off - 1))
+        for s_off, e_off, piece in word_safe_split(sec_text, max_chars, overlap_chars):
             chunks.append(
                 chunk_cls(
                     chunk_id=f"{doc_id}_{chunk_idx}",
@@ -500,13 +476,14 @@ def chunk_pdf_by_headings(
                     section_path=sec.section_path,
                     level=sec.level,
                     order_index=chunk_idx,
-                    page_number=ch_p_start,
+                    page_number=page,
                     start_position=global_cursor + s_off,
                     end_position=global_cursor + e_off,
                     section_uid=sec.section_uid,
                     title=sec.title,
-                    page_start=sec.page_start,
-                    page_end=max(sec.page_end, ch_p_end),
+                    page_start=page,
+                    page_end=page,
+                    ancestor_ids=sec.ancestor_ids,
                 )
             )
             chunk_idx += 1
@@ -544,20 +521,77 @@ class SectionRoutingAdapter:
         allowed_doc_ids: Set[str],
         config: SectionPipelineConfig,
         vector_backend: str = "qdrant_local",
+        history=None,
+        original_query=None,
     ) -> Optional[Dict[str, Any]]:
         if not config.enable_section_routing or not query or not allowed_doc_ids:
             return None
 
         t0 = time.perf_counter()
+        def named_document(target):
+            target = re.sub(r"[^a-z0-9]+", "", _strip_accents(target.lower()))
+            matches = []
+            for did in allowed_doc_ids:
+                name = getattr(documents.get(did), "name", "")
+                stem = _strip_accents(os.path.splitext(os.path.basename(name))[0].lower())
+                no_id = re.sub(r"^\d{6,}[\s_.-]+", "", stem)
+                if target and target in {re.sub(r"[^a-z0-9]+", "", item) for item in (stem, no_id)}:
+                    matches.append(did)
+            return matches[0] if len(matches) == 1 else None
+
+        norm = _strip_accents((original_query or query).lower()).strip(" ?.!")
+        more = re.fullmatch(r"(?:vay )?(?:con )?(?:nhung |cac )?chuong (?:khac|con lai)(?: thi sao)?", norm)
+        previous = ""
+        if more:
+            for message in reversed(history or []):
+                if message.get("role") == "assistant" and not previous:
+                    previous = _strip_accents(str(message.get("content") or "").lower())
+                elif previous and message.get("role") == "user":
+                    norm = _strip_accents(str(message.get("content") or "").lower()).strip(" ?.!")
+                    break
+        match = re.fullmatch(r"(?:(?:bai|file|tai lieu) )?(.+?) (?:co gi|noi ve gi|gom nhung gi)", norm)
+        did = named_document(match[1]) if match else None
+        if not did and more and len(allowed_doc_ids) == 1:
+            did = next(iter(allowed_doc_ids))
+        if did:
+            roots = {}
+            for ch in chunks:
+                if ch.doc_id != did or cls._is_toc_chunk(ch):
+                    continue
+                title = (ch.section_path or ch.section).split(" > ")[0]
+                key = _strip_accents(title.lower())
+                if re.match(r"^(loi cam|tai lieu tham khao|danh muc|phu luc)", key):
+                    continue
+                number = re.match(r"^(?:chuong|chapter)\s+(\d+|[ivxlcdm]+)\b", key)
+                if more and (not number or re.search(rf"(?:chuong|chapter)\s+{number[1]}\b", previous)):
+                    continue
+                roots.setdefault(key, ch)
+            if roots:
+                return cls._result(list(roots.values()), documents, vector_backend, t0, "", "", "", 1.0, False,
+                                   overview=True)
+
+        for match in reversed(list(re.finditer(r"\s+trong\s+", query, flags=re.IGNORECASE))):
+            left = query[:match.start()].strip()
+            did = named_document(query[match.end():])
+            if left and did:
+                allowed_doc_ids = {did}
+                query = left
+                break
         norm_q = _strip_accents(query.lower())
         wants_all = any(kw in norm_q for kw in _WANTS_ALL_CUES)
         is_compare = any(kw in norm_q for kw in ("so sanh", "khac nhau", "giong nhau", "compare", " vs ", "versus"))
         if is_compare:
             return None
 
+        chapter = re.search(r"\b(?:chuong|chapter)\s+(\d+|[ivxlcdm]+)\b", norm_q)
         q_core_list = _route_clean_tokens(query)
         q_core = set(q_core_list)
-        if len(q_core) < 2:
+        numbered = re.fullmatch(
+            r"(?:(?:noi dung|trinh bay|tom tat) )?(chuong|chapter|muc|section) "
+            r"(\d+(?:\.\d+)*|[ivxlcdm]+)(?: (?:trong |cua )?(?:chuong|chapter) (?:\d+|[ivxlcdm]+))?[.?!]*",
+            norm_q.strip(),
+        )
+        if len(q_core) < 2 and not numbered:
             return None
 
         head2_rt = _get_head2_runtime()
@@ -604,6 +638,7 @@ class SectionRoutingAdapter:
         # Evaluate every unique non-TOC section (and ancestor headings when Head 2 structure routing is enabled)
         best: Optional[Tuple[float, str, str, str, str, float, Set[str]]] = None
         seen_uids: Set[Tuple[str, str]] = set()
+        alternatives = []
         q_phrase = " ".join(q_core_list)
 
         for ch in chunks:
@@ -612,18 +647,23 @@ class SectionRoutingAdapter:
             uid = getattr(ch, "section_uid", "") or getattr(ch, "section_id", "") or f"{ch.doc_id}::{ch.section}"
             raw_title = getattr(ch, "title", "") or getattr(ch, "section", "") or ""
             sec_path = getattr(ch, "section_path", "") or raw_title
+            if chapter and not re.search(
+                rf"\b(?:chuong|chapter)\s+{chapter[1]}\b", _strip_accents(sec_path.lower())
+            ):
+                continue
 
             cand_entries: List[Tuple[str, str, str, int]] = [
                 (uid, raw_title, sec_path, int(getattr(ch, "level", 2))),
             ]
-            if head2_rt is not None and " > " in sec_path:
+            ancestors = getattr(ch, "ancestor_ids", ())
+            if (ancestors or head2_rt is not None) and " > " in sec_path:
                 sp_parts = [p.strip() for p in sec_path.split(" > ") if p.strip()]
                 for depth_i in range(len(sp_parts) - 1):
                     anc_title = sp_parts[depth_i]
-                    if anc_title not in ancestor_allowed:
+                    if not ancestors and anc_title not in ancestor_allowed:
                         continue
                     anc_path = " > ".join(sp_parts[: depth_i + 1])
-                    anc_uid = f"{ch.doc_id}::anc::{anc_path}"
+                    anc_uid = ancestors[depth_i] if depth_i < len(ancestors) else f"{ch.doc_id}::anc::{anc_path}"
                     cand_entries.append((anc_uid, anc_title, anc_path, depth_i + 1))
 
             for cand_uid, cand_title, cand_path, cand_level in cand_entries:
@@ -631,6 +671,12 @@ class SectionRoutingAdapter:
                 if key in seen_uids:
                     continue
                 seen_uids.add(key)
+                if numbered:
+                    prefix = r"(?:chuong|chapter)\s+" if numbered[1] in ("chuong", "chapter") else r"(?:(?:muc|section)\s+)?"
+                    if re.match(prefix + re.escape(numbered[2]) + r"(?!\.\d)(?:[.:\s]|$)", _strip_accents(cand_title.lower())):
+                        alternatives.append((ch.doc_id, cand_path))
+                        best = (1.0, ch.doc_id, cand_uid, cand_title, cand_path, 1.0, set())
+                    continue
 
                 # Strip leading numbering ("b) ", "2.2. ", "Chương 2: ") for clean semantic title matching
                 title_clean = re.sub(
@@ -656,6 +702,12 @@ class SectionRoutingAdapter:
                 H_core = len(matched_core) / max(1, len(t_toks_core))
                 H = max(H_full, H_core)
                 R = q_core - matched
+                if chapter:
+                    R.discard(chapter[1])
+                # Section numbers in the query constrain the branch.
+                numbers = {t for t in R if t.isdigit()}
+                if numbers and numbers <= set(_route_clean_tokens(cand_path)):
+                    R -= numbers
 
                 # Contiguous query phrase inside section title (e.g. "trí tuệ nhân tạo" in "Cơ sở lý thuyết trí tuệ nhân tạo")
                 title_phrase = " ".join(t_toks_core_list or t_toks_list)
@@ -683,9 +735,17 @@ class SectionRoutingAdapter:
                 )
                 if best is None or rank_sc > best[0]:
                     best = (rank_sc, ch.doc_id, cand_uid, cand_title, cand_path, H, R)
+                    alternatives = [(ch.doc_id, cand_path)]
+                elif rank_sc == best[0] and H == 1.0 and not R:
+                    alternatives.append((ch.doc_id, cand_path))
 
         if best is None:
             return None
+        if len(alternatives) > 1:
+            choices = [f"- {getattr(documents.get(did), 'name', did)} · {path}"
+                       for did, path in alternatives[:5]]
+            return {"clarification_question": "Bạn muốn xem mục nào?\n" + "\n".join(choices),
+                    "citations": []}
 
         _, target_doc_id, target_uid, target_title, target_path, matched_H, _ = best
         path_prefix = f"{target_path} > " if target_path else ""
@@ -698,9 +758,11 @@ class SectionRoutingAdapter:
             ch_uid = getattr(ch, "section_uid", "") or getattr(ch, "section_id", "") or f"{ch.doc_id}::{ch.section}"
             ch_path = getattr(ch, "section_path", "") or getattr(ch, "section", "")
             ch_parent = getattr(ch, "parent_section_id", None) or getattr(ch, "parent_id", None)
-            in_target = ch_uid == target_uid or ch_path == target_path
+            ancestors = getattr(ch, "ancestor_ids", ())
+            in_target = ch_uid == target_uid or (not ancestors and ch_path == target_path)
             in_child = config.enable_small_to_big and (
-                ch_parent == target_uid or (path_prefix and ch_path.startswith(path_prefix))
+                ch_parent == target_uid or target_uid in ancestors
+                or (not ancestors and path_prefix and ch_path.startswith(path_prefix))
             )
             if in_target or in_child:
                 sec_chunks.append(ch)
@@ -713,7 +775,26 @@ class SectionRoutingAdapter:
         token_budget_fallback = False
         if total_tok > config.token_budget:
             token_budget_fallback = True
-            sec_chunks = sec_chunks[:12]
+            # Reserve space for distinct subsections before extra continuations.
+            unique = {}
+            for ch in sec_chunks:
+                unique.setdefault(ch.section_id, ch)
+            budget = config.token_budget
+            selected = set()
+            for ch in list(unique.values()) + sec_chunks:
+                cost = max(1, len(ch.text) // 4)
+                if ch.chunk_id not in selected and (cost <= budget or not selected):
+                    selected.add(ch.chunk_id)
+                    budget -= cost
+            sec_chunks = [ch for ch in sec_chunks if ch.chunk_id in selected]
+
+        return cls._result(sec_chunks, documents, vector_backend, t0, target_uid, target_title,
+                           target_path, matched_H, token_budget_fallback)
+
+    @staticmethod
+    def _result(sec_chunks, documents, vector_backend, t0, target_uid, target_title,
+                target_path, matched_H, token_budget_fallback, overview=False):
+        target_doc_id = sec_chunks[0].doc_id
 
         # Compute overall page span across collected chunks
         p_starts = [p for c in sec_chunks for p in (getattr(c, "page_start", None), getattr(c, "page_number", None)) if p]
@@ -738,6 +819,8 @@ class SectionRoutingAdapter:
                 "page_start": ch_p_start,
                 "page_end": ch_p_end,
                 "section_uid": ch_uid,
+                "ancestor_ids": list(getattr(ch, "ancestor_ids", ())),
+                "overview_root": (ch.section_path or ch_title).split(" > ")[0] if overview else "",
                 "title": ch_title,
                 "section_id": ch_uid,
                 "parent_section_id": getattr(ch, "parent_section_id", None),
@@ -807,6 +890,21 @@ class OutOfScopeGuard:
             return True
         if citations[0].get("is_section_exact"):
             return False
+
+        # A shared generic prefix ("khái niệm ...") is not evidence for a
+        # two-word subject. Require both words in one passage, accents intact.
+        definition = re.match(
+            r"^(?:khái niệm|định nghĩa)\s+([^\W_]+)\s+([^\W_]+)[?.!]*$",
+            unicodedata.normalize("NFC", query.strip().lower()),
+        )
+        if definition:
+            subject = set(definition.groups())
+            for citation in citations[:4]:
+                body = " ".join(str(citation.get(k) or "") for k in ("section_path", "section", "text"))
+                words = re.findall(r"[^\W_]+", unicodedata.normalize("NFC", body.lower()))
+                if subject.issubset(words):
+                    return False
+            return True
 
         # Extract core content tokens (excluding generic words) and accented Vietnamese words
         q_tokens = _route_clean_tokens(query, extra_stop=cls._GENERIC_WORDS)

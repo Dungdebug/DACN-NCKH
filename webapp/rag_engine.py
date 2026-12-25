@@ -170,6 +170,7 @@ class DocChunk:
     embedding_id: str = ""
     document_version: int = 1
     section_uid: str = ""
+    ancestor_ids: Tuple[str, ...] = ()
     title: str = ""
     page_start: Optional[int] = None
     page_end: Optional[int] = None
@@ -301,7 +302,7 @@ class DocumentRAGEngine:
     @staticmethod
     def _chunk_markdown(text: str, doc_id: str, doc_name: str, max_chars: int = 1600) -> List[DocChunk]:
         """Splits Markdown cleanly by headings while keeping full Markdown tables intact!"""
-        sections = re.split(r"(?m)^(?=#{1,3}\s+)", text.strip())
+        sections = re.split(r"(?m)^(?=#{1,9}\s+)", text.strip())
         chunks: List[DocChunk] = []
         idx = 0
         cursor = 0
@@ -313,11 +314,12 @@ class DocumentRAGEngine:
                 continue
             lines = sec.splitlines()
             raw_first = lines[0]
-            lvl_match = re.match(r"^(#{1,3})\s+", raw_first)
+            lvl_match = re.match(r"^(#{1,9})\s+", raw_first)
             lvl = len(lvl_match.group(1)) if lvl_match else 1
             heading = raw_first.lstrip("#").strip()[:90] or "Tổng quan"
             sec_id = f"{doc_id}::sec_{sec_i}"
-            parent_id = parent_by_level.get(lvl - 1) if lvl > 1 else None
+            ancestors = tuple(parent_by_level[k] for k in sorted(parent_by_level) if k < lvl)
+            parent_id = ancestors[-1] if ancestors else None
             parent_by_level[lvl] = sec_id
             title_by_level[lvl] = heading
             # Clear deeper levels when a higher-level heading appears
@@ -348,6 +350,7 @@ class DocumentRAGEngine:
                     text=sec,
                     section_id=sec_id,
                     parent_section_id=parent_id,
+                    ancestor_ids=ancestors,
                     node_id=f"{doc_id}_{idx}",
                     parent_id=parent_id or sec_id,
                     section_path=sec_path,
@@ -394,10 +397,11 @@ class DocumentRAGEngine:
                             text=buf.strip(),
                             section_id=sec_id,
                             parent_section_id=parent_id,
+                            ancestor_ids=ancestors,
                             node_id=f"{doc_id}_{idx}",
                             parent_id=sec_id,
                             section_path=sec_path,
-                            level=min(4, lvl + 1),
+                            level=lvl,
                             order_index=idx,
                             is_heading=False,
                             start_position=sub_start,
@@ -417,10 +421,11 @@ class DocumentRAGEngine:
                         text=buf.strip(),
                         section_id=sec_id,
                         parent_section_id=parent_id,
+                        ancestor_ids=ancestors,
                         node_id=f"{doc_id}_{idx}",
                         parent_id=sec_id,
                         section_path=sec_path,
-                        level=min(4, lvl + 1),
+                        level=lvl,
                         order_index=idx,
                         is_heading=False,
                         start_position=sub_start,
@@ -431,6 +436,10 @@ class DocumentRAGEngine:
 
     @staticmethod
     def _chunk_paper_pages(text: str, doc_id: str, doc_name: str, max_chars: int = 1300) -> List[DocChunk]:
+        return chunk_pdf_by_headings(text, doc_id, doc_name, DocChunk, max_chars=max_chars)
+
+    @staticmethod
+    def _chunk_flat_pages(text: str, doc_id: str, doc_name: str, max_chars: int = 1300) -> List[DocChunk]:
         """Splits extracted PDF text by page markers (`=== PAGE N ===`) with overlap."""
         clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
         clean = re.sub(r"(\w)-\r?\n(\w)", r"\1\2", clean)
@@ -519,6 +528,18 @@ class DocumentRAGEngine:
         clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text).strip()
         if not clean:
             return []
+        if use_word_safe:
+            if re.search(r"(?m)^#{1,9}[ \t]+", clean):
+                return DocumentRAGEngine._chunk_markdown(clean, doc_id, doc_name, max_chars=max_chars)
+            from webapp.doc_parser import classify_heading
+            lines = clean.splitlines()
+            headings = [classify_heading(line) for line in lines]
+            if any(headings):
+                structured = "\n".join(
+                    "#" * heading[0] + " " + heading[1] if heading else line
+                    for line, heading in zip(lines, headings)
+                )
+                return DocumentRAGEngine._chunk_markdown(structured, doc_id, doc_name, max_chars=max_chars)
         # Detect structural headings in plain text (Markdown, Chương/Phần/Mục/Bài/Điều, Roman, Numbered, ALL-CAPS)
         heading_re = re.compile(
             r"^(?:#{1,4}\s+.+|(?:CH[UƯ]ƠNG|PH[AẦ]N|M[UỤ]C|B[AÀ]I|ĐI[EỀ]U|Chương|Phần|Mục|Bài|Điều|Chapter|Section)\s+(?:\d+|[IVXLCDM]+)[^\n]*|[IVXLCDM]+\.\s+[A-ZÀ-Ỹ][^\n]{2,85}|\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ][^\n]{3,85}|[a-zA-Z]\)\s+[A-ZÀ-Ỹ][^\n]{3,85}|[A-ZÀ-Ỹ0-9][A-ZÀ-Ỹ0-9\s,\-–:]{5,80})$"
@@ -666,9 +687,9 @@ class DocumentRAGEngine:
     ) -> DocumentRecord:
         if is_paper_pages:
             if self.section_pipeline_config.enable_heading_chunking:
-                new_chunks = chunk_pdf_by_headings(text, doc_id, name, DocChunk)
-            else:
                 new_chunks = self._chunk_paper_pages(text, doc_id, name)
+            else:
+                new_chunks = self._chunk_flat_pages(text, doc_id, name)
         elif is_markdown:
             new_chunks = self._chunk_markdown(text, doc_id, name)
         else:
@@ -750,7 +771,7 @@ class DocumentRAGEngine:
                         continue
                     doc_id = f"upload_{fpath.stem}"
                     ext = fpath.suffix.lower()
-                    is_md = ext == ".md" or (ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", rep.text)))
+                    is_md = ext == ".md" or (ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,9}\s+", rep.text)))
                     self._add_document_from_text(
                         doc_id=doc_id,
                         name=fpath.name,
@@ -846,7 +867,7 @@ class DocumentRAGEngine:
                     continue
                 _, _raw_rel, display_name, doc_id, stored_name, ext, rep = res
                 has_md_headings = ext == ".md" or (
-                    ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", rep.text))
+                    ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,9}\s+", rep.text))
                 )
                 before_count = len(self.chunks)
                 rec = self._add_document_from_text(
@@ -908,7 +929,7 @@ class DocumentRAGEngine:
 
         doc_id = f"upload_{dest.stem}_{uuid.uuid4().hex[:4]}"
         has_md_headings = dest.suffix.lower() == ".md" or (
-            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", rep.text))
+            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,9}\s+", rep.text))
         )
         with self.cms_memory.lock:
             before_count = len(self.chunks)
@@ -945,7 +966,7 @@ class DocumentRAGEngine:
             raise ValueError("Tệp phiên bản mới không chứa văn bản có thể trích xuất được.")
 
         has_md_headings = dest.suffix.lower() == ".md" or (
-            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", rep.text))
+            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,9}\s+", rep.text))
         )
         next_version = int(old_rec.version) + 1
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -1103,6 +1124,7 @@ class DocumentRAGEngine:
                     "parent_id": ch.parent_id,
                     "section_path": ch.section_path,
                     "level": ch.level,
+                    "ancestor_ids": ch.ancestor_ids,
                     "order_index": ch.order_index,
                     "is_heading": ch.is_heading,
                     "page_number": ch.page_number,
@@ -1188,6 +1210,7 @@ class DocumentRAGEngine:
                     level=int(c.get("level", 4)),
                     order_index=int(c.get("order_index", 0)),
                     is_heading=bool(c.get("is_heading", False)),
+                    ancestor_ids=tuple(c.get("ancestor_ids") or ()),
                     page_number=c.get("page_number"),
                     start_position=int(c.get("start_position", 0)),
                     end_position=int(c.get("end_position", 0)),
@@ -1783,7 +1806,7 @@ class DocumentRAGEngine:
             doc_boost = routing["document_boost"]
             w1, w2, w3 = dyn_weights["w1"], dyn_weights["w2"], dyn_weights["w3"]
             for l1_sc, ch in l1_candidates:
-                sb = sec_boost.get((ch.doc_id, ch.section), 0.0)
+                sb = sec_boost.get((ch.doc_id, ch.section_path or ch.section), 0.0)
                 db = doc_boost.get(ch.doc_id, 0.0)
                 final_sc = l1_sc * (0.4 + w1 + w2 * sb + w3 * db)
                 bm25_map[ch.chunk_id] = (final_sc, ch)
@@ -1979,7 +2002,7 @@ class DocumentRAGEngine:
                         sc = cov + 0.1 * len(sec_toks & q_core_set) + (0.05 if ch.doc_id.startswith("upload_") else 0.0)
                         if sc > best_sec_score:
                             best_sec_score = sc
-                            best_sec_key = (ch.doc_id, ch.section)
+                            best_sec_key = (ch.doc_id, ch.section_path or ch.section)
                             best_sec_id = ch.section_id
                 # Do NOT lock onto 1 single doc via Subtree Expansion when comparing/summarizing across multiple active docs
                 multi_doc_overview = len(allowed_ids) >= 2 and (explicit_multidoc or wants_all or qa_info["is_overview"]) and not chap_nums
@@ -1993,8 +2016,8 @@ class DocumentRAGEngine:
                         if ch.doc_id != best_sec_key[0]:
                             continue
                         if (
-                            (ch.doc_id, ch.section) == best_sec_key
-                            or (best_sec_id and (ch.parent_section_id == best_sec_id or ch.parent_id == best_sec_id))
+                            (ch.doc_id, ch.section_path or ch.section) == best_sec_key
+                            or (best_sec_id and (best_sec_id in ch.ancestor_ids or ch.parent_section_id == best_sec_id or ch.parent_id == best_sec_id))
                         ):
                             sc_val = bm25_map[ch.chunk_id][0] if ch.chunk_id in bm25_map else 1.0
                             exact_sec_chunks.append((sc_val, ch))
@@ -2401,7 +2424,7 @@ class DocumentRAGEngine:
         if norm_mode == "cms_rag":
             norm_mode = "hybrid_sa_cms"
 
-        if resolution.get("clarification_needed"):
+        def clarify(resolution):
             gates = self._compute_gate_activations(query, [], mode=norm_mode)
             return {
                 "answer": resolution["clarification_question"],
@@ -2417,6 +2440,9 @@ class DocumentRAGEngine:
                 },
                 "gate_activations": gates,
             }
+
+        if resolution.get("clarification_needed"):
+            return clarify(resolution)
 
         allowed_ids = (
             set(active_doc_ids)
@@ -2621,10 +2647,15 @@ class DocumentRAGEngine:
                     documents=self.documents,
                     allowed_doc_ids=allowed_ids,
                     config=eff_sec_cfg,
+                    history=history,
+                    original_query=query,
                     vector_backend=self.vector_store.backend,
                 )
 
         if section_routed is not None:
+            if section_routed.get("clarification_question"):
+                return clarify({**resolution, "clarification_needed": True,
+                                "clarification_question": section_routed["clarification_question"]})
             citations = section_routed["citations"]
             retrieve_ms = float(section_routed["route_ms"])
             verify_ms = 0.0
