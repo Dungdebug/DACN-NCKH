@@ -26,6 +26,7 @@ from src.unified_encoder.model import (
     extract_pair_lexical_features,
 )
 from webapp.neural_encoder import HOMEGROWN_MAX_LENGTH, _resolve_device, get_homegrown_encoder
+from webapp.torch_guard import is_torch_main_thread, run_on_torch_thread
 
 DEFAULT_CHECKPOINT_PATH = (
     Path(__file__).resolve().parents[2] / "checkpoints" / "unified_zero_llm" / "heads.pt"
@@ -102,6 +103,8 @@ class UnifiedEncoderRuntime:
         key = (resolved, mtime_ns, head_prefix)
         if key in cache:
             return cache[key]
+        if not is_torch_main_thread():
+            return run_on_torch_thread(cls._checkpoint_has_head, head_prefix, checkpoint_path)
         try:
             payload = torch.load(str(ckpt), map_location="cpu", weights_only=False)
             sd = payload.get("state_dict") or {}
@@ -161,6 +164,8 @@ class UnifiedEncoderRuntime:
         inst = cls._instances.get(key)
         if inst is not None:
             return inst
+        if not is_torch_main_thread():
+            return run_on_torch_thread(cls.get_instance, checkpoint_path, device)
         with cls._instances_lock:
             inst = cls._instances.get(key)
             if inst is None:
@@ -263,6 +268,8 @@ class UnifiedEncoderRuntime:
         """
         if not lines:
             return []
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self.classify_lines, lines, layout_meta)
 
         embs_np = self.encoder.encode_raw_embeddings(
             lines,
@@ -309,6 +316,8 @@ class UnifiedEncoderRuntime:
         """
         if not texts:
             return []
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self.score_query_texts, query, texts)
 
         q_vec = self.encoder.encode_query(query, max_length=self.max_length)  # (384,)
         p_vecs = self._encode_passages_cached(texts)  # [N, 384]
@@ -346,6 +355,8 @@ class UnifiedEncoderRuntime:
         """
         if not doc_candidates:
             return []
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self.score_documents, query, doc_candidates)
 
         q_vec = self.encoder.encode_query(query, max_length=self.max_length)  # (384,)
         top1_bm25 = max(
@@ -423,6 +434,8 @@ class UnifiedEncoderRuntime:
             return "", 0.0
         if not getattr(self.heads, "has_answer_span_head", False):
             return "", 0.0
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self.extract_answer_span, query, text, max_span_tokens)
 
         q_vec = self.encoder.encode_query(query, max_length=self.max_length)  # (384,)
         hidden_np, mask_np, char_spans_list = self.encoder.encode_token_hidden_states(

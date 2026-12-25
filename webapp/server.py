@@ -38,6 +38,7 @@ from webapp.doc_parser import SUPPORTED_UPLOAD_EXTENSIONS
 from webapp.rag_engine import DocumentRAGEngine
 from webapp.rag_eval import COMPARISON_PROFILES, DATASET_FORMAT_GUIDE, RAGEvalManager
 from webapp.storage import SQLiteStorageL0
+from webapp.torch_guard import register_main_loop, run_on_torch_thread
 
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
@@ -72,6 +73,25 @@ _NET_CACHE_VAL: bool = False
 _NET_CACHE_TS: float = 0.0
 
 
+@app.on_event("startup")
+async def _on_startup() -> None:
+    register_main_loop(asyncio.get_running_loop())
+    # Warm up head presence cache & benchmark checkpoint metadata on the main thread so worker threads never trigger torch.load()
+    try:
+        from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+        UnifiedEncoderRuntime.is_head1_enabled()
+        UnifiedEncoderRuntime.is_head4_enabled()
+        UnifiedEncoderRuntime.is_head5_enabled()
+    except Exception:
+        pass
+    try:
+        ckpt_dir = WORKSPACE_ROOT / "checkpoints"
+        for sub in ("baseline_hope", "struct_hope"):
+            for fname in ("latest.pt", "best.pt"):
+                _read_checkpoint_meta(ckpt_dir / sub / fname)
+    except Exception:
+        pass
 @app.on_event("shutdown")
 def _on_shutdown() -> None:
     try:
@@ -1147,23 +1167,107 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
     )
 
 
-def _load_train_log(path: Path, arch_label: str, params_count: Optional[int] = None) -> Dict[str, Any]:
+_CKPT_META_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
+def _load_ckpt_meta_sync(ckpt_path: Path, mtime: float) -> Dict[str, Any]:
+    import torch
+    ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
+    return {
+        "path": str(ckpt_path),
+        "mtime": mtime,
+        "arch": ckpt.get("arch"),
+        "step": ckpt.get("step"),
+        "tokens_seen": ckpt.get("tokens_seen"),
+        "best_val_loss": ckpt.get("best_val_loss"),
+        "model_cfg": ckpt.get("model_cfg") or {},
+        "train_cfg": ckpt.get("train_cfg") or {},
+    }
+
+
+def _read_checkpoint_meta(ckpt_path: Path) -> Optional[Dict[str, Any]]:
+    """Reads train_cfg/model_cfg/step/tokens_seen from a real .pt checkpoint safely on the main torch thread."""
+    if not ckpt_path.exists():
+        return None
+    try:
+        mtime = ckpt_path.stat().st_mtime
+        key = str(ckpt_path)
+        cached = _CKPT_META_CACHE.get(key)
+        if cached and cached[0] == mtime:
+            return cached[1]
+        meta = run_on_torch_thread(_load_ckpt_meta_sync, ckpt_path, mtime)
+        _CKPT_META_CACHE[key] = (mtime, meta)
+        return meta
+    except Exception:
+        return None
+
+
+def _build_parity_audit(base_meta: Optional[Dict[str, Any]], struct_meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Audits whether baseline_hope and struct_hope checkpoints used 100% identical train_cfg & dataset."""
+    if not base_meta or not struct_meta:
+        return {"verified": False, "reason": "Thiếu checkpoint best.pt / latest.pt để đối chiếu train_cfg."}
+    tb = base_meta.get("train_cfg") or {}
+    ts = struct_meta.get("train_cfg") or {}
+    if not tb or not ts:
+        return {"verified": False, "reason": "Checkpoint chưa lưu train_cfg."}
+    ignore = {"arch", "output_dir", "log_jsonl"}
+    diffs: List[Dict[str, Any]] = []
+    for k in sorted((set(tb) | set(ts)) - ignore):
+        if tb.get(k) != ts.get(k):
+            diffs.append({"param": k, "baseline": tb.get(k), "struct_hope": ts.get(k)})
+    same_dataset = (tb.get("train_bin") == ts.get("train_bin")) and (tb.get("val_bin") == ts.get("val_bin"))
+    return {
+        "verified": len(diffs) == 0,
+        "identical_hyperparams": len(diffs) == 0,
+        "identical_dataset": same_dataset,
+        "diffs": diffs,
+        "shared_config": {
+            "target_tokens": tb.get("target_tokens"),
+            "micro_batch_size": tb.get("micro_batch_size"),
+            "grad_accum_steps": tb.get("grad_accum_steps"),
+            "chunk_size": tb.get("chunk_size"),
+            "tbptt_chunks": tb.get("tbptt_chunks"),
+            "lr": tb.get("lr"),
+            "min_lr": tb.get("min_lr"),
+            "weight_decay": tb.get("weight_decay"),
+            "warmup_steps": tb.get("warmup_steps"),
+            "max_grad_norm": tb.get("max_grad_norm"),
+            "seed": tb.get("seed"),
+            "max_vram_mb": tb.get("max_vram_mb"),
+            "train_bin": Path(str(tb.get("train_bin", ""))).name if tb.get("train_bin") else None,
+            "val_bin": Path(str(tb.get("val_bin", ""))).name if tb.get("val_bin") else None,
+        },
+        "baseline_best": {"step": base_meta.get("step"), "tokens_seen": base_meta.get("tokens_seen"), "best_val_loss": base_meta.get("best_val_loss")},
+        "struct_best": {"step": struct_meta.get("step"), "tokens_seen": struct_meta.get("tokens_seen"), "best_val_loss": struct_meta.get("best_val_loss")},
+    }
+
+
+def _load_train_log(
+    path: Path,
+    arch_label: str,
+    params_count: Optional[int] = None,
+    ckpt_meta: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """Reads a real JSONL training log from results/ without fabricating any data."""
     if not path.exists():
         return {"arch": arch_label, "exists": False, "status": "missing", "params": params_count}
 
     rows: List[Dict[str, Any]] = []
+    step_rows: List[Dict[str, Any]] = []
     with path.open("r", encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
             if not line:
                 continue
             try:
-                rows.append(json.loads(line))
+                rec = json.loads(line)
+                rows.append(rec)
+                if not rec.get("event"):
+                    step_rows.append(rec)
             except json.JSONDecodeError:
                 continue
 
-    if not rows:
+    if not step_rows:
         return {"arch": arch_label, "exists": True, "status": "empty", "params": params_count}
 
     val_points: List[Dict[str, Any]] = []
@@ -1173,6 +1277,12 @@ def _load_train_log(path: Path, arch_label: str, params_count: Optional[int] = N
     nan_count = 0
 
     for r in rows:
+        ev = r.get("event")
+        if ev == "nan_rollback":
+            nan_count += 1
+            continue
+        if ev:
+            continue
         vram = r.get("vram_mb")
         if isinstance(vram, (int, float)) and vram > peak_vram:
             peak_vram = float(vram)
@@ -1191,9 +1301,9 @@ def _load_train_log(path: Path, arch_label: str, params_count: Optional[int] = N
                 "val_ppl": round(float(r["val_ppl"]), 3),
             })
 
-    stride = max(1, len(rows) // 140)
-    for idx, r in enumerate(rows):
-        if idx % stride == 0 or idx == len(rows) - 1:
+    stride = max(1, len(step_rows) // 140)
+    for idx, r in enumerate(step_rows):
+        if idx % stride == 0 or idx == len(step_rows) - 1:
             if isinstance(r.get("train_loss"), (int, float)):
                 train_points.append({
                     "step": int(r["step"]),
@@ -1201,27 +1311,44 @@ def _load_train_log(path: Path, arch_label: str, params_count: Optional[int] = N
                     "train_loss": round(float(r["train_loss"]), 5),
                 })
 
-    latest = rows[-1]
+    latest = step_rows[-1]
     tokens_seen = int(latest.get("tokens_seen", 0))
     step = int(latest.get("step", 0))
     best_val = min(val_points, key=lambda x: x["val_ppl"]) if val_points else None
     latest_val = val_points[-1] if val_points else None
 
-    target_tokens = 100_000_000 if arch_label in ("baseline_hope", "struct_hope") else 20_000_000
-    age_sec = max(0.0, (Path(path).stat().st_mtime - 0))
+    # Resolve target_tokens strictly from real checkpoint train_cfg or observed log tokens (Zero-Fabrication)
+    tcfg = (ckpt_meta or {}).get("train_cfg") or {}
+    if tcfg.get("target_tokens"):
+        target_tokens: Optional[int] = int(tcfg["target_tokens"])
+    elif tokens_seen > 0:
+        target_tokens = tokens_seen
+    else:
+        target_tokens = None
+
+    tokens_per_step = (
+        int(tcfg.get("micro_batch_size", 0)) * int(tcfg.get("chunk_size", 0)) * int(tcfg.get("grad_accum_steps", 0))
+    )
+    if tokens_per_step > 0 and target_tokens:
+        import math as _math
+        total_steps = _math.ceil(target_tokens / tokens_per_step)
+    else:
+        total_steps = step
+
     import time as _time
-    mtime_age = _time.time() - age_sec
-    if tokens_seen >= target_tokens:
+    mtime = Path(path).stat().st_mtime
+    mtime_age = _time.time() - mtime
+    if target_tokens and tokens_seen >= target_tokens:
         status = "completed"
     elif mtime_age <= 600:
         status = "running"
     else:
-        status = "paused"
+        status = "paused" if tokens_seen > 0 else "unknown"
 
     avg_tps = round(sum(tok_speeds) / len(tok_speeds), 1) if tok_speeds else 0.0
     recent_tps = round(sum(tok_speeds[-10:]) / len(tok_speeds[-10:]), 1) if tok_speeds else 0.0
-    rem_tokens = max(0, target_tokens - tokens_seen)
-    eta_sec = round(rem_tokens / recent_tps) if (status == "running" and recent_tps > 0) else 0
+    rem_tokens = max(0, target_tokens - tokens_seen) if target_tokens else 0
+    eta_sec = round(rem_tokens / recent_tps) if (status == "running" and recent_tps > 0 and target_tokens) else 0
 
     return {
         "arch": arch_label,
@@ -1229,7 +1356,10 @@ def _load_train_log(path: Path, arch_label: str, params_count: Optional[int] = N
         "status": status,
         "params": params_count,
         "target_tokens": target_tokens,
-        "progress_pct": round(min(100.0, (tokens_seen / target_tokens) * 100.0), 2),
+        "target_tokens_m": round(target_tokens / 1_000_000, 1) if target_tokens else None,
+        "total_steps": total_steps,
+        "progress_pct": round(min(100.0, (tokens_seen / max(1, target_tokens)) * 100.0), 2) if target_tokens else 0.0,
+        "log_mtime": mtime,
         "latest": {
             "step": step,
             "tokens_seen": tokens_seen,
@@ -1255,12 +1385,51 @@ def _load_train_log(path: Path, arch_label: str, params_count: Optional[int] = N
 @app.get("/api/benchmark/compare")
 def benchmark_compare() -> Dict[str, Any]:
     res_dir = WORKSPACE_ROOT / "results"
-    baseline = _load_train_log(res_dir / "baseline_hope_train_log.jsonl", "baseline_hope", params_count=15_162_672)
-    struct = _load_train_log(res_dir / "struct_hope_train_log.jsonl", "struct_hope", params_count=15_163_494)
+    ckpt_dir = WORKSPACE_ROOT / "checkpoints"
+
+    base_latest_meta = _read_checkpoint_meta(ckpt_dir / "baseline_hope" / "latest.pt")
+    struct_latest_meta = _read_checkpoint_meta(ckpt_dir / "struct_hope" / "latest.pt")
+    base_best_meta = _read_checkpoint_meta(ckpt_dir / "baseline_hope" / "best.pt") or base_latest_meta
+    struct_best_meta = _read_checkpoint_meta(ckpt_dir / "struct_hope" / "best.pt") or struct_latest_meta
+
+    eval_summary = None
+    for eval_name in ("struct_hope_eval_comparison.json", "struct_hope_eval_summary.json"):
+        eval_path = res_dir / eval_name
+        if eval_path.exists():
+            try:
+                eval_summary = json.loads(eval_path.read_text(encoding="utf-8"))
+                break
+            except Exception:
+                eval_summary = None
+
+    ev_models = (eval_summary or {}).get("models") or {}
+    base_params = int((ev_models.get("baseline_hope", {}).get("params") or {}).get("total", 15_162_672))
+    struct_params = int((ev_models.get("struct_hope", {}).get("params") or {}).get("total", 15_163_494))
+
+    baseline = _load_train_log(
+        res_dir / "baseline_hope_train_log.jsonl",
+        "baseline_hope",
+        params_count=base_params,
+        ckpt_meta=base_latest_meta or base_best_meta,
+    )
+    struct = _load_train_log(
+        res_dir / "struct_hope_train_log.jsonl",
+        "struct_hope",
+        params_count=struct_params,
+        ckpt_meta=struct_latest_meta or struct_best_meta,
+    )
     ablation_no_st = _load_train_log(res_dir / "ablation_no_st_cms_train_log.jsonl", "ablation_no_st_cms")
     ablation_no_dgd = _load_train_log(res_dir / "ablation_no_struct_dgd_train_log.jsonl", "ablation_no_struct_dgd")
 
-    # Build exact same-step validation comparison table (100% fair while training is live)
+    # Flag ablation logs if they predate the current baseline/struct run (transparency against stale data)
+    main_mtime = min(
+        t for t in (baseline.get("log_mtime"), struct.get("log_mtime")) if isinstance(t, (int, float))
+    ) if (baseline.get("log_mtime") or struct.get("log_mtime")) else None
+    for ab in (ablation_no_st, ablation_no_dgd):
+        if ab.get("exists") and main_mtime is not None and isinstance(ab.get("log_mtime"), (int, float)):
+            ab["is_legacy_run"] = (ab["log_mtime"] + 3600.0) < main_mtime
+
+    # Build exact same-step validation comparison table (100% fair)
     b_map = {p["step"]: p for p in baseline.get("val_points", [])}
     s_map = {p["step"]: p for p in struct.get("val_points", [])}
     common_steps = sorted(set(b_map.keys()) & set(s_map.keys()))
@@ -1279,16 +1448,6 @@ def benchmark_compare() -> Dict[str, Any]:
             "delta_ppl_pct": round(((sp["val_ppl"] - bp["val_ppl"]) / bp["val_ppl"]) * 100.0, 2) if bp["val_ppl"] else 0.0,
         })
 
-    eval_summary = None
-    for eval_name in ("struct_hope_eval_comparison.json", "struct_hope_eval_summary.json"):
-        eval_path = res_dir / eval_name
-        if eval_path.exists():
-            try:
-                eval_summary = json.loads(eval_path.read_text(encoding="utf-8"))
-                break
-            except Exception:
-                eval_summary = None
-
     multidoc_longctx = None
     ml_path = res_dir / "struct_hope_multidoc_longctx_eval.json"
     if ml_path.exists():
@@ -1297,34 +1456,41 @@ def benchmark_compare() -> Dict[str, Any]:
         except Exception:
             multidoc_longctx = None
 
+    parity_audit = _build_parity_audit(base_best_meta, struct_best_meta)
+    vram_cap_mb = float((parity_audit.get("shared_config") or {}).get("max_vram_mb") or 3072.0)
+
     nb_info = engine.neural_bridge.info()
+    measured_vram_16k = (multidoc_longctx or {}).get("peak_vram_mb")
+    struct_fp32_mb = round(struct_params * 4 / (1024 * 1024), 1)
+    struct_int8_mb = round(struct_params * 1 / (1024 * 1024), 1)
+    base_fp32_mb = round(base_params * 4 / (1024 * 1024), 1)
     edge_pareto = {
         "privacy_standard": "Air-Gapped 100% Offline • 0% External LLM (NĐ 13/2023/NĐ-CP • Right-to-Forget)",
         "active_runtime": nb_info,
         "models": [
             {
-                "name": "Struct-HOPE 15.16M (CUDA FP16 + FP32-State)",
-                "params": "15,163,494",
-                "vram_16k_mb": float((multidoc_longctx or {}).get("peak_vram_mb", 290.7)),
-                "cpu_ram_mb": 61,
+                "name": f"Struct-HOPE {struct_params / 1e6:.2f}M (CUDA FP16 + FP32-State)",
+                "params": f"{struct_params:,}",
+                "vram_16k_mb": float(measured_vram_16k) if measured_vram_16k is not None else None,
+                "cpu_ram_mb": struct_fp32_mb,
                 "runs_on_4gb_gpu": True,
                 "runs_on_office_cpu": True,
                 "air_gapped": True,
             },
             {
-                "name": "Struct-HOPE 15.16M (CPU INT8-Weight + FP32-State)",
-                "params": "15,163,494",
+                "name": f"Struct-HOPE {struct_params / 1e6:.2f}M (CPU INT8-Weight Est.)",
+                "params": f"{struct_params:,}",
                 "vram_16k_mb": 0.0,
-                "cpu_ram_mb": 20,
+                "cpu_ram_mb": struct_int8_mb,
                 "runs_on_4gb_gpu": True,
                 "runs_on_office_cpu": True,
                 "air_gapped": True,
             },
             {
-                "name": "BaselineHOPE 15.16M (CUDA FP16 Đối chứng)",
-                "params": "15,162,672",
-                "vram_16k_mb": float((multidoc_longctx or {}).get("peak_vram_mb", 290.7)),
-                "cpu_ram_mb": 61,
+                "name": f"BaselineHOPE {base_params / 1e6:.2f}M (CUDA FP16 Đối chứng)",
+                "params": f"{base_params:,}",
+                "vram_16k_mb": float(measured_vram_16k) if measured_vram_16k is not None else None,
+                "cpu_ram_mb": base_fp32_mb,
                 "runs_on_4gb_gpu": True,
                 "runs_on_office_cpu": True,
                 "air_gapped": True,
@@ -1334,7 +1500,8 @@ def benchmark_compare() -> Dict[str, Any]:
 
     return {
         "hardware": _get_hw_info(),
-        "vram_cap_mb": 3072,
+        "vram_cap_mb": vram_cap_mb,
+        "parity_audit": parity_audit,
         "baseline": baseline,
         "struct_hope": struct,
         "ablations": {

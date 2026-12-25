@@ -22,6 +22,8 @@ from typing import Any, Dict, List, Optional
 import torch
 import torch.nn.functional as F
 
+from webapp.torch_guard import is_torch_main_thread, run_on_torch_thread
+
 
 class StructHopeNeuralBridge:
     """Thread-safe lazy singleton wrapping the trained Struct-HOPE 15.16M checkpoint."""
@@ -45,6 +47,8 @@ class StructHopeNeuralBridge:
     def _ensure_loaded(self) -> bool:
         if self._loaded:
             return self._available
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self._ensure_loaded)
         with self._lock:
             if self._loaded:
                 return self._available
@@ -102,6 +106,8 @@ class StructHopeNeuralBridge:
             return False
         if self._baseline_loaded:
             return self._baseline_model is not None
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self._ensure_baseline_loaded)
         with self._lock:
             if self._baseline_loaded:
                 return self._baseline_model is not None
@@ -136,6 +142,8 @@ class StructHopeNeuralBridge:
         return self._baseline_model is not None
 
     def info(self) -> Dict[str, Any]:
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self.info)
         ok = self._ensure_loaded()
         dev_str = (
             f"CUDA ({torch.cuda.get_device_name(0)}) FP16+FP32-State"
@@ -158,8 +166,18 @@ class StructHopeNeuralBridge:
             ids = [int(self._tokenizer.special_ids.get("<BOS>", 1))]
         return ids[:max_len]
 
-    @torch.inference_mode()
     def analyze_query_and_context(
+        self,
+        query: str,
+        citations: List[Dict[str, Any]],
+        mode: str = "hybrid_sa_cms",
+    ) -> Optional[Dict[str, Any]]:
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self.analyze_query_and_context, query, citations, mode)
+        with torch.inference_mode():
+            return self._analyze_query_and_context_impl(query, citations, mode)
+
+    def _analyze_query_and_context_impl(
         self,
         query: str,
         citations: List[Dict[str, Any]],
@@ -177,7 +195,7 @@ class StructHopeNeuralBridge:
 
         t0 = time.perf_counter()
         use_amp = self._device.type == "cuda"
-        amp_ctx = torch.cuda.amp.autocast(dtype=torch.float16) if use_amp else nullcontext()
+        amp_ctx = torch.amp.autocast("cuda", dtype=torch.float16) if use_amp else nullcontext()
 
         # Build compact structured stream with real ST-CMS boundary tags `[DOC] [H1] [H2] [PARA]`
         ctx_parts: List[str] = []
@@ -246,8 +264,17 @@ class StructHopeNeuralBridge:
             "trig_low_layers": ctx_tel["trig_low_layers"],
         }
 
-    @torch.inference_mode()
     def score_passages_surprisal(
+        self,
+        passages: List[str],
+        max_len: int = 96,
+    ) -> List[float]:
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self.score_passages_surprisal, passages, max_len)
+        with torch.inference_mode():
+            return self._score_passages_surprisal_impl(passages, max_len)
+
+    def _score_passages_surprisal_impl(
         self,
         passages: List[str],
         max_len: int = 96,
@@ -267,7 +294,7 @@ class StructHopeNeuralBridge:
             batch_t[i, : len(seq)] = torch.tensor(seq, dtype=torch.long, device=self._device)
 
         use_amp = self._device.type == "cuda"
-        amp_ctx = torch.cuda.amp.autocast(dtype=torch.float16) if use_amp else nullcontext()
+        amp_ctx = torch.amp.autocast("cuda", dtype=torch.float16) if use_amp else nullcontext()
 
         with self._lock:
             with amp_ctx:
@@ -290,8 +317,17 @@ class StructHopeNeuralBridge:
             nlls = (loss_tok * mask).sum(dim=1) / denom
         return [round(float(v), 4) for v in nlls.detach().cpu().tolist()]
 
-    @torch.inference_mode()
     def analyze_baseline_for_arena(
+        self,
+        query: str,
+        citations: List[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self.analyze_baseline_for_arena, query, citations)
+        with torch.inference_mode():
+            return self._analyze_baseline_for_arena_impl(query, citations)
+
+    def _analyze_baseline_for_arena_impl(
         self,
         query: str,
         citations: List[Dict[str, Any]],
@@ -301,7 +337,7 @@ class StructHopeNeuralBridge:
             return None
         t0 = time.perf_counter()
         use_amp = self._device.type == "cuda"
-        amp_ctx = torch.cuda.amp.autocast(dtype=torch.float16) if use_amp else nullcontext()
+        amp_ctx = torch.amp.autocast("cuda", dtype=torch.float16) if use_amp else nullcontext()
         ctx_parts = [
             f"[DOC] [H1] {str(c.get('doc_name') or '').split(' (')[0]} [H2] {c.get('section', '')} [PARA] {str(c.get('text') or '')[:360]}"
             for c in (citations or [])[:3]
@@ -330,8 +366,27 @@ class StructHopeNeuralBridge:
             "cms_energy_share": q_tel["cms_energy_share"],
         }
 
-    @torch.inference_mode()
     def trace_document_oscilloscope(
+        self,
+        doc_name: str,
+        chunks: List[Dict[str, Any]],
+        max_blocks: int = 12,
+        compare_baseline: bool = True,
+    ) -> Dict[str, Any]:
+        if not is_torch_main_thread():
+            return run_on_torch_thread(
+                self.trace_document_oscilloscope,
+                doc_name,
+                chunks,
+                max_blocks,
+                compare_baseline,
+            )
+        with torch.inference_mode():
+            return self._trace_document_oscilloscope_impl(
+                doc_name, chunks, max_blocks, compare_baseline
+            )
+
+    def _trace_document_oscilloscope_impl(
         self,
         doc_name: str,
         chunks: List[Dict[str, Any]],
@@ -349,7 +404,7 @@ class StructHopeNeuralBridge:
 
         t0 = time.perf_counter()
         use_amp = self._device.type == "cuda"
-        amp_ctx = torch.cuda.amp.autocast(dtype=torch.float16) if use_amp else nullcontext()
+        amp_ctx = torch.amp.autocast("cuda", dtype=torch.float16) if use_amp else nullcontext()
         has_base = compare_baseline and self._ensure_baseline_loaded() and (self._baseline_model is not None)
 
         sampled = chunks[:max_blocks] if len(chunks) <= max_blocks else [

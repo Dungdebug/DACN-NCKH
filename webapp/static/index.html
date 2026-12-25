@@ -45,7 +45,7 @@
   </script>
   <link rel="icon" type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2'%3E%3Cpolygon points='12 2 2 7 12 12 22 7 12 2'/%3E%3Cpolyline points='2 17 12 22 22 17'/%3E%3Cpolyline points='2 12 12 17 22 12'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/styles.css?v=28" />
+  <link rel="stylesheet" href="/static/styles.css?v=29" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 
@@ -572,8 +572,8 @@
             <button type="button" class="bench-subtab-btn active" role="tab" data-bench-subtab="rag" aria-selected="true">
               Đối chiếu RAG Hỏi đáp (Dataset JSON/JSONL)
             </button>
-            <button type="button" class="bench-subtab-btn" role="tab" data-bench-subtab="train" aria-selected="false">
-              Huấn luyện 100M Tokens (BaselineHOPE vs StructHOPE)
+            <button id="benchTrainSubtabBtn" type="button" class="bench-subtab-btn" role="tab" data-bench-subtab="train" aria-selected="false">
+              Huấn luyện Thực tế (BaselineHOPE vs StructHOPE)
             </button>
           </div>
 
@@ -959,9 +959,8 @@
                 <span id="benchLivePill" class="bench-live-pill">Đang đọc log thật...</span>
                 <span id="benchUpdatedAt" class="bench-updated-at">Nguồn: results/*.jsonl</span>
               </div>
-              <h2 class="bench-title">BaselineHOPE vs StructHOPE — So sánh Thực nghiệm 100M Tokens</h2>
-              <p class="bench-sub">Dữ liệu đọc trực tiếp từ log huấn luyện thật trên đĩa (cùng hyperparameter, cùng
-                corpus 20M tokens × 5 epochs, chênh tham số &lt; 0.01%).</p>
+              <h2 id="benchTrainTitle" class="bench-title">BaselineHOPE vs StructHOPE — So sánh Thực nghiệm</h2>
+              <p id="benchTrainSub" class="bench-sub">Dữ liệu đọc trực tiếp 100% từ log huấn luyện thật và checkpoint trên đĩa.</p>
             </div>
             <div class="bench-controls">
               <label class="bench-auto-toggle" title="Tự động cập nhật log mỗi 30 giây">
@@ -1001,7 +1000,7 @@
                 <span id="kpiStructStatus" class="kpi-status-badge">—</span>
               </div>
               <div id="kpiStructPpl" class="kpi-big">—</div>
-              <div id="kpiStructMeta" class="kpi-meta">Latest Val PPL • 15,163,494 params (+0.0054%)</div>
+              <div id="kpiStructMeta" class="kpi-meta">Best Val PPL • 15,163,494 params (+0.0054%)</div>
               <div class="kpi-progress-track">
                 <div id="kpiStructBar" class="kpi-progress-fill struct" style="width: 0%"></div>
               </div>
@@ -1024,7 +1023,7 @@
                 <span id="kpiNanBadge" class="kpi-status-badge">0 NaN</span>
               </div>
               <div id="kpiVramVal" class="kpi-big">—</div>
-              <div id="kpiVramMeta" class="kpi-meta">Trần an toàn 3,072 MB (75% GTX 1650 Ti 4 GB)</div>
+              <div id="kpiVramMeta" class="kpi-meta">Trần an toàn VRAM (75% GPU)</div>
               <div class="kpi-progress-track">
                 <div id="kpiVramBar" class="kpi-progress-fill vram" style="width: 0%"></div>
               </div>
@@ -1061,7 +1060,7 @@
               <div class="bench-card-head">
                 <div>
                   <h3 class="bench-card-title">Quỹ đạo Training Loss theo Tokens (M)</h3>
-                  <p class="bench-card-sub">Mẫu log thực tế dọc theo tiến trình 0 → 100M tokens</p>
+                  <p id="benchLossSub" class="bench-card-sub">Mẫu log thực tế dọc theo tiến trình huấn luyện</p>
                 </div>
                 <div class="chart-legend">
                   <span><i class="legend-dot base"></i>BaselineHOPE</span>
@@ -1110,8 +1109,8 @@
             <section class="bench-card">
               <div class="bench-card-head">
                 <div>
-                  <h3 class="bench-card-title">Ablations (20M) &amp; Đánh giá Tổng hợp</h3>
-                  <p class="bench-card-sub">Tự động cập nhật khi các pha sau 100M hoàn tất</p>
+                  <h3 class="bench-card-title">Kiểm toán Tham số &amp; Đánh giá Tổng hợp</h3>
+                  <p class="bench-card-sub">Tự động đọc trực tiếp từ checkpoint .pt và kết quả đo thật</p>
                 </div>
               </div>
               <div id="benchAblationGrid" class="ablation-list"></div>
@@ -1164,7 +1163,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=32"></script>
+  <script src="/static/app.js?v=33"></script>
 </body>
 
 </html>
