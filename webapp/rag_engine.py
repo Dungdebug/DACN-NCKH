@@ -740,12 +740,22 @@ class DocumentRAGEngine:
         return rec
 
     def _load_builtin_documents(self) -> None:
+        handoff_path = (
+            self.root / "results" / "AI_HANDOFF_REPORT.md"
+            if (self.root / "results" / "AI_HANDOFF_REPORT.md").exists()
+            else self.root / "AI_HANDOFF_REPORT.md"
+        )
+        paper_txt_path = (
+            self.root / "docs" / "references" / "paper_text.txt"
+            if (self.root / "docs" / "references" / "paper_text.txt").exists()
+            else self.root / "paper_text.txt"
+        )
         builtins = [
             ("builtin_report", "PAPER_COMPLETE_REPORT.md (Bảng Table 1–6 & Fig. 4–12)", self.root / "docs" / "PAPER_COMPLETE_REPORT.md", True, False),
             ("builtin_mapping", "PAPER_EQUATION_MAPPING.md (Ánh xạ Eq. 29–121 ↔ Code)", self.root / "docs" / "PAPER_EQUATION_MAPPING.md", True, False),
-            ("builtin_handoff", "AI_HANDOFF_REPORT.md (Tiến độ Train & Checkpoint GPU)", self.root / "AI_HANDOFF_REPORT.md", True, False),
+            ("builtin_handoff", "AI_HANDOFF_REPORT.md (Tiến độ Train & Checkpoint GPU)", handoff_path, True, False),
             ("builtin_readme", "README.md (Hướng dẫn kiến trúc & chạy dự án)", self.root / "README.md", True, False),
-            ("builtin_paper", "2512.24695v1.pdf (Toàn văn Bài báo Nested Learning - 52 trang)", self.root / "paper_text.txt", False, True),
+            ("builtin_paper", "2512.24695v1.pdf (Toàn văn Bài báo Nested Learning - 52 trang)", paper_txt_path, False, True),
         ]
         for doc_id, display_name, fpath, is_md, is_pages in builtins:
             if doc_id in self._hidden_builtins or doc_id in self.documents:

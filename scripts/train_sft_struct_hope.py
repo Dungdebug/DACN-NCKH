@@ -296,7 +296,7 @@ def main() -> int:
         fallback_docs = [
             ROOT / "docs" / "PAPER_COMPLETE_REPORT.md",
             ROOT / "docs" / "PAPER_EQUATION_MAPPING.md",
-            ROOT / "paper_text.txt",
+            ROOT / "docs" / "references" / "paper_text.txt",
         ]
         summary = build_real_sft_dataset(
             tokenizer=tok,

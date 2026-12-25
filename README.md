@@ -1,6 +1,6 @@
 # Struct-HOPE DocChat — Homegrown AI v3.0 (100% Zero-LLM Offline Document Q&A)
 
-Hệ thống hỏi đáp tài liệu tiếng Việt & song ngữ ngoại tuyến (**100% Homegrown, 0% LLM ngoài, 0% trọng số pre-trained bên thứ ba**), xây dựng trên nền tảng lý thuyết **Nested Learning** (Behrouz et al., Google Research / NeurIPS 2025 — [`2512.24695v1.pdf`](2512.24695v1.pdf)) cùng các mở rộng tự thiết kế và tự huấn luyện của nhóm: **`Struct-HOPE`**, **`SA-CMS`**, và **5 đầu mạng đa nhiệm PyTorch (`Homegrown AI v3.0`)**.
+Hệ thống hỏi đáp tài liệu tiếng Việt & song ngữ ngoại tuyến (**100% Homegrown, 0% LLM ngoài, 0% trọng số pre-trained bên thứ ba**), xây dựng trên nền tảng lý thuyết **Nested Learning** (Behrouz et al., Google Research / NeurIPS 2025 — [`docs/references/2512.24695v1.pdf`](docs/references/2512.24695v1.pdf)) cùng các mở rộng tự thiết kế và tự huấn luyện của nhóm: **`Struct-HOPE`**, **`SA-CMS`**, và **5 đầu mạng đa nhiệm PyTorch (`Homegrown AI v3.0`)**.
 
 ---
 
@@ -36,8 +36,8 @@ Hệ thống hỏi đáp tài liệu tiếng Việt & song ngữ ngoại tuyến
 * **Báo cáo tổng kết kỹ thuật (Markdown):** [`docs/paper/NCKH_UNIFIED_ZERO_LLM_REPORT.md`](docs/paper/NCKH_UNIFIED_ZERO_LLM_REPORT.md)
 * **Bài báo hội nghị (LaTeX IEEE):** [`docs/paper/main.tex`](docs/paper/main.tex) & [`docs/paper/refs.bib`](docs/paper/refs.bib)
 * **Báo cáo đối chứng bảo vệ (Word `.docx`):** [`docs/paper/SO_SANH_MO_HINH_GOC_VS_HOMEGROWN_AI_V2.docx`](docs/paper/SO_SANH_MO_HINH_GOC_VS_HOMEGROWN_AI_V2.docx)
-* **Hướng dẫn triển khai Docker / Web:** [`DEPLOY_GUIDE.md`](DEPLOY_GUIDE.md)
-* **Hướng dẫn chuẩn bị dữ liệu VI-QA:** [`TRAINING_VI_QA_GUIDE.md`](TRAINING_VI_QA_GUIDE.md)
+* **Hướng dẫn triển khai Docker / Web:** [`docs/DEPLOY_GUIDE.md`](docs/DEPLOY_GUIDE.md)
+* **Hướng dẫn chuẩn bị dữ liệu VI-QA:** [`docs/TRAINING_VI_QA_GUIDE.md`](docs/TRAINING_VI_QA_GUIDE.md)
 * **Đối chiếu phương trình bài báo gốc:** [`docs/PAPER_EQUATION_MAPPING.md`](docs/PAPER_EQUATION_MAPPING.md) & [`docs/PAPER_COMPLETE_REPORT.md`](docs/PAPER_COMPLETE_REPORT.md)
 
 ---
@@ -69,7 +69,7 @@ python run_paper.py --preset small_gpu --experiment all --resume
 python run_paper.py --preset paper_exact --experiment inspect
 python -m pytest tests/test_paper_equations.py -v
 ```
-*(Trạng thái huấn luyện và bàn giao tự động lưu vào `results/training_state.json`, `checkpoints/<preset>/`, và [`AI_HANDOFF_REPORT.md`](AI_HANDOFF_REPORT.md).)*
+*(Trạng thái huấn luyện và bàn giao tự động lưu vào `results/training_state.json`, `checkpoints/<preset>/`, và [`results/AI_HANDOFF_REPORT.md`](results/AI_HANDOFF_REPORT.md).)*
 
 ---
 
@@ -79,7 +79,11 @@ python -m pytest tests/test_paper_equations.py -v
 ├── run_chatbot.py                           # Khởi chạy Web UI Struct-HOPE DocChat + Dashboard 5-Head
 ├── run_paper.py                             # CLI tái lập đầy đủ bài báo gốc Nested Learning (Eq. 29–121)
 ├── requirements.txt / Dockerfile            # Phụ thuộc & đóng gói triển khai ngoại tuyến
-├── 2512.24695v1.pdf / paper_text.txt        # Bài báo gốc Nested Learning & văn bản trích xuất tích hợp
+├── docs/
+│   ├── paper/                               # 3 bản báo cáo đồng bộ v3.0 (MD, LaTeX IEEE, Word DOCX)
+│   ├── references/                          # Bài báo gốc 2512.24695v1.pdf & paper_text.txt
+│   ├── DEPLOY_GUIDE.md / TRAINING_VI_QA_GUIDE.md
+│   └── PAPER_COMPLETE_REPORT.md / PAPER_EQUATION_MAPPING.md
 ├── src/
 │   ├── struct_hope/                         # Backbone Struct-HOPE (ST-CMS, Dual-Scale DGD, BPE 8K, Trainer)
 │   └── unified_encoder/                     # 5 Multi-Task Heads v3.0 (H1–H5), Dataset Builder & LRU Runtime
@@ -95,7 +99,6 @@ python -m pytest tests/test_paper_equations.py -v
 ├── nested_learning/                         # Tái lập đầy đủ Optimizers (DGD, DMGD, Muon, M3), CMS, Titans & HOPE
 ├── scripts/                                 # Script dựng corpus zero-leakage, train Struct-HOPE/SFT & eval
 ├── checkpoints/                             # Trọng số tự huấn luyện (`heads.pt` 8.34 MB; `.pt` lớn nằm cục bộ)
-├── results/                                 # Bảng đối chứng & log đo thực tế (`rag_all_datasets_comparison.json`, ...)
-├── docs/paper/                              # 3 bản báo cáo đồng bộ v3.0 (MD, LaTeX IEEE, Word DOCX)
+├── results/                                 # Bảng đối chứng, log đo thực tế & AI_HANDOFF_REPORT.md
 └── tests/                                   # Bộ kiểm thử tự động (Hierarchy, CMS, PDF/Polarity, 5 Heads, RAG Eval)
 ```
