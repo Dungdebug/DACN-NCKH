@@ -28,6 +28,7 @@ import torch.nn.functional as F
 
 from src.struct_hope.models import HopeConfig, build_model
 from src.struct_hope.tokenizer_bpe import StructBPETokenizer
+from webapp.torch_guard import is_torch_main_thread, run_on_torch_thread
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PRIMARY_STRUCT_HOPE_CKPT = REPO_ROOT / "checkpoints" / "struct_hope_sft" / "best.pt"
@@ -159,6 +160,9 @@ class StructHopeHomegrownEncoder:
     def ensure_loaded(self) -> None:
         """Lazy load local from-scratch `StructHOPE` checkpoint and BPE tokenizer (100% offline)."""
         if self._model is not None and self._tokenizer is not None:
+            return
+        if not is_torch_main_thread():
+            run_on_torch_thread(self.ensure_loaded)
             return
         with self._load_lock:
             if self._model is not None and self._tokenizer is not None:
@@ -309,6 +313,13 @@ class StructHopeHomegrownEncoder:
                 np.zeros((0, 1), dtype=np.float32),
                 [],
             )
+        if not is_torch_main_thread():
+            return run_on_torch_thread(
+                self.encode_token_hidden_states,
+                texts,
+                max_length=max_length,
+                batch_size=batch_size,
+            )
 
         tok = self._tokenizer
         eff_max = max(1, min(int(max_length), int(self._cfg.max_seq_len)))
@@ -402,6 +413,14 @@ class StructHopeHomegrownEncoder:
 
         if not valid_texts:
             return out
+        if not is_torch_main_thread():
+            return run_on_torch_thread(
+                self.encode_raw_embeddings,
+                texts,
+                batch_size=batch_size,
+                max_length=max_length,
+                normalize=normalize,
+            )
 
         bs = max(1, int(batch_size))
         alpha = self.fusion_alpha
@@ -434,6 +453,8 @@ class StructHopeHomegrownEncoder:
             return None
         if self._head1_ckpt_sig == sig:
             return self._head1
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self._ensure_head1_loaded)
 
         with self._head1_lock:
             if self._head1_ckpt_sig == sig:
@@ -481,6 +502,8 @@ class StructHopeHomegrownEncoder:
         head1 = self._ensure_head1_loaded()
         if head1 is None:
             return vecs
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self._apply_head1_if_enabled, vecs)
         with torch.inference_mode():
             x_t = torch.from_numpy(np.ascontiguousarray(vecs, dtype=np.float32))
             z_t = head1(x_t)  # [N, 384]

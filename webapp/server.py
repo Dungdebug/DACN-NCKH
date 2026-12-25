@@ -82,6 +82,7 @@ async def _on_startup() -> None:
 
         UnifiedEncoderRuntime.is_head1_enabled()
         UnifiedEncoderRuntime.is_head4_enabled()
+        UnifiedEncoderRuntime.is_head5_enabled()
     except Exception:
         pass
     try:
