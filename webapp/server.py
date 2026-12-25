@@ -24,8 +24,6 @@ import json
 import os
 import threading
 import time
-import urllib.parse
-import urllib.request
 import uuid
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
@@ -42,14 +40,13 @@ from webapp.storage import SQLiteStorageL0
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_ID = ""
 
 if (WORKSPACE_ROOT / "checkpoints" / "unified_zero_llm" / "heads.pt").is_file():
     os.environ.setdefault("USE_HEAD1_CONTRASTIVE", "1")
     os.environ.setdefault("USE_HEAD2_STRUCTURE", "1")
     os.environ.setdefault("USE_HEAD3_RERANK_REFUSAL", "1")
     os.environ.setdefault("USE_HEAD4_DOC_ROUTER", "1")
-    os.environ.setdefault("USE_HEAD5_SPAN", "1")
 
 app = FastAPI(title="Nested Learning Document Q&A Chatbot", version="1.0.0")
 app.add_middleware(
@@ -60,6 +57,47 @@ app.add_middleware(
 )
 
 engine = DocumentRAGEngine(workspace_root=WORKSPACE_ROOT)
+
+
+def _preload_neural_components_on_main_thread() -> None:
+    """Preload PyTorch checkpoints on the main thread at startup.
+
+    On Windows with Python 3.15 + PyTorch 2.14, calling `torch.load()` lazily
+    from FastAPI/AnyIO worker threads triggers a native access violation.
+    Preloading once on the main thread avoids any worker-thread `torch.load()`
+    and also caps CPU thread usage for thermal safety.
+    """
+    try:
+        import torch
+
+        torch.set_num_threads(min(4, max(1, os.cpu_count() or 4)))
+    except Exception:
+        pass
+    try:
+        from webapp.neural_encoder import get_homegrown_encoder
+
+        if os.environ.get("EMBED_BACKEND", "").strip().lower() != "hash":
+            get_homegrown_encoder().ensure_loaded()
+    except Exception:
+        pass
+    try:
+        from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+        if UnifiedEncoderRuntime.checkpoint_available():
+            UnifiedEncoderRuntime.get_instance()
+            UnifiedEncoderRuntime.is_head1_enabled()
+            UnifiedEncoderRuntime.is_head4_enabled()
+    except Exception:
+        pass
+    try:
+        engine.neural_bridge._ensure_loaded()
+        engine.neural_bridge._ensure_baseline_loaded()
+    except Exception:
+        pass
+
+
+_preload_neural_components_on_main_thread()
+
 storage_l0 = SQLiteStorageL0(WORKSPACE_ROOT / "webapp" / "data" / "storage_l0.sqlite3")
 storage_l0.seed_demo_accounts()
 rag_eval_manager = RAGEvalManager(workspace_root=WORKSPACE_ROOT)
@@ -255,7 +293,7 @@ def sitemap_xml(request: Request) -> Response:
 
 @app.get("/api/network/status")
 def network_status(probe: bool = False) -> Dict[str, Any]:
-    """Defaults to 100% local internal mode (zero outbound TCP sockets unless explicitly requested with ?probe=true)."""
+    """Local only, including explicit probe requests."""
     if not probe:
         return {
             "online": False,
@@ -287,26 +325,11 @@ def update_retrieval_config(body: RetrievalConfigUpdateRequest) -> Dict[str, Any
 
 
 def _check_internet_connectivity(timeout_sec: float = 0.8, force: bool = False) -> bool:
-    global _NET_CACHE_VAL, _NET_CACHE_TS
-    now = time.time()
-    if not force and _NET_CACHE_TS > 0.0 and (now - _NET_CACHE_TS) < 60.0:
-        return _NET_CACHE_VAL
-    import socket
-    ok = False
-    for host, port in (("1.1.1.1", 443), ("8.8.8.8", 53)):
-        try:
-            with socket.create_connection((host, port), timeout=timeout_sec):
-                ok = True
-                break
-        except OSError:
-            continue
-    _NET_CACHE_VAL = ok
-    _NET_CACHE_TS = now
-    return ok
+    return False  # Never dial an external host from the local server.
 
 
 @app.get("/api/health")
-def health() -> Dict[str, Any]:
+async def health() -> Dict[str, Any]:
     docs = engine.list_documents()
     hw = _get_hw_info()
     heads_info: Dict[str, bool] = {
@@ -314,7 +337,6 @@ def health() -> Dict[str, Any]:
         "head2_structure_active": False,
         "head3_rerank_refusal_active": False,
         "head4_doc_router_active": False,
-        "head5_answer_span_active": False,
     }
     try:
         from src.unified_encoder.runtime import UnifiedEncoderRuntime
@@ -324,7 +346,6 @@ def health() -> Dict[str, Any]:
             "head2_structure_active": UnifiedEncoderRuntime.is_head2_enabled(),
             "head3_rerank_refusal_active": UnifiedEncoderRuntime.is_head3_enabled(),
             "head4_doc_router_active": UnifiedEncoderRuntime.is_head4_enabled(),
-            "head5_answer_span_active": UnifiedEncoderRuntime.is_head5_enabled(),
         }
     except Exception:
         pass
@@ -383,12 +404,7 @@ async def upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Tệp vượt quá giới hạn 25 MB.")
     try:
         async with _HEAVY_SEM:
-            rec = await asyncio.wait_for(
-                asyncio.to_thread(engine.upload_document, file.filename, content),
-                timeout=120.0,
-            )
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="Quá thời gian xử lý tài liệu (120s).")
+            rec = engine.upload_document(file.filename, content)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -474,7 +490,12 @@ async def upload_document_async(file: UploadFile = File(...)) -> Dict[str, Any]:
     cancel_ev = threading.Event()
     with _INGEST_LOCK:
         _INGEST_CANCEL_EVENTS[job_id] = cancel_ev
-    _INGEST_POOL.submit(_run_ingestion_job, job_id, file.filename, content, cancel_ev)
+
+    async def _run_job_main_thread() -> None:
+        await asyncio.sleep(0)
+        _run_ingestion_job(job_id, file.filename, content, cancel_ev)
+
+    asyncio.create_task(_run_job_main_thread())
     return {"job": job}
 
 
@@ -531,12 +552,7 @@ async def upload_documents_batch(
         items.append((rel, content))
     try:
         async with _HEAVY_SEM:
-            res = await asyncio.wait_for(
-                asyncio.to_thread(engine.upload_documents_batch, items),
-                timeout=300.0,
-            )
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="Quá thời gian nạp thư mục tài liệu (300s).")
+            res = engine.upload_documents_batch(items)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Không thể nạp lô tài liệu: {exc}")
     return res
@@ -568,8 +584,7 @@ async def update_document_version(
     try:
         async with _HEAVY_SEM:
             # Auto-backup before overwriting with a new version
-            backup_info = await asyncio.to_thread(
-                engine.export_memory_snapshot,
+            backup_info = engine.export_memory_snapshot(
                 snapshots_dir,
                 f"Tự động sao lưu trước khi cập nhật '{old_rec.name}' (v{old_rec.version})",
             )
@@ -582,12 +597,7 @@ async def update_document_version(
                 note=f"Trước cập nhật v{old_rec.version} → v{old_rec.version + 1}",
                 user_id=uid,
             )
-            rec = await asyncio.wait_for(
-                asyncio.to_thread(engine.update_document_version, doc_id, file.filename, content),
-                timeout=120.0,
-            )
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="Quá thời gian xử lý tài liệu (120s).")
+            rec = engine.update_document_version(doc_id, file.filename, content)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
@@ -649,7 +659,7 @@ def clear_all_documents() -> Dict[str, Any]:
 
 
 @app.post("/api/documents/restore")
-def restore_builtin_documents() -> Dict[str, Any]:
+async def restore_builtin_documents() -> Dict[str, Any]:
     restored = engine.restore_builtin_documents()
     return {
         "restored_count": restored,
@@ -691,85 +701,7 @@ def auth_config() -> Dict[str, Any]:
 
 @app.post("/api/auth/google")
 def auth_google(body: GoogleAuthRequest) -> Dict[str, Any]:
-    email = (body.email or "").strip().lower()
-    google_name = ""
-    if body.access_token:
-        try:
-            q_tok = urllib.parse.urlencode({"access_token": body.access_token})
-            t_req = urllib.request.Request(
-                f"https://www.googleapis.com/oauth2/v3/tokeninfo?{q_tok}",
-                method="GET",
-            )
-            with urllib.request.urlopen(t_req, timeout=6) as resp:
-                t_info = json.loads(resp.read().decode("utf-8"))
-            client_match = (
-                t_info.get("aud") == GOOGLE_CLIENT_ID
-                or t_info.get("azp") == GOOGLE_CLIENT_ID
-                or t_info.get("issued_to") == GOOGLE_CLIENT_ID
-            )
-            if not client_match:
-                raise HTTPException(status_code=401, detail="Google access_token không khớp Client ID của ứng dụng.")
-
-            # Fetch guaranteed email & display name from Google UserInfo endpoint
-            u_req = urllib.request.Request(
-                "https://www.googleapis.com/oauth2/v3/userinfo",
-                headers={"Authorization": f"Bearer {body.access_token}"},
-                method="GET",
-            )
-            with urllib.request.urlopen(u_req, timeout=6) as u_resp:
-                u_info = json.loads(u_resp.read().decode("utf-8"))
-            email = str(u_info.get("email") or t_info.get("email") or "").strip().lower()
-            google_name = str(u_info.get("name") or "").strip()
-            verified = u_info.get("email_verified", t_info.get("email_verified", True))
-            if not email or verified in (False, "false", "False"):
-                raise HTTPException(status_code=401, detail="Không lấy được email đã xác minh từ tài khoản Google.")
-        except HTTPException:
-            raise
-        except Exception as exc:
-            raise HTTPException(status_code=401, detail=f"Xác thực Google access_token thất bại: {exc}")
-    elif body.credential:
-        verified_email = ""
-        # 1. Prefer google-auth cryptographic verification if installed
-        try:
-            from google.oauth2 import id_token as google_id_token  # type: ignore[import-not-found]
-            from google.auth.transport import requests as google_requests  # type: ignore[import-not-found]
-
-            id_info = google_id_token.verify_oauth2_token(
-                body.credential, google_requests.Request(), GOOGLE_CLIENT_ID
-            )
-            if id_info.get("email_verified") in (True, "true", "True"):
-                verified_email = str(id_info.get("email", "")).strip().lower()
-        except ImportError:
-            # 2. Verify via Google's official tokeninfo endpoint (zero extra dependencies)
-            try:
-                q_tok = urllib.parse.urlencode({"id_token": body.credential})
-                req = urllib.request.Request(
-                    f"https://oauth2.googleapis.com/tokeninfo?{q_tok}",
-                    method="GET",
-                )
-                with urllib.request.urlopen(req, timeout=5) as resp:
-                    info = json.loads(resp.read().decode("utf-8"))
-                if (
-                    info.get("aud") == GOOGLE_CLIENT_ID
-                    and info.get("email_verified") in (True, "true", "True")
-                ):
-                    verified_email = str(info.get("email", "")).strip().lower()
-            except Exception as exc:
-                raise HTTPException(status_code=401, detail=f"Xác thực Google token thất bại: {exc}")
-        except Exception as exc:
-            raise HTTPException(status_code=401, detail=f"Google token không hợp lệ: {exc}")
-        if not verified_email:
-            raise HTTPException(status_code=401, detail="Tài khoản Google chưa xác minh email hoặc sai Client ID.")
-        email = verified_email
-    try:
-        session = storage_l0.login_or_register_oauth(email)
-        if google_name and not session["user"].get("display_name"):
-            updated = storage_l0.update_user_profile(session["user"]["id"], display_name=google_name)
-            if updated:
-                session["user"] = updated
-        return session
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    raise HTTPException(status_code=403, detail="Chế độ cục bộ")
 
 
 @app.get("/api/auth/me")
@@ -853,7 +785,7 @@ async def backup_memory_snapshot(
     note = (body.note.strip() if body and body.note else "") or f"Sao lưu thủ công ({len(engine.documents)} tài liệu)"
     snapshots_dir = WORKSPACE_ROOT / "webapp" / "data" / "snapshots"
     async with _HEAVY_SEM:
-        info = await asyncio.to_thread(engine.export_memory_snapshot, snapshots_dir, note)
+        info = engine.export_memory_snapshot(snapshots_dir, note)
     snap = storage_l0.create_snapshot(
         doc_id="workspace_memory",
         doc_name=f"Kho SA-CMS ({info['doc_count']} tài liệu, {info['chunk_count']} đoạn)",
@@ -876,7 +808,7 @@ async def restore_memory_snapshot(snapshot_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Bản sao lưu này không chứa tệp dữ liệu trạng thái bộ nhớ.")
     try:
         async with _HEAVY_SEM:
-            restored = await asyncio.to_thread(engine.restore_memory_snapshot, Path(mem_path))
+            restored = engine.restore_memory_snapshot(Path(mem_path))
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
@@ -911,8 +843,7 @@ async def get_document_oscilloscope(doc_id: str, max_blocks: int = 10, compare_b
         if ch.doc_id == doc_id
     ]
     async with _HEAVY_SEM:
-        res = await asyncio.to_thread(
-            engine.neural_bridge.trace_document_oscilloscope,
+        res = engine.neural_bridge.trace_document_oscilloscope(
             rec.name.split(" (")[0],
             doc_chunks,
             max(2, min(16, max_blocks)),
@@ -923,7 +854,7 @@ async def get_document_oscilloscope(doc_id: str, max_blocks: int = 10, compare_b
 
 
 @app.get("/api/documents/{doc_id}/self-study")
-def get_document_self_study(doc_id: str) -> Dict[str, Any]:
+async def get_document_self_study(doc_id: str) -> Dict[str, Any]:
     data = engine.get_self_study_qa(doc_id)
     if data is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
@@ -935,14 +866,14 @@ async def consolidate_document_self_study(doc_id: str) -> Dict[str, Any]:
     if doc_id not in engine.documents:
         raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
     async with _HEAVY_SEM:
-        res = await asyncio.to_thread(engine.consolidate_self_study_qa, doc_id)
+        res = engine.consolidate_self_study_qa(doc_id)
     if res is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
     return res
 
 
 @app.get("/api/evidence/search")
-def search_evidence(q: str, top_k: int = 5) -> Dict[str, Any]:
+async def search_evidence(q: str, top_k: int = 5) -> Dict[str, Any]:
     if not q.strip():
         raise HTTPException(status_code=400, detail="Thiếu truy vấn tìm chứng cứ.")
     allowed = {d.doc_id for d in engine.documents.values() if d.enabled}
@@ -1016,28 +947,22 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
         storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
         return uid_local, hist, c_state, u_ctx, ep_boosts
 
-    uid, history, conv_state, user_ctx, ep_boosts = await asyncio.to_thread(_prepare_chat)
+    uid, history, conv_state, user_ctx, ep_boosts = _prepare_chat()
     async with _HEAVY_SEM:
-        res = await asyncio.wait_for(
-            asyncio.to_thread(
-                partial(
-                    engine.answer_question,
-                    query=q,
-                    mode=req.mode,
-                    top_k=req.top_k,
-                    active_doc_ids=req.active_doc_ids,
-                    allow_online=False,
-                    history=history,
-                    conv_state=conv_state,
-                    user_ctx=user_ctx,
-                    ui_context=req.ui_context,
-                    episodic_boosts=ep_boosts,
-                    detail_level=req.detail_level,
-                    use_hybrid_retrieval=req.use_hybrid_retrieval,
-                    retrieval_config=req.retrieval_config,
-                )
-            ),
-            timeout=120.0,
+        res = engine.answer_question(
+            query=q,
+            mode=req.mode,
+            top_k=req.top_k,
+            active_doc_ids=req.active_doc_ids,
+            allow_online=False,
+            history=history,
+            conv_state=conv_state,
+            user_ctx=user_ctx,
+            ui_context=req.ui_context,
+            episodic_boosts=ep_boosts,
+            detail_level=req.detail_level,
+            use_hybrid_retrieval=req.use_hybrid_retrieval,
+            retrieval_config=req.retrieval_config,
         )
 
     def _finish_chat():
@@ -1052,7 +977,7 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
             snapshot_id=req.snapshot_id,
         )
 
-    await asyncio.to_thread(_finish_chat)
+    _finish_chat()
     return res
 
 
@@ -1071,31 +996,25 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
         storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
         return uid_local, hist, c_state, u_ctx, ep_boosts
 
-    uid, history, conv_state, user_ctx, ep_boosts = await asyncio.to_thread(_prepare_stream)
+    uid, history, conv_state, user_ctx, ep_boosts = _prepare_stream()
 
     async def event_generator():
         try:
             async with _HEAVY_SEM:
-                result = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        partial(
-                            engine.answer_question,
-                            query=q,
-                            mode=req.mode,
-                            top_k=req.top_k,
-                            active_doc_ids=req.active_doc_ids,
-                            allow_online=False,
-                            history=history,
-                            conv_state=conv_state,
-                            user_ctx=user_ctx,
-                            ui_context=req.ui_context,
-                            episodic_boosts=ep_boosts,
-                            detail_level=req.detail_level,
-                            use_hybrid_retrieval=req.use_hybrid_retrieval,
-                            retrieval_config=req.retrieval_config,
-                        )
-                    ),
-                    timeout=120.0,
+                result = engine.answer_question(
+                    query=q,
+                    mode=req.mode,
+                    top_k=req.top_k,
+                    active_doc_ids=req.active_doc_ids,
+                    allow_online=False,
+                    history=history,
+                    conv_state=conv_state,
+                    user_ctx=user_ctx,
+                    ui_context=req.ui_context,
+                    episodic_boosts=ep_boosts,
+                    detail_level=req.detail_level,
+                    use_hybrid_retrieval=req.use_hybrid_retrieval,
+                    retrieval_config=req.retrieval_config,
                 )
 
             def _finish_stream():
@@ -1110,7 +1029,7 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
                     snapshot_id=req.snapshot_id,
                 )
 
-            await asyncio.to_thread(_finish_stream)
+            _finish_stream()
         except Exception as exc:
             yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
             return
@@ -1253,7 +1172,7 @@ def _load_train_log(path: Path, arch_label: str, params_count: Optional[int] = N
 
 
 @app.get("/api/benchmark/compare")
-def benchmark_compare() -> Dict[str, Any]:
+async def benchmark_compare() -> Dict[str, Any]:
     res_dir = WORKSPACE_ROOT / "results"
     baseline = _load_train_log(res_dir / "baseline_hope_train_log.jsonl", "baseline_hope", params_count=15_162_672)
     struct = _load_train_log(res_dir / "struct_hope_train_log.jsonl", "struct_hope", params_count=15_163_494)
@@ -1381,19 +1300,13 @@ async def rag_eval_suite_run(body: Optional[RagEvalSuiteRunRequest] = None) -> D
     req = body or RagEvalSuiteRunRequest()
     try:
         async with _HEAVY_SEM:
-            suite = await asyncio.wait_for(
-                asyncio.to_thread(
-                    rag_eval_manager.run_all_datasets_comparison,
-                    live_engine=engine,
-                    profile_id=req.profile_id,
-                    max_per_large_dataset=max(0, min(5000, int(req.max_per_large_dataset))),
-                    top_k=req.top_k,
-                    seed=req.seed,
-                ),
-                timeout=600.0,
+            suite = rag_eval_manager.run_all_datasets_comparison(
+                live_engine=engine,
+                profile_id=req.profile_id,
+                max_per_large_dataset=max(0, min(5000, int(req.max_per_large_dataset))),
+                top_k=req.top_k,
+                seed=req.seed,
             )
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="Quá thời gian chạy tổng hợp tất cả dataset (600s).")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -1498,22 +1411,16 @@ async def rag_eval_execute_run(body: RagEvalRunRequest) -> Dict[str, Any]:
     """Runs head-to-head Baseline vs Improved RAG evaluation on identical questions and document set."""
     try:
         async with _HEAVY_SEM:
-            report = await asyncio.wait_for(
-                asyncio.to_thread(
-                    rag_eval_manager.run_comparison,
-                    live_engine=engine,
-                    dataset_id=body.dataset_id,
-                    inline_text=body.inline_text,
-                    inline_name=body.inline_name,
-                    profile_id=body.profile_id,
-                    doc_scope=body.doc_scope,
-                    selected_doc_ids=body.selected_doc_ids,
-                    top_k=body.top_k,
-                ),
-                timeout=300.0,
+            report = rag_eval_manager.run_comparison(
+                live_engine=engine,
+                dataset_id=body.dataset_id,
+                inline_text=body.inline_text,
+                inline_name=body.inline_name,
+                profile_id=body.profile_id,
+                doc_scope=body.doc_scope,
+                selected_doc_ids=body.selected_doc_ids,
+                top_k=body.top_k,
             )
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="Quá thời gian chạy đối chiếu (300s). Hãy giảm số câu hỏi hoặc thử lại.")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
@@ -1524,3 +1431,33 @@ async def rag_eval_execute_run(body: RagEvalRunRequest) -> Dict[str, Any]:
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+@app.get("/api/documents/{doc_id}/outline")
+def document_outline(doc_id: str) -> Dict[str, Any]:
+    """Join the live chunk index to the current version of section memory."""
+    with engine.cms_memory.lock:
+        doc = engine.documents.get(doc_id)
+        if doc is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+        memory = {s["section_id"]: s for s in engine.cms_memory.get_section_summaries(doc_id)}
+        if doc.name.lower().endswith((".docx",".doc")):
+            from webapp.report_structure import outline
+            nodes = outline(c for c in engine.chunks if c.doc_id == doc_id and "_ss_" not in c.chunk_id)
+            for node in nodes:
+                node["summary"] = memory.get(node.get("section_id"),{}).get("summary","")
+            return {"name":doc.name,"version":doc.version,"sections":nodes}
+        nodes = {}
+        for ch in engine.chunks:
+            if ch.doc_id != doc_id or "_ss_" in ch.chunk_id:
+                continue
+            node = nodes.setdefault(ch.section_id, {
+                "section_id": ch.section_id, "path": ch.section_path,
+                "level": ch.level, "pages": [], "count": 0,
+                "summary": memory.get(ch.section_id, {}).get("summary",""),
+            })
+            node["count"] += 1
+            if doc.name.lower().endswith(".pdf"):
+                for page in (ch.page_start, ch.page_end):
+                    if page and page not in node["pages"]:
+                        node["pages"].append(page)
+        return {"name": doc.name,"version":doc.version,"sections":list(nodes.values())}

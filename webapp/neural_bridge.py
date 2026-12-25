@@ -66,7 +66,7 @@ class StructHopeNeuralBridge:
 
                 tok = StructBPETokenizer.load(tok_path)
                 payload = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
-                cfg_dict = payload.get("config") or {}
+                cfg_dict = payload.get("config") or payload.get("model_cfg") or {}
                 cfg = HopeConfig(**cfg_dict) if cfg_dict else HopeConfig(vocab_size=tok.vocab_size)
                 model = build_model("struct_hope", cfg)
                 model.load_state_dict(payload["model_state_dict"], strict=True)

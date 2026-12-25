@@ -1,33 +1,170 @@
 {
   "paper": "Nested Learning: The Illusion of Deep Learning Architecture (arXiv:2512.24695v1)",
   "preset": "small_gpu",
-  "data_policy": "100% REAL HuggingFace Datasets & Exact Paper Benchmarks (ZERO synthetic/mock text)",
+  "data_separation_policy": "Strict separation: `measured_results` contains ONLY numbers measured on this machine under preset=`small_gpu`; `paper_reference_only` contains verbatim Table 1–6 / Fig. 4–12 numbers from arXiv:2512.24695v1 for reference only and is NEVER mixed with measured runs.",
   "hardware": {
     "cuda_available": true,
+    "mps_available": false,
+    "accelerator_type": "cuda",
     "device_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
     "vram_gb": 4.0,
-    "recommended_preset": "small_gpu"
+    "free_vram_gb": 3.23,
+    "gpu_count": 1,
+    "cpu_brand": "12th Gen Intel(R) Core(TM) i7-12700H",
+    "cpu_physical_cores": 14,
+    "cpu_logical_threads": 20,
+    "ram_total_gb": 15.71,
+    "ram_available_gb": 5.38,
+    "hardware_tier": "gpu_low_vram",
+    "hardware_tier_label": "Tier 2 — Entry / Laptop GPU (≤ 6 GB VRAM)",
+    "recommended_preset": "small_gpu",
+    "recommended_training_params": {
+      "batch_size": 8,
+      "grad_accum_steps": 2,
+      "seq_len": 96,
+      "effective_batch_tokens": 1536,
+      "train_steps": 160,
+      "max_steps": 160,
+      "baseline_steps": 100,
+      "target_tokens": 60000000,
+      "precision": "tf32",
+      "safe_vram_cap_mb": 2712.2,
+      "vram_memory_fraction": 0.75,
+      "pin_memory": true,
+      "cpu_workers": 4,
+      "torch_num_threads": 7,
+      "corpus": {
+        "n_tinystories": 280,
+        "n_fineweb": 180,
+        "n_wikitext_val": 80
+      },
+      "struct_hope_params": {
+        "micro_batch_size": 8,
+        "grad_accum_steps": 2,
+        "chunk_size": 512,
+        "target_tokens": 60000000,
+        "max_vram_mb": 2712.2,
+        "vram_memory_fraction": 0.75
+      }
+    }
+  },
+  "hardware_plan": {
+    "hardware": {
+      "hostname": "DESKTOP-AHIJ3BG",
+      "os": "Windows 11 (AMD64)",
+      "python_version": "3.15.2",
+      "torch_version": "2.14.1+cu126",
+      "cuda_version": "12.6",
+      "cpu": {
+        "brand": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "physical_cores": 14,
+        "logical_threads": 20,
+        "freq": {
+          "current_mhz": 2700.0,
+          "max_mhz": 2700.0
+        }
+      },
+      "memory": {
+        "ram_total_gb": 15.71,
+        "ram_available_gb": 5.52,
+        "disk_free_gb": 82.67
+      },
+      "accelerator": {
+        "type": "cuda",
+        "cuda_available": true,
+        "mps_available": false,
+        "gpu_count": 1,
+        "primary_gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+        "primary_vram_gb": 4.0,
+        "primary_free_vram_gb": 3.23,
+        "total_cluster_vram_gb": 4.0,
+        "bf16_supported": true,
+        "tf32_supported": true,
+        "fp16_tensor_cores": true,
+        "gpus": [
+          {
+            "index": 0,
+            "name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+            "total_vram_gb": 4.0,
+            "free_vram_gb": 3.23,
+            "compute_capability": "8.6",
+            "multi_processor_count": 16,
+            "tf32_supported": true,
+            "fp16_tensor_cores": true
+          }
+        ]
+      }
+    },
+    "tier_id": "gpu_low_vram",
+    "tier_label": "Tier 2 — Entry / Laptop GPU (≤ 6 GB VRAM)",
+    "selected_preset": "small_gpu",
+    "recommended_preset_for_machine": "small_gpu",
+    "training_params": {
+      "batch_size": 8,
+      "grad_accum_steps": 2,
+      "seq_len": 96,
+      "effective_batch_tokens": 1536,
+      "train_steps": 160,
+      "max_steps": 160,
+      "baseline_steps": 100,
+      "target_tokens": 60000000,
+      "precision": "tf32",
+      "safe_vram_cap_mb": 2712.2,
+      "vram_memory_fraction": 0.75,
+      "pin_memory": true,
+      "cpu_workers": 4,
+      "torch_num_threads": 7,
+      "corpus": {
+        "n_tinystories": 280,
+        "n_fineweb": 180,
+        "n_wikitext_val": 80
+      },
+      "struct_hope_params": {
+        "micro_batch_size": 8,
+        "grad_accum_steps": 2,
+        "chunk_size": 512,
+        "target_tokens": 60000000,
+        "max_vram_mb": 2712.2,
+        "vram_memory_fraction": 0.75
+      }
+    },
+    "existing_checkpoints": {},
+    "hardware_migration": null,
+    "rationale": "Phát hiện GPU NVIDIA GeForce RTX 3050 Laptop GPU (4.0GB VRAM, còn trống 3.23GB). Chọn preset `small_gpu`, trần VRAM an toàn 3072.0 MB (75%) + precision=tf32 để chạy ổn định không tràn VRAM.",
+    "resume_note": null,
+    "warnings": [],
+    "recommended_commands": {
+      "continue_training": "python -u run_paper.py --preset small_gpu --experiment real_pretrain --resume --train-steps 160 --batch-size 8 --seq-len 96",
+      "fresh_full_pipeline": "python -u run_paper.py --preset small_gpu --experiment all --fresh --train-steps 160 --batch-size 8 --seq-len 96"
+    }
   },
   "compute_split": {
     "cpu_physical_cores": 14,
     "cpu_logical_threads": 20,
+    "cpu_workers": 4,
+    "torch_num_threads": 7,
     "ram_total_gb": 15.71,
     "gpu_available": true,
+    "accelerator_device": "cuda:0",
     "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
     "vram_total_gb": 4.0,
+    "precision": "tf32",
+    "pin_memory": true,
+    "safe_vram_cap_mb": 2712.2,
+    "vram_memory_fraction": 0.75,
+    "hardware_tier": "gpu_low_vram",
     "workload_policy": {
       "cpu_tasks": [
-        "Async HF dataset streaming (TinyStories, FineWeb-Edu, WikiText-2, QASPER, BABILong, SQuAD, DBpedia-14)",
-        "BPE tokenization, sequence packing & pinned-memory DMA staging",
-        "Low-dimensional math benchmarks (Fig. 4 2D curvature, §4.3 16-dim orthogonal tasks)",
+        "Async HF/local dataset streaming (TinyStories, FineWeb-Edu, WikiText-2, QASPER, BABILong, SQuAD, DBpedia-14)",
+        "BPE tokenization, sequence packing & pinned-memory DMA staging (pin_memory)",
+        "Statistical evaluation & light math (95% bootstrap CI, paired permutation/t-tests, Fig. 4 & §4.3)",
         "Atomic JSON/Checkpoint/AI_HANDOFF_REPORT.md I/O"
       ],
       "gpu_tasks": [
-        "HOPE & Baseline LM real pre-training + WikiText-2 evaluation (with TF32 + non_blocking DMA)",
-        "SmolLM2-135M + Multi-level CMS online gradient adaptation (QASPER, SQuAD, BABILong)",
-        "SmolLM2-135M real DBpedia-14 embedding extraction & continual learning",
+        "HOPE, Hope-Attention, Transformer++, Titans, DeltaNet, Linear forward/backward training & evaluation",
+        "SmolLM2-135M + Multi-level CMS periodic online updates (QASPER, SQuAD, BABILong, DBpedia-14)",
         "Real-text 8-variant Table 6 Ablations, Table 5 Formal Languages, Table 4 MAD, Fig. 10-12",
-        "Live autoregressive inference from saved checkpoint (.pt)"
+        "Live autoregressive inference from saved checkpoint (.pt) + VRAM cleanup between stages"
       ]
     }
   },
@@ -84,1024 +221,3012 @@
       "non_cms": 1874120
     }
   },
-  "paper_reference_tables": {
-    "metadata": {
-      "title": "Nested Learning: The Illusion of Deep Learning Architecture",
-      "authors": [
-        "Ali Behrouz",
-        "Meisam Razaviyayn",
-        "Peilin Zhong",
-        "Vahab Mirrokni"
+  "measured_results": {
+    "data_origin": "measured_run",
+    "preset": "small_gpu",
+    "hardware_tier": "gpu_low_vram",
+    "experiments": {
+      "real_pretrain_table2": {
+        "datasets_used": [
+          {
+            "hf_id": "roneneldan/TinyStories",
+            "config": "default",
+            "license": "CDLA-Sharing-1.0",
+            "paper_role": "Fast Local Pre-training HOPE LM (RTX 3050 4GB)",
+            "url": "https://huggingface.co/datasets/roneneldan/TinyStories"
+          },
+          {
+            "hf_id": "HuggingFaceFW/fineweb-edu",
+            "config": "sample-10BT",
+            "license": "ODC-By 1.0",
+            "paper_role": "Pre-training HOPE LM (§9.2–9.3)",
+            "url": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu"
+          },
+          {
+            "hf_id": "Salesforce/wikitext",
+            "config": "wikitext-2-raw-v1",
+            "license": "CC BY-SA 3.0",
+            "paper_role": "WikiText Language Modeling Perplexity (Table 2)",
+            "url": "https://huggingface.co/datasets/Salesforce/wikitext"
+          }
+        ],
+        "cpu_prep_seconds": 36.77,
+        "tokens_packed": {
+          "train_tokens": 110289,
+          "holdout_tokens": 11640,
+          "wikitext2_val_tokens": 19206,
+          "wikitext2_long_seqs": 74
+        },
+        "hope": {
+          "params": 14459336,
+          "steps": 160,
+          "init_holdout_ppl": 51672.577,
+          "final_holdout_ppl": 376.281,
+          "best_holdout_ppl": 376.281,
+          "init_wikitext2_ppl": 51817.008,
+          "final_wikitext2_ppl": 3405.804,
+          "gpu_tokens_per_sec": 1006.5,
+          "latest_checkpoint": "checkpoints/small_gpu/hope_lm_real_latest.pt",
+          "best_checkpoint": "checkpoints/small_gpu/hope_lm_real_best.pt",
+          "history": [
+            {
+              "step": 40,
+              "train_loss": 7.0253,
+              "holdout_ppl": 1025.772,
+              "wikitext2_val_ppl": 6397.7,
+              "gpu_tokens_per_sec": 1027.3,
+              "elapsed_sec": 29.9
+            },
+            {
+              "step": 80,
+              "train_loss": 6.6215,
+              "holdout_ppl": 690.099,
+              "wikitext2_val_ppl": 4580.728,
+              "gpu_tokens_per_sec": 1029.0,
+              "elapsed_sec": 59.71
+            },
+            {
+              "step": 120,
+              "train_loss": 6.3396,
+              "holdout_ppl": 509.878,
+              "wikitext2_val_ppl": 3931.867,
+              "gpu_tokens_per_sec": 1044.1,
+              "elapsed_sec": 88.27
+            },
+            {
+              "step": 160,
+              "train_loss": 5.4685,
+              "holdout_ppl": 376.281,
+              "wikitext2_val_ppl": 3405.804,
+              "gpu_tokens_per_sec": 1043.5,
+              "elapsed_sec": 117.75
+            }
+          ]
+        },
+        "real_table2_comparison": [
+          {
+            "model": "hope",
+            "params": 14459336,
+            "steps": 160,
+            "holdout_ppl": 376.281,
+            "wikitext2_val_ppl": 3405.804,
+            "gpu_tokens_per_sec": 1006.5
+          },
+          {
+            "model": "transformer",
+            "params": 11208384,
+            "steps": 160,
+            "holdout_ppl": 492.719,
+            "wikitext2_val_ppl": 3360.437,
+            "gpu_tokens_per_sec": 25296.4
+          },
+          {
+            "model": "titans",
+            "params": 12098504,
+            "steps": 100,
+            "holdout_ppl": 386.047,
+            "wikitext2_val_ppl": 3135.789,
+            "gpu_tokens_per_sec": 4648.7
+          },
+          {
+            "model": "deltanet",
+            "params": 11211472,
+            "steps": 100,
+            "holdout_ppl": 592.51,
+            "wikitext2_val_ppl": 3666.301,
+            "gpu_tokens_per_sec": 2127.2
+          },
+          {
+            "model": "linear",
+            "params": 11208384,
+            "steps": 100,
+            "holdout_ppl": 840.839,
+            "wikitext2_val_ppl": 4913.39,
+            "gpu_tokens_per_sec": 3271.8
+          }
+        ],
+        "paper_table_2_reference": {
+          "760M_30B": [
+            {
+              "model": "Transformer++",
+              "wiki_ppl": 24.18,
+              "lmb_ppl": 24.27,
+              "lmb_acc": 37.1,
+              "piqa": 67.2,
+              "hellaswag": 43.8,
+              "winogrande": 53.0,
+              "arc_e": 65.6,
+              "arc_c": 33.4,
+              "siqa": 39.1,
+              "boolq": 61.7,
+              "avg": 50.11
+            },
+            {
+              "model": "Samba*",
+              "wiki_ppl": 21.07,
+              "lmb_ppl": 22.85,
+              "lmb_acc": 39.2,
+              "piqa": 68.9,
+              "hellaswag": 47.8,
+              "winogrande": 53.1,
+              "arc_e": 65.8,
+              "arc_c": 34.9,
+              "siqa": 38.9,
+              "boolq": 63.1,
+              "avg": 51.46
+            },
+            {
+              "model": "RetNet",
+              "wiki_ppl": 25.77,
+              "lmb_ppl": 24.19,
+              "lmb_acc": 34.5,
+              "piqa": 66.8,
+              "hellaswag": 41.2,
+              "winogrande": 51.9,
+              "arc_e": 63.6,
+              "arc_c": 32.5,
+              "siqa": 38.8,
+              "boolq": 56.2,
+              "avg": 48.19
+            },
+            {
+              "model": "DeltaNet",
+              "wiki_ppl": 24.52,
+              "lmb_ppl": 24.38,
+              "lmb_acc": 36.8,
+              "piqa": 67.3,
+              "hellaswag": 44.5,
+              "winogrande": 51.8,
+              "arc_e": 64.2,
+              "arc_c": 32.7,
+              "siqa": 39.6,
+              "boolq": 60.1,
+              "avg": 49.63
+            },
+            {
+              "model": "RWKV-7",
+              "wiki_ppl": 23.75,
+              "lmb_ppl": 23.08,
+              "lmb_acc": 37.1,
+              "piqa": 67.3,
+              "hellaswag": 47.6,
+              "winogrande": 52.2,
+              "arc_e": 64.7,
+              "arc_c": 34.2,
+              "siqa": 39.4,
+              "boolq": 61.9,
+              "avg": 50.55
+            },
+            {
+              "model": "Comba",
+              "wiki_ppl": 22.41,
+              "lmb_ppl": 22.19,
+              "lmb_acc": 37.5,
+              "piqa": 66.9,
+              "hellaswag": 48.2,
+              "winogrande": 52.4,
+              "arc_e": 65.1,
+              "arc_c": 34.1,
+              "siqa": 40.1,
+              "boolq": 62.8,
+              "avg": 50.89
+            },
+            {
+              "model": "TTT",
+              "wiki_ppl": 24.17,
+              "lmb_ppl": 23.51,
+              "lmb_acc": 34.7,
+              "piqa": 67.3,
+              "hellaswag": 43.9,
+              "winogrande": 51.0,
+              "arc_e": 64.5,
+              "arc_c": 33.8,
+              "siqa": 40.2,
+              "boolq": 59.6,
+              "avg": 47.32
+            },
+            {
+              "model": "Miras (Memora)",
+              "wiki_ppl": 22.28,
+              "lmb_ppl": 22.31,
+              "lmb_acc": 38.2,
+              "piqa": 67.8,
+              "hellaswag": 49.3,
+              "winogrande": 53.3,
+              "arc_e": 63.6,
+              "arc_c": 36.1,
+              "siqa": 40.9,
+              "boolq": 63.0,
+              "avg": 51.53
+            },
+            {
+              "model": "DLA",
+              "wiki_ppl": 23.12,
+              "lmb_ppl": 22.09,
+              "lmb_acc": 36.1,
+              "piqa": 68.0,
+              "hellaswag": 47.9,
+              "winogrande": 52.7,
+              "arc_e": 65.8,
+              "arc_c": 34.6,
+              "siqa": 39.1,
+              "boolq": 59.6,
+              "avg": 50.48
+            },
+            {
+              "model": "Titans",
+              "wiki_ppl": 20.08,
+              "lmb_ppl": 21.52,
+              "lmb_acc": 38.1,
+              "piqa": 69.1,
+              "hellaswag": 48.5,
+              "winogrande": 52.7,
+              "arc_e": 66.2,
+              "arc_c": 35.7,
+              "siqa": 40.3,
+              "boolq": 62.8,
+              "avg": 51.68
+            },
+            {
+              "model": "Hope",
+              "wiki_ppl": 18.68,
+              "lmb_ppl": 20.07,
+              "lmb_acc": 38.8,
+              "piqa": 69.2,
+              "hellaswag": 49.1,
+              "winogrande": 53.6,
+              "arc_e": 66.8,
+              "arc_c": 36.1,
+              "siqa": 41.2,
+              "boolq": 63.4,
+              "avg": 52.28
+            }
+          ],
+          "1.3B_100B": [
+            {
+              "model": "Transformer++",
+              "wiki_ppl": 17.92,
+              "lmb_ppl": 17.73,
+              "lmb_acc": 42.6,
+              "piqa": 71.4,
+              "hellaswag": 52.3,
+              "winogrande": 54.1,
+              "arc_e": 69.9,
+              "arc_c": 36.5,
+              "siqa": 41.8,
+              "boolq": 58.4,
+              "avg": 53.38
+            },
+            {
+              "model": "Samba*",
+              "wiki_ppl": 16.15,
+              "lmb_ppl": 13.21,
+              "lmb_acc": 45.2,
+              "piqa": 71.5,
+              "hellaswag": 53.8,
+              "winogrande": 55.8,
+              "arc_e": 69.1,
+              "arc_c": 36.7,
+              "siqa": 40.6,
+              "boolq": 63.0,
+              "avg": 54.46
+            },
+            {
+              "model": "RetNet",
+              "wiki_ppl": 18.91,
+              "lmb_ppl": 17.04,
+              "lmb_acc": 41.2,
+              "piqa": 71.3,
+              "hellaswag": 49.1,
+              "winogrande": 55.2,
+              "arc_e": 67.5,
+              "arc_c": 34.1,
+              "siqa": 41.4,
+              "boolq": 61.0,
+              "avg": 52.6
+            },
+            {
+              "model": "DeltaNet",
+              "wiki_ppl": 18.62,
+              "lmb_ppl": 17.1,
+              "lmb_acc": 41.6,
+              "piqa": 70.1,
+              "hellaswag": 49.4,
+              "winogrande": 52.7,
+              "arc_e": 67.6,
+              "arc_c": 35.2,
+              "siqa": 39.7,
+              "boolq": 54.8,
+              "avg": 51.39
+            },
+            {
+              "model": "RWKV-7",
+              "wiki_ppl": 18.44,
+              "lmb_ppl": 15.96,
+              "lmb_acc": 46.7,
+              "piqa": 72.4,
+              "hellaswag": 54.9,
+              "winogrande": 57.5,
+              "arc_e": 71.6,
+              "arc_c": 38.2,
+              "siqa": 40.7,
+              "boolq": 60.4,
+              "avg": 55.3
+            },
+            {
+              "model": "Comba",
+              "wiki_ppl": 18.16,
+              "lmb_ppl": 14.87,
+              "lmb_acc": 46.9,
+              "piqa": 73.1,
+              "hellaswag": 54.5,
+              "winogrande": 57.7,
+              "arc_e": 72.0,
+              "arc_c": 39.1,
+              "siqa": 40.2,
+              "boolq": 60.6,
+              "avg": 55.39
+            },
+            {
+              "model": "TTT",
+              "wiki_ppl": 18.42,
+              "lmb_ppl": 14.51,
+              "lmb_acc": 46.8,
+              "piqa": 72.9,
+              "hellaswag": 55.2,
+              "winogrande": 59.0,
+              "arc_e": 71.8,
+              "arc_c": 39.5,
+              "siqa": 39.8,
+              "boolq": 59.6,
+              "avg": 55.58
+            },
+            {
+              "model": "Miras (Memora)",
+              "wiki_ppl": 15.9,
+              "lmb_ppl": 12.04,
+              "lmb_acc": 48.7,
+              "piqa": 73.1,
+              "hellaswag": 56.0,
+              "winogrande": 57.4,
+              "arc_e": 71.5,
+              "arc_c": 37.9,
+              "siqa": 40.2,
+              "boolq": 61.3,
+              "avg": 55.76
+            },
+            {
+              "model": "DLA",
+              "wiki_ppl": 16.31,
+              "lmb_ppl": 12.29,
+              "lmb_acc": 44.5,
+              "piqa": 70.6,
+              "hellaswag": 53.9,
+              "winogrande": 54.2,
+              "arc_e": 69.6,
+              "arc_c": 36.0,
+              "siqa": 40.8,
+              "boolq": 60.2,
+              "avg": 53.72
+            },
+            {
+              "model": "Titans",
+              "wiki_ppl": 15.6,
+              "lmb_ppl": 11.41,
+              "lmb_acc": 49.1,
+              "piqa": 73.1,
+              "hellaswag": 56.3,
+              "winogrande": 59.8,
+              "arc_e": 72.4,
+              "arc_c": 40.8,
+              "siqa": 42.1,
+              "boolq": 61.0,
+              "avg": 56.82
+            },
+            {
+              "model": "Hope",
+              "wiki_ppl": 14.39,
+              "lmb_ppl": 10.08,
+              "lmb_acc": 51.0,
+              "piqa": 73.9,
+              "hellaswag": 57.5,
+              "winogrande": 61.2,
+              "arc_e": 73.8,
+              "arc_c": 42.7,
+              "siqa": 42.8,
+              "boolq": 61.4,
+              "avg": 58.04
+            }
+          ]
+        }
+      },
+      "live_checkpoint_action": {
+        "checkpoint_loaded": "checkpoints/small_gpu/hope_lm_real_best.pt",
+        "trained_step": 160,
+        "saved_holdout_ppl": 376.281,
+        "reloaded_wikitext2_sample_ppl": 3632.168,
+        "generation_tokens_per_sec": 15.5,
+        "generations": [
+          {
+            "prompt": "Once upon a time, there was a little",
+            "generated_continuation": "girl.\n\nThe little girl was so happy. She was a time, \"It was a girl was so happy.\n\nThe little girl was a"
+          },
+          {
+            "prompt": "In machine learning, neural networks learn to",
+            "generated_continuation": "the sky.\n\nThe little girl was a time, \"It was a big day.\n\nThe little girl was so excited to be a big."
+          },
+          {
+            "prompt": "The scientist discovered a new method for",
+            "generated_continuation": "the sky.\n\n-The little girl was a time, \"It was a big day.\n\nThe little girl was so happy. She was a"
+          }
+        ]
+      },
+      "real_context_ppl_fig10": {
+        "data_origin": "measured_run",
+        "preset": "small_gpu",
+        "dataset": {
+          "hf_id": "Salesforce/wikitext",
+          "config": "wikitext-2-raw-v1",
+          "license": "CC BY-SA 3.0",
+          "paper_role": "WikiText Language Modeling Perplexity (Table 2)",
+          "url": "https://huggingface.co/datasets/Salesforce/wikitext"
+        },
+        "real_wikitext2_ppl_by_context": {
+          "hope": {
+            "ctx=32": 3611.838,
+            "ctx=64": 3818.676,
+            "ctx=128": 4168.715,
+            "ctx=256": 5203.791
+          },
+          "transformer": {
+            "ctx=32": 3240.295,
+            "ctx=64": 3682.22,
+            "ctx=128": 3629.247,
+            "ctx=256": 2015.717
+          }
+        },
+        "stability_diagnostics": {
+          "hope": {
+            "is_stable": true,
+            "max_to_min_ppl_ratio": 1.441,
+            "bootstrap_ci95_by_context": {
+              "ctx=32": {
+                "mean": 4811.6119,
+                "std": 4149.9364,
+                "ci95_low": 2932.723,
+                "ci95_high": 7323.4062,
+                "n": 12
+              },
+              "ctx=64": {
+                "mean": 6835.477,
+                "std": 8760.3296,
+                "ci95_low": 2926.7971,
+                "ci95_high": 12043.3511,
+                "n": 12
+              },
+              "ctx=128": {
+                "mean": 6489.0749,
+                "std": 4454.5522,
+                "ci95_low": 4059.1534,
+                "ci95_high": 9048.653,
+                "n": 12
+              },
+              "ctx=256": {
+                "mean": 10059.4795,
+                "std": 12661.1657,
+                "ci95_low": 4225.2081,
+                "ci95_high": 17898.023,
+                "n": 12
+              }
+            }
+          },
+          "transformer": {
+            "is_stable": true,
+            "max_to_min_ppl_ratio": 1.827,
+            "bootstrap_ci95_by_context": {
+              "ctx=32": {
+                "mean": 4956.8053,
+                "std": 5331.2638,
+                "ci95_low": 2639.4628,
+                "ci95_high": 8404.2705,
+                "n": 12
+              },
+              "ctx=64": {
+                "mean": 8492.9716,
+                "std": 12441.0721,
+                "ci95_low": 2814.99,
+                "ci95_high": 15984.246,
+                "n": 12
+              },
+              "ctx=128": {
+                "mean": 6491.2151,
+                "std": 4501.2995,
+                "ci95_low": 3803.1108,
+                "ci95_high": 8746.0658,
+                "n": 12
+              },
+              "ctx=256": {
+                "mean": 3301.1363,
+                "std": 3196.0343,
+                "ci95_low": 1739.7663,
+                "ci95_high": 5153.383,
+                "n": 12
+              }
+            }
+          }
+        },
+        "cpu_paired_tests": {
+          "hope_vs_transformer_nll_at_max_ctx": {
+            "n": 12,
+            "mean_diff": 0.9484,
+            "ci95_diff_low": 0.711,
+            "ci95_diff_high": 1.1738,
+            "t_stat": 7.6404,
+            "p_value_perm": 0.001,
+            "cohens_d": 2.2056,
+            "significant_at_0_05": true
+          }
+        },
+        "paper_reference_only": {
+          "data_origin": "paper_reference_verbatim",
+          "source": "arXiv:2512.24695v1 Figure 10",
+          "spec": {
+            "section": "9.6",
+            "page": 39,
+            "title": "Effect of Context Usage on Model Perplexity",
+            "key_finding": "HOPE perplexity decreases monotonically as more context length is provided, confirming effective memory management."
+          }
+        },
+        "paper_reference": {
+          "section": "9.6",
+          "page": 39,
+          "title": "Effect of Context Usage on Model Perplexity",
+          "key_finding": "HOPE perplexity decreases monotonically as more context length is provided, confirming effective memory management."
+        }
+      },
+      "real_ablations_table6": [
+        {
+          "variant": "HOPE (Full)",
+          "real_holdout_ppl": 544.851,
+          "real_wikitext2_ppl": 6662.009,
+          "params": 5236900,
+          "paper_table6_lm_ppl": 12.24,
+          "paper_table6_reasoning_acc": 58.1
+        },
+        {
+          "variant": "w/o DGD",
+          "real_holdout_ppl": 546.534,
+          "real_wikitext2_ppl": 6649.016,
+          "params": 5236900,
+          "paper_table6_lm_ppl": 13.41,
+          "paper_table6_reasoning_acc": 56.5
+        },
+        {
+          "variant": "w/o Momentum",
+          "real_holdout_ppl": 549.722,
+          "real_wikitext2_ppl": 6566.791,
+          "params": 5236900,
+          "paper_table6_lm_ppl": 13.58,
+          "paper_table6_reasoning_acc": 56.9
+        },
+        {
+          "variant": "w/o weight decay",
+          "real_holdout_ppl": 538.034,
+          "real_wikitext2_ppl": 7262.359,
+          "params": 5236900,
+          "paper_table6_lm_ppl": 13.71,
+          "paper_table6_reasoning_acc": 57.2
+        },
+        {
+          "variant": "w/o CMS",
+          "real_holdout_ppl": 721.914,
+          "real_wikitext2_ppl": 5403.978,
+          "params": 5015332,
+          "paper_table6_lm_ppl": 13.04,
+          "paper_table6_reasoning_acc": 57.3
+        },
+        {
+          "variant": "w/o inner-projection k",
+          "real_holdout_ppl": 545.299,
+          "real_wikitext2_ppl": 6657.15,
+          "params": 5236900,
+          "paper_table6_lm_ppl": 13.77,
+          "paper_table6_reasoning_acc": 56.9
+        },
+        {
+          "variant": "w/o inner-projection v",
+          "real_holdout_ppl": 545.647,
+          "real_wikitext2_ppl": 6660.941,
+          "params": 5236900,
+          "paper_table6_lm_ppl": 13.9,
+          "paper_table6_reasoning_acc": 55.1
+        },
+        {
+          "variant": "w/o inner-projection q",
+          "real_holdout_ppl": 551.303,
+          "real_wikitext2_ppl": 6492.515,
+          "params": 5236900,
+          "paper_table6_lm_ppl": 12.19,
+          "paper_table6_reasoning_acc": 57.4
+        }
       ],
-      "affiliation": "Google Research",
-      "venue": "NeurIPS 2025",
-      "arxiv_id": "2512.24695v1"
-    },
-    "table_1_niah": {
-      "single_needle": {
-        "S-NIAH-1 (pass-key retrieval)": {
-          "Transformer": {
-            "4K": 88.6,
-            "8K": 76.4,
-            "16K": 79.8
+      "real_qasper_cms_fig7": {
+        "dataset": {
+          "hf_id": "allenai/qasper",
+          "config": "default",
+          "license": "CC BY 4.0",
+          "paper_role": "Long-Context Research Paper Perplexity (Fig. 7 Right)",
+          "url": "https://huggingface.co/datasets/allenai/qasper"
+        },
+        "backbone": "HuggingFaceTB/SmolLM2-135M",
+        "paper_titles": [
+          "Cross-lingual Pre-training Based Transfer for Zero-shot Neural Machine Translation",
+          "pioNER: Datasets and Baselines for Armenian Named Entity Recognition",
+          "Identifying Dogmatism in Social Media: Signals and Models",
+          "Adversarial Learning for Chinese NER from Crowd Annotations"
+        ],
+        "results_by_level": [
+          {
+            "memory_levels": 1,
+            "mode": "ICL Baseline (eta=0)",
+            "lowest_freq_chunk": 64,
+            "avg_qasper_perplexity": 20.1085,
+            "per_paper_perplexity": [
+              15.9014,
+              19.7372,
+              27.5794,
+              17.216
+            ],
+            "avg_tokens_per_paper": 484.8
           },
-          "Hope-Attention": {
-            "4K": 100.0,
-            "8K": 100.0,
-            "16K": 100.0
+          {
+            "memory_levels": 2,
+            "mode": "Hope-Attention (2-level CMS)",
+            "lowest_freq_chunk": 64,
+            "avg_qasper_perplexity": 20.1115,
+            "per_paper_perplexity": [
+              15.9032,
+              19.7361,
+              27.5858,
+              17.2208
+            ],
+            "avg_tokens_per_paper": 484.8
           },
-          "RWKV-7": {
-            "4K": 100.0,
-            "8K": 100.0,
-            "16K": 99.6
+          {
+            "memory_levels": 3,
+            "mode": "Hope-Attention (3-level CMS)",
+            "lowest_freq_chunk": 64,
+            "avg_qasper_perplexity": 20.1128,
+            "per_paper_perplexity": [
+              15.9045,
+              19.7354,
+              27.5894,
+              17.2222
+            ],
+            "avg_tokens_per_paper": 484.8
           },
-          "Comba": {
-            "4K": 100.0,
-            "8K": 100.0,
-            "16K": 99.4
+          {
+            "memory_levels": 4,
+            "mode": "Hope-Attention (4-level CMS)",
+            "lowest_freq_chunk": 64,
+            "avg_qasper_perplexity": 20.1125,
+            "per_paper_perplexity": [
+              15.9036,
+              19.7369,
+              27.5897,
+              17.2196
+            ],
+            "avg_tokens_per_paper": 484.8
           },
-          "DLA": {
-            "4K": 96.4,
-            "8K": 71.2,
-            "16K": 44.0
+          {
+            "memory_levels": 2,
+            "mode": "Hope-Attention (2-level CMS)",
+            "lowest_freq_chunk": 128,
+            "avg_qasper_perplexity": 20.1097,
+            "per_paper_perplexity": [
+              15.9009,
+              19.7361,
+              27.5821,
+              17.2197
+            ],
+            "avg_tokens_per_paper": 484.8
           },
-          "Titans": {
-            "4K": 100.0,
-            "8K": 100.0,
-            "16K": 100.0
+          {
+            "memory_levels": 3,
+            "mode": "Hope-Attention (3-level CMS)",
+            "lowest_freq_chunk": 128,
+            "avg_qasper_perplexity": 20.1101,
+            "per_paper_perplexity": [
+              15.9026,
+              19.737,
+              27.5827,
+              17.218
+            ],
+            "avg_tokens_per_paper": 484.8
           },
-          "Hope": {
-            "4K": 100.0,
-            "8K": 100.0,
-            "16K": 100.0
+          {
+            "memory_levels": 4,
+            "mode": "Hope-Attention (4-level CMS)",
+            "lowest_freq_chunk": 128,
+            "avg_qasper_perplexity": 20.1101,
+            "per_paper_perplexity": [
+              15.9025,
+              19.7347,
+              27.5844,
+              17.2191
+            ],
+            "avg_tokens_per_paper": 484.8
+          },
+          {
+            "memory_levels": 2,
+            "mode": "Hope-Attention (2-level CMS)",
+            "lowest_freq_chunk": 256,
+            "avg_qasper_perplexity": 20.1082,
+            "per_paper_perplexity": [
+              15.9012,
+              19.7345,
+              27.5807,
+              17.2166
+            ],
+            "avg_tokens_per_paper": 484.8
+          },
+          {
+            "memory_levels": 3,
+            "mode": "Hope-Attention (3-level CMS)",
+            "lowest_freq_chunk": 256,
+            "avg_qasper_perplexity": 20.1092,
+            "per_paper_perplexity": [
+              15.9007,
+              19.7373,
+              27.5815,
+              17.2174
+            ],
+            "avg_tokens_per_paper": 484.8
+          },
+          {
+            "memory_levels": 4,
+            "mode": "Hope-Attention (4-level CMS)",
+            "lowest_freq_chunk": 256,
+            "avg_qasper_perplexity": 20.1083,
+            "per_paper_perplexity": [
+              15.9,
+              19.734,
+              27.5823,
+              17.217
+            ],
+            "avg_tokens_per_paper": 484.8
+          }
+        ]
+      },
+      "real_squad_babilong": {
+        "datasets": [
+          {
+            "hf_id": "rajpurkar/squad",
+            "config": "default",
+            "license": "CC BY-SA 4.0",
+            "paper_role": "Short In-Context Recall QA (Table 3)",
+            "url": "https://huggingface.co/datasets/rajpurkar/squad"
+          },
+          {
+            "hf_id": "RMT-team/babilong",
+            "config": "0k / 1k / 2k",
+            "license": "Apache-2.0",
+            "paper_role": "Long-Context Multi-Hop Reasoning (Fig. 9)",
+            "url": "https://huggingface.co/datasets/RMT-team/babilong"
+          }
+        ],
+        "paper_table_3_reference": [
+          {
+            "model": "Transformers",
+            "SWDE": 71.4,
+            "NQ": 22.0,
+            "DROP": 23.9,
+            "FDA": 67.3,
+            "SQUAD": 39.4,
+            "TQA": 59.1
+          },
+          {
+            "model": "RWKV-7",
+            "SWDE": 52.3,
+            "NQ": 17.8,
+            "DROP": 21.7,
+            "FDA": 32.8,
+            "SQUAD": 28.5,
+            "TQA": 56.2
+          },
+          {
+            "model": "Comba",
+            "SWDE": 53.9,
+            "NQ": 19.1,
+            "DROP": 21.9,
+            "FDA": 35.5,
+            "SQUAD": 30.2,
+            "TQA": 56.4
+          },
+          {
+            "model": "Titans",
+            "SWDE": 60.8,
+            "NQ": 20.3,
+            "DROP": 22.0,
+            "FDA": 37.6,
+            "SQUAD": 31.8,
+            "TQA": 57.5
+          },
+          {
+            "model": "Hope",
+            "SWDE": 65.9,
+            "NQ": 21.2,
+            "DROP": 22.8,
+            "FDA": 41.9,
+            "SQUAD": 33.0,
+            "TQA": 57.7
+          }
+        ],
+        "backbone": "HuggingFaceTB/SmolLM2-135M",
+        "squad": {
+          "ICL_Baseline": {
+            "num_samples": 8,
+            "avg_target_token_prob": 0.02631,
+            "first_token_recall_pct": 0.0
+          },
+          "HOPE_CMS_3L": {
+            "num_samples": 8,
+            "avg_target_token_prob": 0.02631,
+            "first_token_recall_pct": 0.0
           }
         },
-        "S-NIAH-2 (number in haystack)": {
-          "Transformer": {
-            "4K": 100.0,
-            "8K": 98.8,
-            "16K": 94.2
+        "babilong": {
+          "ICL_Baseline": {
+            "0k": {
+              "num_samples": 4,
+              "avg_target_token_prob": 3e-05,
+              "first_token_acc_pct": 0.0
+            },
+            "1k": {
+              "num_samples": 4,
+              "avg_target_token_prob": 3e-05,
+              "first_token_acc_pct": 0.0
+            },
+            "2k": {
+              "num_samples": 4,
+              "avg_target_token_prob": 0.0,
+              "first_token_acc_pct": 0.0
+            }
           },
-          "Hope-Attention": {
-            "4K": 100.0,
-            "8K": 98.4,
-            "16K": 94.4
-          },
-          "RWKV-7": {
-            "4K": 93.8,
-            "8K": 44.8,
-            "16K": 12.6
-          },
-          "Comba": {
-            "4K": 92.6,
-            "8K": 47.2,
-            "16K": 13.4
-          },
-          "DLA": {
-            "4K": 79.6,
-            "8K": 42.6,
-            "16K": 28.2
-          },
-          "Titans": {
-            "4K": 99.6,
-            "8K": 84.6,
-            "16K": 75.4
-          },
-          "Hope": {
-            "4K": 99.2,
-            "8K": 88.4,
-            "16K": 78.2
-          }
-        },
-        "S-NIAH-3 (uuid in haystack)": {
-          "Transformer": {
-            "4K": 78.0,
-            "8K": 69.2,
-            "16K": 40.8
-          },
-          "Hope-Attention": {
-            "4K": 76.8,
-            "8K": 68.8,
-            "16K": 42.4
-          },
-          "RWKV-7": {
-            "4K": 63.8,
-            "8K": 13.2,
-            "16K": 5.8
-          },
-          "Comba": {
-            "4K": 62.4,
-            "8K": 13.8,
-            "16K": 7.4
-          },
-          "DLA": {
-            "4K": 18.2,
-            "8K": 8.8,
-            "16K": 4.0
-          },
-          "Titans": {
-            "4K": 74.2,
-            "8K": 42.8,
-            "16K": 21.2
-          },
-          "Hope": {
-            "4K": 73.2,
-            "8K": 46.2,
-            "16K": 24.8
+          "HOPE_CMS_3L": {
+            "0k": {
+              "num_samples": 4,
+              "avg_target_token_prob": 3e-05,
+              "first_token_acc_pct": 0.0
+            },
+            "1k": {
+              "num_samples": 4,
+              "avg_target_token_prob": 3e-05,
+              "first_token_acc_pct": 0.0
+            },
+            "2k": {
+              "num_samples": 4,
+              "avg_target_token_prob": 0.0,
+              "first_token_acc_pct": 0.0
+            }
           }
         }
       },
-      "multi_needle": {
-        "MK-NIAH-1 (multi-key line retrieval)": {
-          "Transformer": {
-            "4K": 79.4,
-            "8K": 83.0,
-            "16K": 61.4
+      "real_dbpedia_cl_fig6": {
+        "data_origin": "measured_run",
+        "preset": "small_gpu",
+        "dataset": {
+          "hf_id": "fancyzhx/dbpedia_14",
+          "config": "default",
+          "license": "CC BY-SA 3.0",
+          "paper_role": "Class-Incremental Text Classification (Fig. 6)",
+          "url": "https://huggingface.co/datasets/fancyzhx/dbpedia_14"
+        },
+        "num_classes": 14,
+        "num_sequential_tasks": 7,
+        "train_examples": 280,
+        "test_examples": 112,
+        "methods": {
+          "ICL": {
+            "task_acc_curve": [
+              93.75,
+              90.62,
+              60.42,
+              46.88,
+              38.75,
+              33.33,
+              26.79
+            ],
+            "task_acc_matrix": [
+              [
+                93.75
+              ],
+              [
+                81.25,
+                100.0
+              ],
+              [
+                0.0,
+                100.0,
+                81.25
+              ],
+              [
+                0.0,
+                0.0,
+                93.75,
+                93.75
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                93.75,
+                100.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                100.0,
+                100.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                100.0,
+                87.5
+              ]
+            ],
+            "final_acc_pct": 26.79,
+            "forgetting_metrics": {
+              "num_tasks": 7,
+              "final_avg_task_acc_pct": 26.79,
+              "avg_forgetting_pct": 80.21,
+              "max_forgetting_pct": 100.0,
+              "bwt_pct": -78.12,
+              "retention_pct": 17.58,
+              "per_task_final_acc_pct": [
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                100.0,
+                87.5
+              ],
+              "per_task_forgetting_pct": [
+                93.75,
+                100.0,
+                93.75,
+                93.75,
+                100.0,
+                0.0
+              ]
+            }
           },
-          "Hope-Attention": {
-            "4K": 80.2,
-            "8K": 84.8,
-            "16K": 60.8
+          "EWC": {
+            "task_acc_curve": [
+              93.75,
+              50.0,
+              33.33,
+              21.88,
+              20.0,
+              16.67,
+              15.18
+            ],
+            "task_acc_matrix": [
+              [
+                93.75
+              ],
+              [
+                0.0,
+                100.0
+              ],
+              [
+                0.0,
+                0.0,
+                100.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                87.5
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                100.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                100.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                18.75,
+                87.5
+              ]
+            ],
+            "final_acc_pct": 15.18,
+            "forgetting_metrics": {
+              "num_tasks": 7,
+              "final_avg_task_acc_pct": 15.18,
+              "avg_forgetting_pct": 93.75,
+              "max_forgetting_pct": 100.0,
+              "bwt_pct": -93.75,
+              "retention_pct": 3.23,
+              "per_task_final_acc_pct": [
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                18.75,
+                87.5
+              ],
+              "per_task_forgetting_pct": [
+                93.75,
+                100.0,
+                100.0,
+                87.5,
+                100.0,
+                81.25
+              ]
+            }
           },
-          "RWKV-7": {
-            "4K": 21.4,
-            "8K": 18.8,
-            "16K": 9.6
+          "InCA": {
+            "task_acc_curve": [
+              100.0,
+              84.38,
+              85.42,
+              84.38,
+              85.0,
+              82.29,
+              75.89
+            ],
+            "task_acc_matrix": [
+              [
+                100.0
+              ],
+              [
+                81.25,
+                87.5
+              ],
+              [
+                75.0,
+                87.5,
+                93.75
+              ],
+              [
+                75.0,
+                87.5,
+                93.75,
+                81.25
+              ],
+              [
+                75.0,
+                81.25,
+                93.75,
+                81.25,
+                93.75
+              ],
+              [
+                75.0,
+                68.75,
+                93.75,
+                81.25,
+                81.25,
+                93.75
+              ],
+              [
+                75.0,
+                62.5,
+                93.75,
+                81.25,
+                81.25,
+                93.75,
+                43.75
+              ]
+            ],
+            "final_acc_pct": 75.89,
+            "forgetting_metrics": {
+              "num_tasks": 7,
+              "final_avg_task_acc_pct": 75.89,
+              "avg_forgetting_pct": 10.42,
+              "max_forgetting_pct": 25.0,
+              "bwt_pct": -10.42,
+              "retention_pct": 88.64,
+              "per_task_final_acc_pct": [
+                75.0,
+                62.5,
+                93.75,
+                81.25,
+                81.25,
+                93.75,
+                43.75
+              ],
+              "per_task_forgetting_pct": [
+                25.0,
+                25.0,
+                0.0,
+                0.0,
+                12.5,
+                0.0
+              ]
+            }
           },
-          "Comba": {
-            "4K": 21.4,
-            "8K": 19.4,
-            "16K": 8.2
-          },
-          "DLA": {
-            "4K": 27.4,
-            "8K": 20.0,
-            "16K": 11.8
-          },
-          "Titans": {
-            "4K": 26.4,
-            "8K": 23.6,
-            "16K": 8.2
-          },
-          "Hope": {
-            "4K": 29.4,
-            "8K": 24.8,
-            "16K": 14.8
+          "HOPE": {
+            "task_acc_curve": [
+              93.75,
+              84.38,
+              77.08,
+              79.69,
+              76.25,
+              73.96,
+              71.43
+            ],
+            "task_acc_matrix": [
+              [
+                93.75
+              ],
+              [
+                81.25,
+                87.5
+              ],
+              [
+                75.0,
+                62.5,
+                93.75
+              ],
+              [
+                75.0,
+                56.25,
+                100.0,
+                87.5
+              ],
+              [
+                62.5,
+                50.0,
+                100.0,
+                68.75,
+                100.0
+              ],
+              [
+                62.5,
+                18.75,
+                100.0,
+                75.0,
+                87.5,
+                100.0
+              ],
+              [
+                62.5,
+                12.5,
+                87.5,
+                81.25,
+                81.25,
+                100.0,
+                75.0
+              ]
+            ],
+            "final_acc_pct": 71.43,
+            "forgetting_metrics": {
+              "num_tasks": 7,
+              "final_avg_task_acc_pct": 71.43,
+              "avg_forgetting_pct": 23.96,
+              "max_forgetting_pct": 75.0,
+              "bwt_pct": -22.92,
+              "retention_pct": 75.56,
+              "per_task_final_acc_pct": [
+                62.5,
+                12.5,
+                87.5,
+                81.25,
+                81.25,
+                100.0,
+                75.0
+              ],
+              "per_task_forgetting_pct": [
+                31.25,
+                75.0,
+                12.5,
+                6.25,
+                18.75,
+                0.0
+              ]
+            }
           }
         },
-        "MQ-NIAH (multi-query)": {
-          "Transformer": {
-            "4K": 58.9,
-            "8K": 48.0,
-            "16K": 29.8
+        "cpu_statistical_tests": {
+          "hope_final_task_ci95": {
+            "mean": 71.4286,
+            "std": 28.3801,
+            "ci95_low": 50.8929,
+            "ci95_high": 88.3929,
+            "n": 7
           },
-          "Hope-Attention": {
-            "4K": 60.4,
-            "8K": 47.8,
-            "16K": 30.6
+          "hope_vs_icl_final_tasks": {
+            "n": 7,
+            "mean_diff": 44.6429,
+            "ci95_diff_low": 14.2857,
+            "ci95_diff_high": 73.2143,
+            "t_stat": 2.7427,
+            "p_value_perm": 0.08396,
+            "cohens_d": 1.0367,
+            "significant_at_0_05": false
           },
-          "RWKV-7": {
-            "4K": 20.4,
-            "8K": 14.8,
-            "16K": 8.6
-          },
-          "Comba": {
-            "4K": 21.8,
-            "8K": 15.2,
-            "16K": 6.4
-          },
-          "DLA": {
-            "4K": 26.4,
-            "8K": 22.0,
-            "16K": 6.4
-          },
-          "Titans": {
-            "4K": 22.8,
-            "8K": 19.8,
-            "16K": 9.4
-          },
-          "Hope": {
-            "4K": 31.7,
-            "8K": 24.8,
-            "16K": 14.2
+          "hope_vs_ewc_final_tasks": {
+            "n": 7,
+            "mean_diff": 56.25,
+            "ci95_diff_low": 28.5714,
+            "ci95_diff_high": 81.25,
+            "t_stat": 3.734,
+            "p_value_perm": 0.03798,
+            "cohens_d": 1.4113,
+            "significant_at_0_05": true
           }
         },
-        "MV-NIAH (multi-value)": {
-          "Transformer": {
-            "4K": 37.5,
-            "8K": 34.1,
-            "16K": 21.5
-          },
-          "Hope-Attention": {
-            "4K": 35.2,
-            "8K": 34.4,
-            "16K": 24.8
-          },
-          "RWKV-7": {
-            "4K": 16.2,
-            "8K": 13.4,
-            "16K": 6.8
-          },
-          "Comba": {
-            "4K": 16.5,
-            "8K": 13.5,
-            "16K": 7.2
-          },
-          "DLA": {
-            "4K": 25.6,
-            "8K": 12.8,
-            "16K": 9.6
-          },
-          "Titans": {
-            "4K": 24.6,
-            "8K": 15.1,
-            "16K": 8.2
-          },
-          "Hope": {
-            "4K": 31.4,
-            "8K": 17.2,
-            "16K": 11.4
+        "paper_reference_only": {
+          "data_origin": "paper_reference_verbatim",
+          "source": "arXiv:2512.24695v1 Figure 6",
+          "spec": {
+            "section": "9.1",
+            "page": 33,
+            "title": "Class-Incremental Learning in Text Classification",
+            "backbones": [
+              "Llama-3-3B",
+              "Llama-3-8B"
+            ],
+            "continual_pretraining_tokens": "15B tokens",
+            "datasets": {
+              "CLINC": {
+                "in_scope_classes": 150,
+                "domains": 10,
+                "total_queries": 23700,
+                "in_scope": 22500,
+                "oos": 1200
+              },
+              "Banking": {
+                "classes": 77,
+                "total_examples": 3083,
+                "note": "heavily imbalanced"
+              },
+              "DBpedia": {
+                "classes": 70,
+                "total_examples": 340000,
+                "sampled_train": 10000,
+                "sampled_test": 1000
+              }
+            },
+            "baselines": [
+              "ICL",
+              "EWC (Kirkpatrick et al. 2017)",
+              "InCA (Momeni et al. 2025)",
+              "Hope (CMS)"
+            ],
+            "key_finding": "HOPE achieves the highest accuracy across CLINC, Banking, and DBpedia over ICL, EWC, and InCA."
           }
         }
+      },
+      "optimizers_cpu_gpu": {
+        "figure4_toy_curvature_cpu": {
+          "paper_reference": {
+            "section": "4.4",
+            "page": 20,
+            "equation": "Eq. (53)",
+            "title": "Optimization of time-varying curvature function psi(r, theta) = r^2 + k*(r - theta + alpha*sin(omega*r))^2",
+            "initial_point": [
+              -3.5,
+              2.0
+            ],
+            "methods": [
+              "Standard Momentum",
+              "Delta Momentum"
+            ],
+            "key_finding": "Delta Momentum converges faster to (0, 0) via gradient-dependent adaptive decay."
+          },
+          "initial_point": [
+            -3.5,
+            2.0
+          ],
+          "standard_momentum": {
+            "final_loss": 0.248838,
+            "final_point": [
+              0.2375,
+              1.5953
+            ],
+            "steps_to_1e-3": 250,
+            "loss_curve_sampled": [
+              53.18992,
+              17.30978,
+              2.08462,
+              0.95009,
+              0.39689,
+              0.15862,
+              0.78633,
+              0.92344,
+              0.90413,
+              0.85715
+            ]
+          },
+          "delta_momentum": {
+            "final_loss": 0.058515,
+            "final_point": [
+              -0.1971,
+              -1.1242
+            ],
+            "steps_to_1e-3": 250,
+            "loss_curve_sampled": [
+              53.18992,
+              7.18389,
+              4.50592,
+              1.90748,
+              1.3205,
+              0.50081,
+              0.10504,
+              0.00422,
+              0.1276,
+              0.00605
+            ]
+          }
+        },
+        "section4_3_orthogonal_tasks_cpu": {
+          "sgd_momentum": {
+            "per_task_mse": [
+              8.854752,
+              69.2332,
+              6.60736,
+              0.089936
+            ],
+            "avg_all_tasks_mse": 21.196312
+          },
+          "delta_gd": {
+            "per_task_mse": [
+              0.002535,
+              0.005594,
+              0.003492,
+              0.000378
+            ],
+            "avg_all_tasks_mse": 0.003
+          },
+          "delta_momentum": {
+            "per_task_mse": [
+              0.101134,
+              0.191225,
+              0.129534,
+              0.002219
+            ],
+            "avg_all_tasks_mse": 0.106028
+          },
+          "feature_map_momentum": {
+            "per_task_mse": [
+              0.903139,
+              3.264057,
+              0.837353,
+              0.010743
+            ],
+            "avg_all_tasks_mse": 1.253823
+          },
+          "dmgd": {
+            "per_task_mse": [
+              0.001008,
+              0.002448,
+              0.000785,
+              0.000111
+            ],
+            "avg_all_tasks_mse": 0.001088
+          }
+        },
+        "figure11_vit_gpu": {
+          "paper_reference": {
+            "section": "9.7",
+            "page": 39,
+            "title": "ViT Train and Test Loss on ImageNet-21K (11M images, 10,450 classes)",
+            "scales": {
+              "ViT-24M": {
+                "patch_size": 16,
+                "mlp_dim": 1536
+              },
+              "ViT-86M": {
+                "patch_size": 16,
+                "mlp_dim": 3072
+              }
+            },
+            "optimizers": [
+              "AdamW",
+              "Muon",
+              "M3"
+            ],
+            "key_finding": "M3 achieves the lowest train and test loss compared to both AdamW and Muon across both ViT scales."
+          },
+          "adamw": {
+            "train_loss": 0.0107,
+            "test_loss": 0.0138,
+            "test_acc_pct": 100.0,
+            "train_loss_curve": [
+              1.2436,
+              0.4199,
+              0.1393,
+              0.0541,
+              0.0289,
+              0.0188,
+              0.0137,
+              0.0107
+            ],
+            "test_loss_curve": [
+              1.5049,
+              0.536,
+              0.1919,
+              0.0799,
+              0.0407,
+              0.0254,
+              0.0181,
+              0.0138
+            ]
+          },
+          "muon": {
+            "train_loss": 0.0027,
+            "test_loss": 0.0037,
+            "test_acc_pct": 100.0,
+            "train_loss_curve": [
+              1.8109,
+              1.106,
+              0.5204,
+              0.188,
+              0.0609,
+              0.0203,
+              0.0074,
+              0.0027
+            ],
+            "test_loss_curve": [
+              1.9763,
+              1.2463,
+              0.6218,
+              0.2163,
+              0.0759,
+              0.0256,
+              0.0102,
+              0.0037
+            ]
+          },
+          "adamuon": {
+            "train_loss": 0.0069,
+            "test_loss": 0.0076,
+            "test_acc_pct": 100.0,
+            "train_loss_curve": [
+              1.4784,
+              0.5482,
+              0.1304,
+              0.0413,
+              0.0194,
+              0.0121,
+              0.0088,
+              0.0069
+            ],
+            "test_loss_curve": [
+              1.5873,
+              0.6042,
+              0.1462,
+              0.0457,
+              0.0213,
+              0.0134,
+              0.0097,
+              0.0076
+            ]
+          },
+          "m3_multiscale": {
+            "train_loss": 0.002,
+            "test_loss": 0.0022,
+            "test_acc_pct": 100.0,
+            "train_loss_curve": [
+              1.4583,
+              0.4788,
+              0.0919,
+              0.0247,
+              0.0097,
+              0.005,
+              0.003,
+              0.002
+            ],
+            "test_loss_curve": [
+              1.5676,
+              0.5287,
+              0.1018,
+              0.027,
+              0.0105,
+              0.0055,
+              0.0033,
+              0.0022
+            ]
+          }
+        },
+        "figure12_real_lm_efficiency_gpu": {
+          "paper_reference": {
+            "section": "9.7",
+            "page": 39,
+            "title": "Training Time Efficiency of Optimizers on 140M and 1.3B Transformer Language Models",
+            "scales": [
+              "140M",
+              "1.3B"
+            ],
+            "optimizers": [
+              "Muon",
+              "AdaMuon",
+              "M3"
+            ],
+            "key_finding": "M3 is slightly slower than Muon due to multi-scale momentum states, and achieves on-par efficiency with AdaMuon."
+          },
+          "measured_real_timings": {
+            "muon": {
+              "total_seconds": 2.5333,
+              "ms_per_step": 126.663,
+              "tokens_per_sec": 6063.3,
+              "final_real_lm_loss": 8.2164,
+              "params": 10913472,
+              "relative_time_vs_muon": 1.0
+            },
+            "adamuon": {
+              "total_seconds": 4.9461,
+              "ms_per_step": 247.306,
+              "tokens_per_sec": 3105.5,
+              "final_real_lm_loss": 10.2127,
+              "params": 10913472,
+              "relative_time_vs_muon": 1.952
+            },
+            "m3": {
+              "total_seconds": 3.6906,
+              "ms_per_step": 184.532,
+              "tokens_per_sec": 4161.9,
+              "final_real_lm_loss": 10.1716,
+              "params": 10913472,
+              "relative_time_vs_muon": 1.457
+            }
+          }
+        }
+      },
+      "formal_languages_table5": {
+        "bin0_len": 12,
+        "bin1_len": 20,
+        "measured_formal_languages": {
+          "lstm": {
+            "Parity": {
+              "Bin0": 69.79,
+              "Bin1": 60.55
+            },
+            "aa_star": {
+              "Bin0": 100.0,
+              "Bin1": 100.0
+            },
+            "abab_star": {
+              "Bin0": 70.57,
+              "Bin1": 69.92
+            },
+            "an_bn": {
+              "Bin0": 100.0,
+              "Bin1": 97.42
+            },
+            "an_bn_cn": {
+              "Bin0": 100.0,
+              "Bin1": 90.0
+            },
+            "Shuffle_2": {
+              "Bin0": 89.97,
+              "Bin1": 72.03
+            }
+          },
+          "transformer": {
+            "Parity": {
+              "Bin0": 60.42,
+              "Bin1": 56.95
+            },
+            "aa_star": {
+              "Bin0": 73.96,
+              "Bin1": 74.06
+            },
+            "abab_star": {
+              "Bin0": 98.7,
+              "Bin1": 88.83
+            },
+            "an_bn": {
+              "Bin0": 94.01,
+              "Bin1": 83.28
+            },
+            "an_bn_cn": {
+              "Bin0": 100.0,
+              "Bin1": 87.5
+            },
+            "Shuffle_2": {
+              "Bin0": 89.97,
+              "Bin1": 91.64
+            }
+          },
+          "linear": {
+            "Parity": {
+              "Bin0": 62.76,
+              "Bin1": 56.09
+            },
+            "aa_star": {
+              "Bin0": 79.04,
+              "Bin1": 77.19
+            },
+            "abab_star": {
+              "Bin0": 82.16,
+              "Bin1": 81.64
+            },
+            "an_bn": {
+              "Bin0": 89.58,
+              "Bin1": 90.08
+            },
+            "an_bn_cn": {
+              "Bin0": 100.0,
+              "Bin1": 95.0
+            },
+            "Shuffle_2": {
+              "Bin0": 89.97,
+              "Bin1": 91.64
+            }
+          },
+          "deltanet": {
+            "Parity": {
+              "Bin0": 64.97,
+              "Bin1": 55.86
+            },
+            "aa_star": {
+              "Bin0": 78.26,
+              "Bin1": 76.64
+            },
+            "abab_star": {
+              "Bin0": 89.71,
+              "Bin1": 86.64
+            },
+            "an_bn": {
+              "Bin0": 93.62,
+              "Bin1": 83.44
+            },
+            "an_bn_cn": {
+              "Bin0": 91.67,
+              "Bin1": 95.0
+            },
+            "Shuffle_2": {
+              "Bin0": 89.97,
+              "Bin1": 91.64
+            }
+          },
+          "hope": {
+            "Parity": {
+              "Bin0": 65.23,
+              "Bin1": 58.83
+            },
+            "aa_star": {
+              "Bin0": 95.83,
+              "Bin1": 87.5
+            },
+            "abab_star": {
+              "Bin0": 99.35,
+              "Bin1": 92.73
+            },
+            "an_bn": {
+              "Bin0": 94.27,
+              "Bin1": 92.66
+            },
+            "an_bn_cn": {
+              "Bin0": 95.83,
+              "Bin1": 90.0
+            },
+            "Shuffle_2": {
+              "Bin0": 89.06,
+              "Bin1": 57.97
+            }
+          }
+        },
+        "paper_table_5_reference": [
+          {
+            "model": "LSTM",
+            "parallel_training": false,
+            "Parity": [
+              100.0,
+              100.0
+            ],
+            "aa_star": [
+              100.0,
+              100.0
+            ],
+            "abab_star": [
+              100.0,
+              100.0
+            ],
+            "an_bn": [
+              100.0,
+              100.0
+            ],
+            "an_bn_cn": [
+              100.0,
+              100.0
+            ],
+            "Shuffle_2": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "model": "Transformer",
+            "parallel_training": true,
+            "Parity": [
+              46.4,
+              0.0
+            ],
+            "aa_star": [
+              0.0,
+              0.0
+            ],
+            "abab_star": [
+              0.0,
+              0.0
+            ],
+            "an_bn": [
+              100.0,
+              100.0
+            ],
+            "an_bn_cn": [
+              100.0,
+              100.0
+            ],
+            "Shuffle_2": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "model": "Linear",
+            "parallel_training": true,
+            "Parity": [
+              78.1,
+              0.0
+            ],
+            "aa_star": [
+              0.0,
+              0.0
+            ],
+            "abab_star": [
+              0.0,
+              0.0
+            ],
+            "an_bn": [
+              100.0,
+              100.0
+            ],
+            "an_bn_cn": [
+              100.0,
+              100.0
+            ],
+            "Shuffle_2": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "model": "DeltaNet",
+            "parallel_training": true,
+            "Parity": [
+              98.2,
+              10.1
+            ],
+            "aa_star": [
+              0.0,
+              0.0
+            ],
+            "abab_star": [
+              0.0,
+              0.0
+            ],
+            "an_bn": [
+              100.0,
+              100.0
+            ],
+            "an_bn_cn": [
+              100.0,
+              100.0
+            ],
+            "Shuffle_2": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "model": "SRWM",
+            "parallel_training": false,
+            "Parity": [
+              100.0,
+              100.0
+            ],
+            "aa_star": [
+              100.0,
+              100.0
+            ],
+            "abab_star": [
+              100.0,
+              100.0
+            ],
+            "an_bn": [
+              100.0,
+              100.0
+            ],
+            "an_bn_cn": [
+              100.0,
+              100.0
+            ],
+            "Shuffle_2": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "model": "Hope",
+            "parallel_training": true,
+            "Parity": [
+              100.0,
+              100.0
+            ],
+            "aa_star": [
+              100.0,
+              100.0
+            ],
+            "abab_star": [
+              100.0,
+              100.0
+            ],
+            "an_bn": [
+              100.0,
+              100.0
+            ],
+            "an_bn_cn": [
+              100.0,
+              100.0
+            ],
+            "Shuffle_2": [
+              100.0,
+              100.0
+            ]
+          }
+        ]
+      },
+      "mad_benchmark_table4": {
+        "measured_local": [
+          {
+            "model": "transformer",
+            "Compression": 3.91,
+            "ICR": 0.0,
+            "Fuzzy_ICR": 3.12,
+            "Selective_Copying": 17.97,
+            "Memorization": 100.0
+          },
+          {
+            "model": "deltanet",
+            "Compression": 3.91,
+            "ICR": 3.12,
+            "Fuzzy_ICR": 0.0,
+            "Selective_Copying": 7.03,
+            "Memorization": 100.0
+          },
+          {
+            "model": "titans",
+            "Compression": 3.91,
+            "ICR": 6.25,
+            "Fuzzy_ICR": 0.0,
+            "Selective_Copying": 3.12,
+            "Memorization": 100.0
+          },
+          {
+            "model": "hope",
+            "Compression": 2.34,
+            "ICR": 6.25,
+            "Fuzzy_ICR": 0.0,
+            "Selective_Copying": 3.12,
+            "Memorization": 100.0
+          }
+        ],
+        "paper_table_4_reference": [
+          {
+            "model": "Transformers",
+            "Compression": 49.4,
+            "ICR": 100.0,
+            "Fuzzy_ICR": 47.9,
+            "Selective_Copying": 96.2,
+            "Memorization": 83.7
+          },
+          {
+            "model": "RWKV-7",
+            "Compression": 45.1,
+            "ICR": 100.0,
+            "Fuzzy_ICR": 32.8,
+            "Selective_Copying": 95.6,
+            "Memorization": 82.2
+          },
+          {
+            "model": "Comba",
+            "Compression": 46.3,
+            "ICR": 100.0,
+            "Fuzzy_ICR": 32.8,
+            "Selective_Copying": 96.4,
+            "Memorization": 82.9
+          },
+          {
+            "model": "Titans",
+            "Compression": 49.8,
+            "ICR": 100.0,
+            "Fuzzy_ICR": 50.0,
+            "Selective_Copying": 99.4,
+            "Memorization": 83.4
+          },
+          {
+            "model": "Hope",
+            "Compression": 51.2,
+            "ICR": 100.0,
+            "Fuzzy_ICR": 52.1,
+            "Selective_Copying": 99.7,
+            "Memorization": 85.2
+          }
+        ]
       }
-    },
-    "table_2_lm_reasoning": {
-      "760M_30B": [
-        {
-          "model": "Transformer++",
-          "wiki_ppl": 24.18,
-          "lmb_ppl": 24.27,
-          "lmb_acc": 37.1,
-          "piqa": 67.2,
-          "hellaswag": 43.8,
-          "winogrande": 53.0,
-          "arc_e": 65.6,
-          "arc_c": 33.4,
-          "siqa": 39.1,
-          "boolq": 61.7,
-          "avg": 50.11
+    }
+  },
+  "paper_reference_only": {
+    "data_origin": "paper_reference_verbatim",
+    "source": "arXiv:2512.24695v1",
+    "tables": {
+      "metadata": {
+        "title": "Nested Learning: The Illusion of Deep Learning Architecture",
+        "authors": [
+          "Ali Behrouz",
+          "Meisam Razaviyayn",
+          "Peilin Zhong",
+          "Vahab Mirrokni"
+        ],
+        "affiliation": "Google Research",
+        "venue": "NeurIPS 2025",
+        "arxiv_id": "2512.24695v1"
+      },
+      "table_1_niah": {
+        "single_needle": {
+          "S-NIAH-1 (pass-key retrieval)": {
+            "Transformer": {
+              "4K": 88.6,
+              "8K": 76.4,
+              "16K": 79.8
+            },
+            "Hope-Attention": {
+              "4K": 100.0,
+              "8K": 100.0,
+              "16K": 100.0
+            },
+            "RWKV-7": {
+              "4K": 100.0,
+              "8K": 100.0,
+              "16K": 99.6
+            },
+            "Comba": {
+              "4K": 100.0,
+              "8K": 100.0,
+              "16K": 99.4
+            },
+            "DLA": {
+              "4K": 96.4,
+              "8K": 71.2,
+              "16K": 44.0
+            },
+            "Titans": {
+              "4K": 100.0,
+              "8K": 100.0,
+              "16K": 100.0
+            },
+            "Hope": {
+              "4K": 100.0,
+              "8K": 100.0,
+              "16K": 100.0
+            }
+          },
+          "S-NIAH-2 (number in haystack)": {
+            "Transformer": {
+              "4K": 100.0,
+              "8K": 98.8,
+              "16K": 94.2
+            },
+            "Hope-Attention": {
+              "4K": 100.0,
+              "8K": 98.4,
+              "16K": 94.4
+            },
+            "RWKV-7": {
+              "4K": 93.8,
+              "8K": 44.8,
+              "16K": 12.6
+            },
+            "Comba": {
+              "4K": 92.6,
+              "8K": 47.2,
+              "16K": 13.4
+            },
+            "DLA": {
+              "4K": 79.6,
+              "8K": 42.6,
+              "16K": 28.2
+            },
+            "Titans": {
+              "4K": 99.6,
+              "8K": 84.6,
+              "16K": 75.4
+            },
+            "Hope": {
+              "4K": 99.2,
+              "8K": 88.4,
+              "16K": 78.2
+            }
+          },
+          "S-NIAH-3 (uuid in haystack)": {
+            "Transformer": {
+              "4K": 78.0,
+              "8K": 69.2,
+              "16K": 40.8
+            },
+            "Hope-Attention": {
+              "4K": 76.8,
+              "8K": 68.8,
+              "16K": 42.4
+            },
+            "RWKV-7": {
+              "4K": 63.8,
+              "8K": 13.2,
+              "16K": 5.8
+            },
+            "Comba": {
+              "4K": 62.4,
+              "8K": 13.8,
+              "16K": 7.4
+            },
+            "DLA": {
+              "4K": 18.2,
+              "8K": 8.8,
+              "16K": 4.0
+            },
+            "Titans": {
+              "4K": 74.2,
+              "8K": 42.8,
+              "16K": 21.2
+            },
+            "Hope": {
+              "4K": 73.2,
+              "8K": 46.2,
+              "16K": 24.8
+            }
+          }
         },
+        "multi_needle": {
+          "MK-NIAH-1 (multi-key line retrieval)": {
+            "Transformer": {
+              "4K": 79.4,
+              "8K": 83.0,
+              "16K": 61.4
+            },
+            "Hope-Attention": {
+              "4K": 80.2,
+              "8K": 84.8,
+              "16K": 60.8
+            },
+            "RWKV-7": {
+              "4K": 21.4,
+              "8K": 18.8,
+              "16K": 9.6
+            },
+            "Comba": {
+              "4K": 21.4,
+              "8K": 19.4,
+              "16K": 8.2
+            },
+            "DLA": {
+              "4K": 27.4,
+              "8K": 20.0,
+              "16K": 11.8
+            },
+            "Titans": {
+              "4K": 26.4,
+              "8K": 23.6,
+              "16K": 8.2
+            },
+            "Hope": {
+              "4K": 29.4,
+              "8K": 24.8,
+              "16K": 14.8
+            }
+          },
+          "MQ-NIAH (multi-query)": {
+            "Transformer": {
+              "4K": 58.9,
+              "8K": 48.0,
+              "16K": 29.8
+            },
+            "Hope-Attention": {
+              "4K": 60.4,
+              "8K": 47.8,
+              "16K": 30.6
+            },
+            "RWKV-7": {
+              "4K": 20.4,
+              "8K": 14.8,
+              "16K": 8.6
+            },
+            "Comba": {
+              "4K": 21.8,
+              "8K": 15.2,
+              "16K": 6.4
+            },
+            "DLA": {
+              "4K": 26.4,
+              "8K": 22.0,
+              "16K": 6.4
+            },
+            "Titans": {
+              "4K": 22.8,
+              "8K": 19.8,
+              "16K": 9.4
+            },
+            "Hope": {
+              "4K": 31.7,
+              "8K": 24.8,
+              "16K": 14.2
+            }
+          },
+          "MV-NIAH (multi-value)": {
+            "Transformer": {
+              "4K": 37.5,
+              "8K": 34.1,
+              "16K": 21.5
+            },
+            "Hope-Attention": {
+              "4K": 35.2,
+              "8K": 34.4,
+              "16K": 24.8
+            },
+            "RWKV-7": {
+              "4K": 16.2,
+              "8K": 13.4,
+              "16K": 6.8
+            },
+            "Comba": {
+              "4K": 16.5,
+              "8K": 13.5,
+              "16K": 7.2
+            },
+            "DLA": {
+              "4K": 25.6,
+              "8K": 12.8,
+              "16K": 9.6
+            },
+            "Titans": {
+              "4K": 24.6,
+              "8K": 15.1,
+              "16K": 8.2
+            },
+            "Hope": {
+              "4K": 31.4,
+              "8K": 17.2,
+              "16K": 11.4
+            }
+          }
+        }
+      },
+      "table_2_lm_reasoning": {
+        "760M_30B": [
+          {
+            "model": "Transformer++",
+            "wiki_ppl": 24.18,
+            "lmb_ppl": 24.27,
+            "lmb_acc": 37.1,
+            "piqa": 67.2,
+            "hellaswag": 43.8,
+            "winogrande": 53.0,
+            "arc_e": 65.6,
+            "arc_c": 33.4,
+            "siqa": 39.1,
+            "boolq": 61.7,
+            "avg": 50.11
+          },
+          {
+            "model": "Samba*",
+            "wiki_ppl": 21.07,
+            "lmb_ppl": 22.85,
+            "lmb_acc": 39.2,
+            "piqa": 68.9,
+            "hellaswag": 47.8,
+            "winogrande": 53.1,
+            "arc_e": 65.8,
+            "arc_c": 34.9,
+            "siqa": 38.9,
+            "boolq": 63.1,
+            "avg": 51.46
+          },
+          {
+            "model": "RetNet",
+            "wiki_ppl": 25.77,
+            "lmb_ppl": 24.19,
+            "lmb_acc": 34.5,
+            "piqa": 66.8,
+            "hellaswag": 41.2,
+            "winogrande": 51.9,
+            "arc_e": 63.6,
+            "arc_c": 32.5,
+            "siqa": 38.8,
+            "boolq": 56.2,
+            "avg": 48.19
+          },
+          {
+            "model": "DeltaNet",
+            "wiki_ppl": 24.52,
+            "lmb_ppl": 24.38,
+            "lmb_acc": 36.8,
+            "piqa": 67.3,
+            "hellaswag": 44.5,
+            "winogrande": 51.8,
+            "arc_e": 64.2,
+            "arc_c": 32.7,
+            "siqa": 39.6,
+            "boolq": 60.1,
+            "avg": 49.63
+          },
+          {
+            "model": "RWKV-7",
+            "wiki_ppl": 23.75,
+            "lmb_ppl": 23.08,
+            "lmb_acc": 37.1,
+            "piqa": 67.3,
+            "hellaswag": 47.6,
+            "winogrande": 52.2,
+            "arc_e": 64.7,
+            "arc_c": 34.2,
+            "siqa": 39.4,
+            "boolq": 61.9,
+            "avg": 50.55
+          },
+          {
+            "model": "Comba",
+            "wiki_ppl": 22.41,
+            "lmb_ppl": 22.19,
+            "lmb_acc": 37.5,
+            "piqa": 66.9,
+            "hellaswag": 48.2,
+            "winogrande": 52.4,
+            "arc_e": 65.1,
+            "arc_c": 34.1,
+            "siqa": 40.1,
+            "boolq": 62.8,
+            "avg": 50.89
+          },
+          {
+            "model": "TTT",
+            "wiki_ppl": 24.17,
+            "lmb_ppl": 23.51,
+            "lmb_acc": 34.7,
+            "piqa": 67.3,
+            "hellaswag": 43.9,
+            "winogrande": 51.0,
+            "arc_e": 64.5,
+            "arc_c": 33.8,
+            "siqa": 40.2,
+            "boolq": 59.6,
+            "avg": 47.32
+          },
+          {
+            "model": "Miras (Memora)",
+            "wiki_ppl": 22.28,
+            "lmb_ppl": 22.31,
+            "lmb_acc": 38.2,
+            "piqa": 67.8,
+            "hellaswag": 49.3,
+            "winogrande": 53.3,
+            "arc_e": 63.6,
+            "arc_c": 36.1,
+            "siqa": 40.9,
+            "boolq": 63.0,
+            "avg": 51.53
+          },
+          {
+            "model": "DLA",
+            "wiki_ppl": 23.12,
+            "lmb_ppl": 22.09,
+            "lmb_acc": 36.1,
+            "piqa": 68.0,
+            "hellaswag": 47.9,
+            "winogrande": 52.7,
+            "arc_e": 65.8,
+            "arc_c": 34.6,
+            "siqa": 39.1,
+            "boolq": 59.6,
+            "avg": 50.48
+          },
+          {
+            "model": "Titans",
+            "wiki_ppl": 20.08,
+            "lmb_ppl": 21.52,
+            "lmb_acc": 38.1,
+            "piqa": 69.1,
+            "hellaswag": 48.5,
+            "winogrande": 52.7,
+            "arc_e": 66.2,
+            "arc_c": 35.7,
+            "siqa": 40.3,
+            "boolq": 62.8,
+            "avg": 51.68
+          },
+          {
+            "model": "Hope",
+            "wiki_ppl": 18.68,
+            "lmb_ppl": 20.07,
+            "lmb_acc": 38.8,
+            "piqa": 69.2,
+            "hellaswag": 49.1,
+            "winogrande": 53.6,
+            "arc_e": 66.8,
+            "arc_c": 36.1,
+            "siqa": 41.2,
+            "boolq": 63.4,
+            "avg": 52.28
+          }
+        ],
+        "1.3B_100B": [
+          {
+            "model": "Transformer++",
+            "wiki_ppl": 17.92,
+            "lmb_ppl": 17.73,
+            "lmb_acc": 42.6,
+            "piqa": 71.4,
+            "hellaswag": 52.3,
+            "winogrande": 54.1,
+            "arc_e": 69.9,
+            "arc_c": 36.5,
+            "siqa": 41.8,
+            "boolq": 58.4,
+            "avg": 53.38
+          },
+          {
+            "model": "Samba*",
+            "wiki_ppl": 16.15,
+            "lmb_ppl": 13.21,
+            "lmb_acc": 45.2,
+            "piqa": 71.5,
+            "hellaswag": 53.8,
+            "winogrande": 55.8,
+            "arc_e": 69.1,
+            "arc_c": 36.7,
+            "siqa": 40.6,
+            "boolq": 63.0,
+            "avg": 54.46
+          },
+          {
+            "model": "RetNet",
+            "wiki_ppl": 18.91,
+            "lmb_ppl": 17.04,
+            "lmb_acc": 41.2,
+            "piqa": 71.3,
+            "hellaswag": 49.1,
+            "winogrande": 55.2,
+            "arc_e": 67.5,
+            "arc_c": 34.1,
+            "siqa": 41.4,
+            "boolq": 61.0,
+            "avg": 52.6
+          },
+          {
+            "model": "DeltaNet",
+            "wiki_ppl": 18.62,
+            "lmb_ppl": 17.1,
+            "lmb_acc": 41.6,
+            "piqa": 70.1,
+            "hellaswag": 49.4,
+            "winogrande": 52.7,
+            "arc_e": 67.6,
+            "arc_c": 35.2,
+            "siqa": 39.7,
+            "boolq": 54.8,
+            "avg": 51.39
+          },
+          {
+            "model": "RWKV-7",
+            "wiki_ppl": 18.44,
+            "lmb_ppl": 15.96,
+            "lmb_acc": 46.7,
+            "piqa": 72.4,
+            "hellaswag": 54.9,
+            "winogrande": 57.5,
+            "arc_e": 71.6,
+            "arc_c": 38.2,
+            "siqa": 40.7,
+            "boolq": 60.4,
+            "avg": 55.3
+          },
+          {
+            "model": "Comba",
+            "wiki_ppl": 18.16,
+            "lmb_ppl": 14.87,
+            "lmb_acc": 46.9,
+            "piqa": 73.1,
+            "hellaswag": 54.5,
+            "winogrande": 57.7,
+            "arc_e": 72.0,
+            "arc_c": 39.1,
+            "siqa": 40.2,
+            "boolq": 60.6,
+            "avg": 55.39
+          },
+          {
+            "model": "TTT",
+            "wiki_ppl": 18.42,
+            "lmb_ppl": 14.51,
+            "lmb_acc": 46.8,
+            "piqa": 72.9,
+            "hellaswag": 55.2,
+            "winogrande": 59.0,
+            "arc_e": 71.8,
+            "arc_c": 39.5,
+            "siqa": 39.8,
+            "boolq": 59.6,
+            "avg": 55.58
+          },
+          {
+            "model": "Miras (Memora)",
+            "wiki_ppl": 15.9,
+            "lmb_ppl": 12.04,
+            "lmb_acc": 48.7,
+            "piqa": 73.1,
+            "hellaswag": 56.0,
+            "winogrande": 57.4,
+            "arc_e": 71.5,
+            "arc_c": 37.9,
+            "siqa": 40.2,
+            "boolq": 61.3,
+            "avg": 55.76
+          },
+          {
+            "model": "DLA",
+            "wiki_ppl": 16.31,
+            "lmb_ppl": 12.29,
+            "lmb_acc": 44.5,
+            "piqa": 70.6,
+            "hellaswag": 53.9,
+            "winogrande": 54.2,
+            "arc_e": 69.6,
+            "arc_c": 36.0,
+            "siqa": 40.8,
+            "boolq": 60.2,
+            "avg": 53.72
+          },
+          {
+            "model": "Titans",
+            "wiki_ppl": 15.6,
+            "lmb_ppl": 11.41,
+            "lmb_acc": 49.1,
+            "piqa": 73.1,
+            "hellaswag": 56.3,
+            "winogrande": 59.8,
+            "arc_e": 72.4,
+            "arc_c": 40.8,
+            "siqa": 42.1,
+            "boolq": 61.0,
+            "avg": 56.82
+          },
+          {
+            "model": "Hope",
+            "wiki_ppl": 14.39,
+            "lmb_ppl": 10.08,
+            "lmb_acc": 51.0,
+            "piqa": 73.9,
+            "hellaswag": 57.5,
+            "winogrande": 61.2,
+            "arc_e": 73.8,
+            "arc_c": 42.7,
+            "siqa": 42.8,
+            "boolq": 61.4,
+            "avg": 58.04
+          }
+        ]
+      },
+      "table_3_short_icr": [
         {
-          "model": "Samba*",
-          "wiki_ppl": 21.07,
-          "lmb_ppl": 22.85,
-          "lmb_acc": 39.2,
-          "piqa": 68.9,
-          "hellaswag": 47.8,
-          "winogrande": 53.1,
-          "arc_e": 65.8,
-          "arc_c": 34.9,
-          "siqa": 38.9,
-          "boolq": 63.1,
-          "avg": 51.46
-        },
-        {
-          "model": "RetNet",
-          "wiki_ppl": 25.77,
-          "lmb_ppl": 24.19,
-          "lmb_acc": 34.5,
-          "piqa": 66.8,
-          "hellaswag": 41.2,
-          "winogrande": 51.9,
-          "arc_e": 63.6,
-          "arc_c": 32.5,
-          "siqa": 38.8,
-          "boolq": 56.2,
-          "avg": 48.19
-        },
-        {
-          "model": "DeltaNet",
-          "wiki_ppl": 24.52,
-          "lmb_ppl": 24.38,
-          "lmb_acc": 36.8,
-          "piqa": 67.3,
-          "hellaswag": 44.5,
-          "winogrande": 51.8,
-          "arc_e": 64.2,
-          "arc_c": 32.7,
-          "siqa": 39.6,
-          "boolq": 60.1,
-          "avg": 49.63
+          "model": "Transformers",
+          "SWDE": 71.4,
+          "NQ": 22.0,
+          "DROP": 23.9,
+          "FDA": 67.3,
+          "SQUAD": 39.4,
+          "TQA": 59.1
         },
         {
           "model": "RWKV-7",
-          "wiki_ppl": 23.75,
-          "lmb_ppl": 23.08,
-          "lmb_acc": 37.1,
-          "piqa": 67.3,
-          "hellaswag": 47.6,
-          "winogrande": 52.2,
-          "arc_e": 64.7,
-          "arc_c": 34.2,
-          "siqa": 39.4,
-          "boolq": 61.9,
-          "avg": 50.55
+          "SWDE": 52.3,
+          "NQ": 17.8,
+          "DROP": 21.7,
+          "FDA": 32.8,
+          "SQUAD": 28.5,
+          "TQA": 56.2
         },
         {
           "model": "Comba",
-          "wiki_ppl": 22.41,
-          "lmb_ppl": 22.19,
-          "lmb_acc": 37.5,
-          "piqa": 66.9,
-          "hellaswag": 48.2,
-          "winogrande": 52.4,
-          "arc_e": 65.1,
-          "arc_c": 34.1,
-          "siqa": 40.1,
-          "boolq": 62.8,
-          "avg": 50.89
-        },
-        {
-          "model": "TTT",
-          "wiki_ppl": 24.17,
-          "lmb_ppl": 23.51,
-          "lmb_acc": 34.7,
-          "piqa": 67.3,
-          "hellaswag": 43.9,
-          "winogrande": 51.0,
-          "arc_e": 64.5,
-          "arc_c": 33.8,
-          "siqa": 40.2,
-          "boolq": 59.6,
-          "avg": 47.32
-        },
-        {
-          "model": "Miras (Memora)",
-          "wiki_ppl": 22.28,
-          "lmb_ppl": 22.31,
-          "lmb_acc": 38.2,
-          "piqa": 67.8,
-          "hellaswag": 49.3,
-          "winogrande": 53.3,
-          "arc_e": 63.6,
-          "arc_c": 36.1,
-          "siqa": 40.9,
-          "boolq": 63.0,
-          "avg": 51.53
-        },
-        {
-          "model": "DLA",
-          "wiki_ppl": 23.12,
-          "lmb_ppl": 22.09,
-          "lmb_acc": 36.1,
-          "piqa": 68.0,
-          "hellaswag": 47.9,
-          "winogrande": 52.7,
-          "arc_e": 65.8,
-          "arc_c": 34.6,
-          "siqa": 39.1,
-          "boolq": 59.6,
-          "avg": 50.48
+          "SWDE": 53.9,
+          "NQ": 19.1,
+          "DROP": 21.9,
+          "FDA": 35.5,
+          "SQUAD": 30.2,
+          "TQA": 56.4
         },
         {
           "model": "Titans",
-          "wiki_ppl": 20.08,
-          "lmb_ppl": 21.52,
-          "lmb_acc": 38.1,
-          "piqa": 69.1,
-          "hellaswag": 48.5,
-          "winogrande": 52.7,
-          "arc_e": 66.2,
-          "arc_c": 35.7,
-          "siqa": 40.3,
-          "boolq": 62.8,
-          "avg": 51.68
+          "SWDE": 60.8,
+          "NQ": 20.3,
+          "DROP": 22.0,
+          "FDA": 37.6,
+          "SQUAD": 31.8,
+          "TQA": 57.5
         },
         {
           "model": "Hope",
-          "wiki_ppl": 18.68,
-          "lmb_ppl": 20.07,
-          "lmb_acc": 38.8,
-          "piqa": 69.2,
-          "hellaswag": 49.1,
-          "winogrande": 53.6,
-          "arc_e": 66.8,
-          "arc_c": 36.1,
-          "siqa": 41.2,
-          "boolq": 63.4,
-          "avg": 52.28
+          "SWDE": 65.9,
+          "NQ": 21.2,
+          "DROP": 22.8,
+          "FDA": 41.9,
+          "SQUAD": 33.0,
+          "TQA": 57.7
         }
       ],
-      "1.3B_100B": [
+      "table_4_mad": [
         {
-          "model": "Transformer++",
-          "wiki_ppl": 17.92,
-          "lmb_ppl": 17.73,
-          "lmb_acc": 42.6,
-          "piqa": 71.4,
-          "hellaswag": 52.3,
-          "winogrande": 54.1,
-          "arc_e": 69.9,
-          "arc_c": 36.5,
-          "siqa": 41.8,
-          "boolq": 58.4,
-          "avg": 53.38
-        },
-        {
-          "model": "Samba*",
-          "wiki_ppl": 16.15,
-          "lmb_ppl": 13.21,
-          "lmb_acc": 45.2,
-          "piqa": 71.5,
-          "hellaswag": 53.8,
-          "winogrande": 55.8,
-          "arc_e": 69.1,
-          "arc_c": 36.7,
-          "siqa": 40.6,
-          "boolq": 63.0,
-          "avg": 54.46
-        },
-        {
-          "model": "RetNet",
-          "wiki_ppl": 18.91,
-          "lmb_ppl": 17.04,
-          "lmb_acc": 41.2,
-          "piqa": 71.3,
-          "hellaswag": 49.1,
-          "winogrande": 55.2,
-          "arc_e": 67.5,
-          "arc_c": 34.1,
-          "siqa": 41.4,
-          "boolq": 61.0,
-          "avg": 52.6
-        },
-        {
-          "model": "DeltaNet",
-          "wiki_ppl": 18.62,
-          "lmb_ppl": 17.1,
-          "lmb_acc": 41.6,
-          "piqa": 70.1,
-          "hellaswag": 49.4,
-          "winogrande": 52.7,
-          "arc_e": 67.6,
-          "arc_c": 35.2,
-          "siqa": 39.7,
-          "boolq": 54.8,
-          "avg": 51.39
+          "model": "Transformers",
+          "Compression": 49.4,
+          "ICR": 100.0,
+          "Fuzzy_ICR": 47.9,
+          "Selective_Copying": 96.2,
+          "Memorization": 83.7
         },
         {
           "model": "RWKV-7",
-          "wiki_ppl": 18.44,
-          "lmb_ppl": 15.96,
-          "lmb_acc": 46.7,
-          "piqa": 72.4,
-          "hellaswag": 54.9,
-          "winogrande": 57.5,
-          "arc_e": 71.6,
-          "arc_c": 38.2,
-          "siqa": 40.7,
-          "boolq": 60.4,
-          "avg": 55.3
+          "Compression": 45.1,
+          "ICR": 100.0,
+          "Fuzzy_ICR": 32.8,
+          "Selective_Copying": 95.6,
+          "Memorization": 82.2
         },
         {
           "model": "Comba",
-          "wiki_ppl": 18.16,
-          "lmb_ppl": 14.87,
-          "lmb_acc": 46.9,
-          "piqa": 73.1,
-          "hellaswag": 54.5,
-          "winogrande": 57.7,
-          "arc_e": 72.0,
-          "arc_c": 39.1,
-          "siqa": 40.2,
-          "boolq": 60.6,
-          "avg": 55.39
-        },
-        {
-          "model": "TTT",
-          "wiki_ppl": 18.42,
-          "lmb_ppl": 14.51,
-          "lmb_acc": 46.8,
-          "piqa": 72.9,
-          "hellaswag": 55.2,
-          "winogrande": 59.0,
-          "arc_e": 71.8,
-          "arc_c": 39.5,
-          "siqa": 39.8,
-          "boolq": 59.6,
-          "avg": 55.58
-        },
-        {
-          "model": "Miras (Memora)",
-          "wiki_ppl": 15.9,
-          "lmb_ppl": 12.04,
-          "lmb_acc": 48.7,
-          "piqa": 73.1,
-          "hellaswag": 56.0,
-          "winogrande": 57.4,
-          "arc_e": 71.5,
-          "arc_c": 37.9,
-          "siqa": 40.2,
-          "boolq": 61.3,
-          "avg": 55.76
-        },
-        {
-          "model": "DLA",
-          "wiki_ppl": 16.31,
-          "lmb_ppl": 12.29,
-          "lmb_acc": 44.5,
-          "piqa": 70.6,
-          "hellaswag": 53.9,
-          "winogrande": 54.2,
-          "arc_e": 69.6,
-          "arc_c": 36.0,
-          "siqa": 40.8,
-          "boolq": 60.2,
-          "avg": 53.72
+          "Compression": 46.3,
+          "ICR": 100.0,
+          "Fuzzy_ICR": 32.8,
+          "Selective_Copying": 96.4,
+          "Memorization": 82.9
         },
         {
           "model": "Titans",
-          "wiki_ppl": 15.6,
-          "lmb_ppl": 11.41,
-          "lmb_acc": 49.1,
-          "piqa": 73.1,
-          "hellaswag": 56.3,
-          "winogrande": 59.8,
-          "arc_e": 72.4,
-          "arc_c": 40.8,
-          "siqa": 42.1,
-          "boolq": 61.0,
-          "avg": 56.82
+          "Compression": 49.8,
+          "ICR": 100.0,
+          "Fuzzy_ICR": 50.0,
+          "Selective_Copying": 99.4,
+          "Memorization": 83.4
         },
         {
           "model": "Hope",
-          "wiki_ppl": 14.39,
-          "lmb_ppl": 10.08,
-          "lmb_acc": 51.0,
-          "piqa": 73.9,
-          "hellaswag": 57.5,
-          "winogrande": 61.2,
-          "arc_e": 73.8,
-          "arc_c": 42.7,
-          "siqa": 42.8,
-          "boolq": 61.4,
-          "avg": 58.04
+          "Compression": 51.2,
+          "ICR": 100.0,
+          "Fuzzy_ICR": 52.1,
+          "Selective_Copying": 99.7,
+          "Memorization": 85.2
         }
-      ]
-    },
-    "table_3_short_icr": [
-      {
-        "model": "Transformers",
-        "SWDE": 71.4,
-        "NQ": 22.0,
-        "DROP": 23.9,
-        "FDA": 67.3,
-        "SQUAD": 39.4,
-        "TQA": 59.1
-      },
-      {
-        "model": "RWKV-7",
-        "SWDE": 52.3,
-        "NQ": 17.8,
-        "DROP": 21.7,
-        "FDA": 32.8,
-        "SQUAD": 28.5,
-        "TQA": 56.2
-      },
-      {
-        "model": "Comba",
-        "SWDE": 53.9,
-        "NQ": 19.1,
-        "DROP": 21.9,
-        "FDA": 35.5,
-        "SQUAD": 30.2,
-        "TQA": 56.4
-      },
-      {
-        "model": "Titans",
-        "SWDE": 60.8,
-        "NQ": 20.3,
-        "DROP": 22.0,
-        "FDA": 37.6,
-        "SQUAD": 31.8,
-        "TQA": 57.5
-      },
-      {
-        "model": "Hope",
-        "SWDE": 65.9,
-        "NQ": 21.2,
-        "DROP": 22.8,
-        "FDA": 41.9,
-        "SQUAD": 33.0,
-        "TQA": 57.7
-      }
-    ],
-    "table_4_mad": [
-      {
-        "model": "Transformers",
-        "Compression": 49.4,
-        "ICR": 100.0,
-        "Fuzzy_ICR": 47.9,
-        "Selective_Copying": 96.2,
-        "Memorization": 83.7
-      },
-      {
-        "model": "RWKV-7",
-        "Compression": 45.1,
-        "ICR": 100.0,
-        "Fuzzy_ICR": 32.8,
-        "Selective_Copying": 95.6,
-        "Memorization": 82.2
-      },
-      {
-        "model": "Comba",
-        "Compression": 46.3,
-        "ICR": 100.0,
-        "Fuzzy_ICR": 32.8,
-        "Selective_Copying": 96.4,
-        "Memorization": 82.9
-      },
-      {
-        "model": "Titans",
-        "Compression": 49.8,
-        "ICR": 100.0,
-        "Fuzzy_ICR": 50.0,
-        "Selective_Copying": 99.4,
-        "Memorization": 83.4
-      },
-      {
-        "model": "Hope",
-        "Compression": 51.2,
-        "ICR": 100.0,
-        "Fuzzy_ICR": 52.1,
-        "Selective_Copying": 99.7,
-        "Memorization": 85.2
-      }
-    ],
-    "table_5_formal_languages": [
-      {
-        "model": "LSTM",
-        "parallel_training": false,
-        "Parity": [
-          100.0,
-          100.0
-        ],
-        "aa_star": [
-          100.0,
-          100.0
-        ],
-        "abab_star": [
-          100.0,
-          100.0
-        ],
-        "an_bn": [
-          100.0,
-          100.0
-        ],
-        "an_bn_cn": [
-          100.0,
-          100.0
-        ],
-        "Shuffle_2": [
-          100.0,
-          100.0
-        ]
-      },
-      {
-        "model": "Transformer",
-        "parallel_training": true,
-        "Parity": [
-          46.4,
-          0.0
-        ],
-        "aa_star": [
-          0.0,
-          0.0
-        ],
-        "abab_star": [
-          0.0,
-          0.0
-        ],
-        "an_bn": [
-          100.0,
-          100.0
-        ],
-        "an_bn_cn": [
-          100.0,
-          100.0
-        ],
-        "Shuffle_2": [
-          100.0,
-          100.0
-        ]
-      },
-      {
-        "model": "Linear",
-        "parallel_training": true,
-        "Parity": [
-          78.1,
-          0.0
-        ],
-        "aa_star": [
-          0.0,
-          0.0
-        ],
-        "abab_star": [
-          0.0,
-          0.0
-        ],
-        "an_bn": [
-          100.0,
-          100.0
-        ],
-        "an_bn_cn": [
-          100.0,
-          100.0
-        ],
-        "Shuffle_2": [
-          100.0,
-          100.0
-        ]
-      },
-      {
-        "model": "DeltaNet",
-        "parallel_training": true,
-        "Parity": [
-          98.2,
-          10.1
-        ],
-        "aa_star": [
-          0.0,
-          0.0
-        ],
-        "abab_star": [
-          0.0,
-          0.0
-        ],
-        "an_bn": [
-          100.0,
-          100.0
-        ],
-        "an_bn_cn": [
-          100.0,
-          100.0
-        ],
-        "Shuffle_2": [
-          100.0,
-          100.0
-        ]
-      },
-      {
-        "model": "SRWM",
-        "parallel_training": false,
-        "Parity": [
-          100.0,
-          100.0
-        ],
-        "aa_star": [
-          100.0,
-          100.0
-        ],
-        "abab_star": [
-          100.0,
-          100.0
-        ],
-        "an_bn": [
-          100.0,
-          100.0
-        ],
-        "an_bn_cn": [
-          100.0,
-          100.0
-        ],
-        "Shuffle_2": [
-          100.0,
-          100.0
-        ]
-      },
-      {
-        "model": "Hope",
-        "parallel_training": true,
-        "Parity": [
-          100.0,
-          100.0
-        ],
-        "aa_star": [
-          100.0,
-          100.0
-        ],
-        "abab_star": [
-          100.0,
-          100.0
-        ],
-        "an_bn": [
-          100.0,
-          100.0
-        ],
-        "an_bn_cn": [
-          100.0,
-          100.0
-        ],
-        "Shuffle_2": [
-          100.0,
-          100.0
-        ]
-      }
-    ],
-    "table_6_ablations": [
-      {
-        "variant": "Hope",
-        "lm_ppl": 12.24,
-        "reasoning_acc": 58.1
-      },
-      {
-        "variant": "w/o DGD",
-        "lm_ppl": 13.41,
-        "reasoning_acc": 56.5
-      },
-      {
-        "variant": "w/o Momentum",
-        "lm_ppl": 13.58,
-        "reasoning_acc": 56.9
-      },
-      {
-        "variant": "w/o weight decay",
-        "lm_ppl": 13.71,
-        "reasoning_acc": 57.2
-      },
-      {
-        "variant": "w/o CMS",
-        "lm_ppl": 13.04,
-        "reasoning_acc": 57.3
-      },
-      {
-        "variant": "w/o inner-projection k",
-        "lm_ppl": 13.77,
-        "reasoning_acc": 56.9
-      },
-      {
-        "variant": "w/o inner-projection v",
-        "lm_ppl": 13.9,
-        "reasoning_acc": 55.1
-      },
-      {
-        "variant": "w/o inner-projection q",
-        "lm_ppl": 12.19,
-        "reasoning_acc": 57.4
-      }
-    ],
-    "figures_spec": {
-      "Figure 4": {
-        "section": "4.4",
-        "page": 20,
-        "equation": "Eq. (53)",
-        "title": "Optimization of time-varying curvature function psi(r, theta) = r^2 + k*(r - theta + alpha*sin(omega*r))^2",
-        "initial_point": [
-          -3.5,
-          2.0
-        ],
-        "methods": [
-          "Standard Momentum",
-          "Delta Momentum"
-        ],
-        "key_finding": "Delta Momentum converges faster to (0, 0) via gradient-dependent adaptive decay."
-      },
-      "Figure 6": {
-        "section": "9.1",
-        "page": 33,
-        "title": "Class-Incremental Learning in Text Classification",
-        "backbones": [
-          "Llama-3-3B",
-          "Llama-3-8B"
-        ],
-        "continual_pretraining_tokens": "15B tokens",
-        "datasets": {
-          "CLINC": {
-            "in_scope_classes": 150,
-            "domains": 10,
-            "total_queries": 23700,
-            "in_scope": 22500,
-            "oos": 1200
-          },
-          "Banking": {
-            "classes": 77,
-            "total_examples": 3083,
-            "note": "heavily imbalanced"
-          },
-          "DBpedia": {
-            "classes": 70,
-            "total_examples": 340000,
-            "sampled_train": 10000,
-            "sampled_test": 1000
-          }
+      ],
+      "table_5_formal_languages": [
+        {
+          "model": "LSTM",
+          "parallel_training": false,
+          "Parity": [
+            100.0,
+            100.0
+          ],
+          "aa_star": [
+            100.0,
+            100.0
+          ],
+          "abab_star": [
+            100.0,
+            100.0
+          ],
+          "an_bn": [
+            100.0,
+            100.0
+          ],
+          "an_bn_cn": [
+            100.0,
+            100.0
+          ],
+          "Shuffle_2": [
+            100.0,
+            100.0
+          ]
         },
-        "baselines": [
-          "ICL",
-          "EWC (Kirkpatrick et al. 2017)",
-          "InCA (Momeni et al. 2025)",
-          "Hope (CMS)"
-        ],
-        "key_finding": "HOPE achieves the highest accuracy across CLINC, Banking, and DBpedia over ICL, EWC, and InCA."
-      },
-      "Figure 7": {
-        "section": "9.1",
-        "page": 34,
-        "title": "Effect of Memory Levels (1..4) and Lowest Frequency (512, 2K, 8K) on In-Context Learning",
-        "benchmarks": {
-          "MK-NIAH (RULER)": {
-            "metric": "Accuracy (higher is better)"
-          },
-          "LongHealth": {
-            "docs": 20,
-            "words_per_doc": "5.1K-6.8K",
-            "questions": 200,
-            "metric": "Accuracy (higher is better)"
-          },
-          "QASPER": {
-            "papers": 1600,
-            "qa_pairs": 5000,
-            "metric": "Perplexity (lower is better)"
-          }
+        {
+          "model": "Transformer",
+          "parallel_training": true,
+          "Parity": [
+            46.4,
+            0.0
+          ],
+          "aa_star": [
+            0.0,
+            0.0
+          ],
+          "abab_star": [
+            0.0,
+            0.0
+          ],
+          "an_bn": [
+            100.0,
+            100.0
+          ],
+          "an_bn_cn": [
+            100.0,
+            100.0
+          ],
+          "Shuffle_2": [
+            100.0,
+            100.0
+          ]
         },
-        "baselines": [
-          "ICL (1-level)",
-          "DuoAttention (Xiao et al. 2025)",
-          "Hope-Attention (2, 3, 4 levels)"
-        ],
-        "lowest_frequencies": [
-          512,
-          2048,
-          8192
-        ],
-        "key_finding": "More CMS levels improve ICL & long-context; Lowest Frequency = 2K offers optimal accuracy/speed tradeoff."
-      },
-      "Figure 8": {
-        "section": "9.1",
-        "page": 35,
-        "title": "Continual Translation of a Novel Language (CTNL) — MTOB (Kalamang) & Manchu -> English",
-        "metric": "ChrF (x-axis: Manchu -> English, y-axis: Kalamang -> English)",
-        "setups": [
-          "Single-Language Baseline (Red points)",
-          "Sequential Continual Learning (Blue points)"
-        ],
-        "models": [
-          "ICL",
-          "Hope-1",
-          "Hope-2",
-          "Hope-3"
-        ],
-        "key_finding": "ICL suffers severe catastrophic forgetting in sequential setup; Hope-3 almost recovers single-language performance."
-      },
-      "Figure 9": {
-        "section": "9.2",
-        "page": 35,
-        "title": "BABILong Benchmark up to 10M Context Length",
-        "models_zero_shot": [
-          "GPT-4",
-          "GPT-4o-mini",
-          "Llama-3-8B",
-          "Llama-3-8B + RAG"
-        ],
-        "models_finetuned": [
-          "RMT",
-          "ARMT",
-          "Titans",
-          "Hope"
-        ],
-        "context_range": "0K -> 10M tokens",
-        "key_finding": "Large zero-shot models fail around 128K-256K; Titans/ARMT drop past 1M; Hope maintains strong performance up to 10M via CMS."
-      },
-      "Figure 10": {
-        "section": "9.6",
-        "page": 39,
-        "title": "Effect of Context Usage on Model Perplexity",
-        "key_finding": "HOPE perplexity decreases monotonically as more context length is provided, confirming effective memory management."
-      },
-      "Figure 11": {
-        "section": "9.7",
-        "page": 39,
-        "title": "ViT Train and Test Loss on ImageNet-21K (11M images, 10,450 classes)",
-        "scales": {
-          "ViT-24M": {
-            "patch_size": 16,
-            "mlp_dim": 1536
-          },
-          "ViT-86M": {
-            "patch_size": 16,
-            "mlp_dim": 3072
-          }
+        {
+          "model": "Linear",
+          "parallel_training": true,
+          "Parity": [
+            78.1,
+            0.0
+          ],
+          "aa_star": [
+            0.0,
+            0.0
+          ],
+          "abab_star": [
+            0.0,
+            0.0
+          ],
+          "an_bn": [
+            100.0,
+            100.0
+          ],
+          "an_bn_cn": [
+            100.0,
+            100.0
+          ],
+          "Shuffle_2": [
+            100.0,
+            100.0
+          ]
         },
-        "optimizers": [
-          "AdamW",
-          "Muon",
-          "M3"
-        ],
-        "key_finding": "M3 achieves the lowest train and test loss compared to both AdamW and Muon across both ViT scales."
-      },
-      "Figure 12": {
-        "section": "9.7",
-        "page": 39,
-        "title": "Training Time Efficiency of Optimizers on 140M and 1.3B Transformer Language Models",
-        "scales": [
-          "140M",
-          "1.3B"
-        ],
-        "optimizers": [
-          "Muon",
-          "AdaMuon",
-          "M3"
-        ],
-        "key_finding": "M3 is slightly slower than Muon due to multi-scale momentum states, and achieves on-par efficiency with AdaMuon."
+        {
+          "model": "DeltaNet",
+          "parallel_training": true,
+          "Parity": [
+            98.2,
+            10.1
+          ],
+          "aa_star": [
+            0.0,
+            0.0
+          ],
+          "abab_star": [
+            0.0,
+            0.0
+          ],
+          "an_bn": [
+            100.0,
+            100.0
+          ],
+          "an_bn_cn": [
+            100.0,
+            100.0
+          ],
+          "Shuffle_2": [
+            100.0,
+            100.0
+          ]
+        },
+        {
+          "model": "SRWM",
+          "parallel_training": false,
+          "Parity": [
+            100.0,
+            100.0
+          ],
+          "aa_star": [
+            100.0,
+            100.0
+          ],
+          "abab_star": [
+            100.0,
+            100.0
+          ],
+          "an_bn": [
+            100.0,
+            100.0
+          ],
+          "an_bn_cn": [
+            100.0,
+            100.0
+          ],
+          "Shuffle_2": [
+            100.0,
+            100.0
+          ]
+        },
+        {
+          "model": "Hope",
+          "parallel_training": true,
+          "Parity": [
+            100.0,
+            100.0
+          ],
+          "aa_star": [
+            100.0,
+            100.0
+          ],
+          "abab_star": [
+            100.0,
+            100.0
+          ],
+          "an_bn": [
+            100.0,
+            100.0
+          ],
+          "an_bn_cn": [
+            100.0,
+            100.0
+          ],
+          "Shuffle_2": [
+            100.0,
+            100.0
+          ]
+        }
+      ],
+      "table_6_ablations": [
+        {
+          "variant": "Hope",
+          "lm_ppl": 12.24,
+          "reasoning_acc": 58.1
+        },
+        {
+          "variant": "w/o DGD",
+          "lm_ppl": 13.41,
+          "reasoning_acc": 56.5
+        },
+        {
+          "variant": "w/o Momentum",
+          "lm_ppl": 13.58,
+          "reasoning_acc": 56.9
+        },
+        {
+          "variant": "w/o weight decay",
+          "lm_ppl": 13.71,
+          "reasoning_acc": 57.2
+        },
+        {
+          "variant": "w/o CMS",
+          "lm_ppl": 13.04,
+          "reasoning_acc": 57.3
+        },
+        {
+          "variant": "w/o inner-projection k",
+          "lm_ppl": 13.77,
+          "reasoning_acc": 56.9
+        },
+        {
+          "variant": "w/o inner-projection v",
+          "lm_ppl": 13.9,
+          "reasoning_acc": 55.1
+        },
+        {
+          "variant": "w/o inner-projection q",
+          "lm_ppl": 12.19,
+          "reasoning_acc": 57.4
+        }
+      ],
+      "figures_spec": {
+        "Figure 4": {
+          "section": "4.4",
+          "page": 20,
+          "equation": "Eq. (53)",
+          "title": "Optimization of time-varying curvature function psi(r, theta) = r^2 + k*(r - theta + alpha*sin(omega*r))^2",
+          "initial_point": [
+            -3.5,
+            2.0
+          ],
+          "methods": [
+            "Standard Momentum",
+            "Delta Momentum"
+          ],
+          "key_finding": "Delta Momentum converges faster to (0, 0) via gradient-dependent adaptive decay."
+        },
+        "Figure 6": {
+          "section": "9.1",
+          "page": 33,
+          "title": "Class-Incremental Learning in Text Classification",
+          "backbones": [
+            "Llama-3-3B",
+            "Llama-3-8B"
+          ],
+          "continual_pretraining_tokens": "15B tokens",
+          "datasets": {
+            "CLINC": {
+              "in_scope_classes": 150,
+              "domains": 10,
+              "total_queries": 23700,
+              "in_scope": 22500,
+              "oos": 1200
+            },
+            "Banking": {
+              "classes": 77,
+              "total_examples": 3083,
+              "note": "heavily imbalanced"
+            },
+            "DBpedia": {
+              "classes": 70,
+              "total_examples": 340000,
+              "sampled_train": 10000,
+              "sampled_test": 1000
+            }
+          },
+          "baselines": [
+            "ICL",
+            "EWC (Kirkpatrick et al. 2017)",
+            "InCA (Momeni et al. 2025)",
+            "Hope (CMS)"
+          ],
+          "key_finding": "HOPE achieves the highest accuracy across CLINC, Banking, and DBpedia over ICL, EWC, and InCA."
+        },
+        "Figure 7": {
+          "section": "9.1",
+          "page": 34,
+          "title": "Effect of Memory Levels (1..4) and Lowest Frequency (512, 2K, 8K) on In-Context Learning",
+          "benchmarks": {
+            "MK-NIAH (RULER)": {
+              "metric": "Accuracy (higher is better)"
+            },
+            "LongHealth": {
+              "docs": 20,
+              "words_per_doc": "5.1K-6.8K",
+              "questions": 200,
+              "metric": "Accuracy (higher is better)"
+            },
+            "QASPER": {
+              "papers": 1600,
+              "qa_pairs": 5000,
+              "metric": "Perplexity (lower is better)"
+            }
+          },
+          "baselines": [
+            "ICL (1-level)",
+            "DuoAttention (Xiao et al. 2025)",
+            "Hope-Attention (2, 3, 4 levels)"
+          ],
+          "lowest_frequencies": [
+            512,
+            2048,
+            8192
+          ],
+          "key_finding": "More CMS levels improve ICL & long-context; Lowest Frequency = 2K offers optimal accuracy/speed tradeoff."
+        },
+        "Figure 8": {
+          "section": "9.1",
+          "page": 35,
+          "title": "Continual Translation of a Novel Language (CTNL) — MTOB (Kalamang) & Manchu -> English",
+          "metric": "ChrF (x-axis: Manchu -> English, y-axis: Kalamang -> English)",
+          "setups": [
+            "Single-Language Baseline (Red points)",
+            "Sequential Continual Learning (Blue points)"
+          ],
+          "models": [
+            "ICL",
+            "Hope-1",
+            "Hope-2",
+            "Hope-3"
+          ],
+          "key_finding": "ICL suffers severe catastrophic forgetting in sequential setup; Hope-3 almost recovers single-language performance."
+        },
+        "Figure 9": {
+          "section": "9.2",
+          "page": 35,
+          "title": "BABILong Benchmark up to 10M Context Length",
+          "models_zero_shot": [
+            "GPT-4",
+            "GPT-4o-mini",
+            "Llama-3-8B",
+            "Llama-3-8B + RAG"
+          ],
+          "models_finetuned": [
+            "RMT",
+            "ARMT",
+            "Titans",
+            "Hope"
+          ],
+          "context_range": "0K -> 10M tokens",
+          "key_finding": "Large zero-shot models fail around 128K-256K; Titans/ARMT drop past 1M; Hope maintains strong performance up to 10M via CMS."
+        },
+        "Figure 10": {
+          "section": "9.6",
+          "page": 39,
+          "title": "Effect of Context Usage on Model Perplexity",
+          "key_finding": "HOPE perplexity decreases monotonically as more context length is provided, confirming effective memory management."
+        },
+        "Figure 11": {
+          "section": "9.7",
+          "page": 39,
+          "title": "ViT Train and Test Loss on ImageNet-21K (11M images, 10,450 classes)",
+          "scales": {
+            "ViT-24M": {
+              "patch_size": 16,
+              "mlp_dim": 1536
+            },
+            "ViT-86M": {
+              "patch_size": 16,
+              "mlp_dim": 3072
+            }
+          },
+          "optimizers": [
+            "AdamW",
+            "Muon",
+            "M3"
+          ],
+          "key_finding": "M3 achieves the lowest train and test loss compared to both AdamW and Muon across both ViT scales."
+        },
+        "Figure 12": {
+          "section": "9.7",
+          "page": 39,
+          "title": "Training Time Efficiency of Optimizers on 140M and 1.3B Transformer Language Models",
+          "scales": [
+            "140M",
+            "1.3B"
+          ],
+          "optimizers": [
+            "Muon",
+            "AdaMuon",
+            "M3"
+          ],
+          "key_finding": "M3 is slightly slower than Muon due to multi-scale momentum states, and achieves on-par efficiency with AdaMuon."
+        }
       }
     }
   },
@@ -1130,7 +3255,7 @@
           "url": "https://huggingface.co/datasets/Salesforce/wikitext"
         }
       ],
-      "cpu_prep_seconds": 19.15,
+      "cpu_prep_seconds": 36.77,
       "tokens_packed": {
         "train_tokens": 110289,
         "holdout_tokens": 11640,
@@ -1141,11 +3266,11 @@
         "params": 14459336,
         "steps": 160,
         "init_holdout_ppl": 51672.577,
-        "final_holdout_ppl": 385.74,
-        "best_holdout_ppl": 385.74,
+        "final_holdout_ppl": 376.281,
+        "best_holdout_ppl": 376.281,
         "init_wikitext2_ppl": 51817.008,
-        "final_wikitext2_ppl": 3456.148,
-        "gpu_tokens_per_sec": 489.7,
+        "final_wikitext2_ppl": 3405.804,
+        "gpu_tokens_per_sec": 1006.5,
         "latest_checkpoint": "checkpoints/small_gpu/hope_lm_real_latest.pt",
         "best_checkpoint": "checkpoints/small_gpu/hope_lm_real_best.pt",
         "history": [
@@ -1154,32 +3279,32 @@
             "train_loss": 7.0253,
             "holdout_ppl": 1025.772,
             "wikitext2_val_ppl": 6397.7,
-            "gpu_tokens_per_sec": 792.1,
-            "elapsed_sec": 38.78
+            "gpu_tokens_per_sec": 1027.3,
+            "elapsed_sec": 29.9
           },
           {
             "step": 80,
             "train_loss": 6.6215,
             "holdout_ppl": 690.099,
             "wikitext2_val_ppl": 4580.728,
-            "gpu_tokens_per_sec": 601.4,
-            "elapsed_sec": 102.15
+            "gpu_tokens_per_sec": 1029.0,
+            "elapsed_sec": 59.71
           },
           {
             "step": 120,
-            "train_loss": 6.3484,
-            "holdout_ppl": 526.124,
-            "wikitext2_val_ppl": 4093.77,
-            "gpu_tokens_per_sec": 522.1,
-            "elapsed_sec": 176.53
+            "train_loss": 6.3396,
+            "holdout_ppl": 509.878,
+            "wikitext2_val_ppl": 3931.867,
+            "gpu_tokens_per_sec": 1044.1,
+            "elapsed_sec": 88.27
           },
           {
             "step": 160,
-            "train_loss": 5.4709,
-            "holdout_ppl": 385.74,
-            "wikitext2_val_ppl": 3456.148,
-            "gpu_tokens_per_sec": 506.2,
-            "elapsed_sec": 242.74
+            "train_loss": 5.4685,
+            "holdout_ppl": 376.281,
+            "wikitext2_val_ppl": 3405.804,
+            "gpu_tokens_per_sec": 1043.5,
+            "elapsed_sec": 117.75
           }
         ]
       },
@@ -1188,9 +3313,9 @@
           "model": "hope",
           "params": 14459336,
           "steps": 160,
-          "holdout_ppl": 385.74,
-          "wikitext2_val_ppl": 3456.148,
-          "gpu_tokens_per_sec": 489.7
+          "holdout_ppl": 376.281,
+          "wikitext2_val_ppl": 3405.804,
+          "gpu_tokens_per_sec": 1006.5
         },
         {
           "model": "transformer",
@@ -1198,7 +3323,7 @@
           "steps": 160,
           "holdout_ppl": 492.719,
           "wikitext2_val_ppl": 3360.437,
-          "gpu_tokens_per_sec": 19817.7
+          "gpu_tokens_per_sec": 25296.4
         },
         {
           "model": "titans",
@@ -1206,7 +3331,7 @@
           "steps": 100,
           "holdout_ppl": 386.047,
           "wikitext2_val_ppl": 3135.789,
-          "gpu_tokens_per_sec": 2252.4
+          "gpu_tokens_per_sec": 4648.7
         },
         {
           "model": "deltanet",
@@ -1214,7 +3339,7 @@
           "steps": 100,
           "holdout_ppl": 592.51,
           "wikitext2_val_ppl": 3666.301,
-          "gpu_tokens_per_sec": 766.7
+          "gpu_tokens_per_sec": 2127.2
         },
         {
           "model": "linear",
@@ -1222,7 +3347,7 @@
           "steps": 100,
           "holdout_ppl": 840.839,
           "wikitext2_val_ppl": 4913.39,
-          "gpu_tokens_per_sec": 1246.7
+          "gpu_tokens_per_sec": 3271.8
         }
       ],
       "paper_table_2_reference": {
@@ -1543,25 +3668,27 @@
     "live_checkpoint_action": {
       "checkpoint_loaded": "checkpoints/small_gpu/hope_lm_real_best.pt",
       "trained_step": 160,
-      "saved_holdout_ppl": 385.74,
-      "reloaded_wikitext2_sample_ppl": 3724.698,
-      "generation_tokens_per_sec": 6.7,
+      "saved_holdout_ppl": 376.281,
+      "reloaded_wikitext2_sample_ppl": 3632.168,
+      "generation_tokens_per_sec": 15.5,
       "generations": [
         {
           "prompt": "Once upon a time, there was a little",
-          "generated_continuation": "girl.\n\nThe little girl was so happy. She was a time, \"It was a girl was so happy.\n\nThe little girl was very"
+          "generated_continuation": "girl.\n\nThe little girl was so happy. She was a time, \"It was a girl was so happy.\n\nThe little girl was a"
         },
         {
           "prompt": "In machine learning, neural networks learn to",
-          "generated_continuation": "the sky.\n\nThe little girl was a time, \"It was a big day.\n\nThe little girl was a time, \"It was a"
+          "generated_continuation": "the sky.\n\nThe little girl was a time, \"It was a big day.\n\nThe little girl was so excited to be a big."
         },
         {
           "prompt": "The scientist discovered a new method for",
-          "generated_continuation": "the sky.\n\nOne day, \"The little girl was a time. She was a big, \"It was a girl was so happy."
+          "generated_continuation": "the sky.\n\n-The little girl was a time, \"It was a big day.\n\nThe little girl was so happy. She was a"
         }
       ]
     },
     "real_context_ppl_fig10": {
+      "data_origin": "measured_run",
+      "preset": "small_gpu",
       "dataset": {
         "hf_id": "Salesforce/wikitext",
         "config": "wikitext-2-raw-v1",
@@ -1569,25 +3696,117 @@
         "paper_role": "WikiText Language Modeling Perplexity (Table 2)",
         "url": "https://huggingface.co/datasets/Salesforce/wikitext"
       },
+      "real_wikitext2_ppl_by_context": {
+        "hope": {
+          "ctx=32": 3611.838,
+          "ctx=64": 3818.676,
+          "ctx=128": 4168.715,
+          "ctx=256": 5203.791
+        },
+        "transformer": {
+          "ctx=32": 3240.295,
+          "ctx=64": 3682.22,
+          "ctx=128": 3629.247,
+          "ctx=256": 2015.717
+        }
+      },
+      "stability_diagnostics": {
+        "hope": {
+          "is_stable": true,
+          "max_to_min_ppl_ratio": 1.441,
+          "bootstrap_ci95_by_context": {
+            "ctx=32": {
+              "mean": 4811.6119,
+              "std": 4149.9364,
+              "ci95_low": 2932.723,
+              "ci95_high": 7323.4062,
+              "n": 12
+            },
+            "ctx=64": {
+              "mean": 6835.477,
+              "std": 8760.3296,
+              "ci95_low": 2926.7971,
+              "ci95_high": 12043.3511,
+              "n": 12
+            },
+            "ctx=128": {
+              "mean": 6489.0749,
+              "std": 4454.5522,
+              "ci95_low": 4059.1534,
+              "ci95_high": 9048.653,
+              "n": 12
+            },
+            "ctx=256": {
+              "mean": 10059.4795,
+              "std": 12661.1657,
+              "ci95_low": 4225.2081,
+              "ci95_high": 17898.023,
+              "n": 12
+            }
+          }
+        },
+        "transformer": {
+          "is_stable": true,
+          "max_to_min_ppl_ratio": 1.827,
+          "bootstrap_ci95_by_context": {
+            "ctx=32": {
+              "mean": 4956.8053,
+              "std": 5331.2638,
+              "ci95_low": 2639.4628,
+              "ci95_high": 8404.2705,
+              "n": 12
+            },
+            "ctx=64": {
+              "mean": 8492.9716,
+              "std": 12441.0721,
+              "ci95_low": 2814.99,
+              "ci95_high": 15984.246,
+              "n": 12
+            },
+            "ctx=128": {
+              "mean": 6491.2151,
+              "std": 4501.2995,
+              "ci95_low": 3803.1108,
+              "ci95_high": 8746.0658,
+              "n": 12
+            },
+            "ctx=256": {
+              "mean": 3301.1363,
+              "std": 3196.0343,
+              "ci95_low": 1739.7663,
+              "ci95_high": 5153.383,
+              "n": 12
+            }
+          }
+        }
+      },
+      "cpu_paired_tests": {
+        "hope_vs_transformer_nll_at_max_ctx": {
+          "n": 12,
+          "mean_diff": 0.9484,
+          "ci95_diff_low": 0.711,
+          "ci95_diff_high": 1.1738,
+          "t_stat": 7.6404,
+          "p_value_perm": 0.001,
+          "cohens_d": 2.2056,
+          "significant_at_0_05": true
+        }
+      },
+      "paper_reference_only": {
+        "data_origin": "paper_reference_verbatim",
+        "source": "arXiv:2512.24695v1 Figure 10",
+        "spec": {
+          "section": "9.6",
+          "page": 39,
+          "title": "Effect of Context Usage on Model Perplexity",
+          "key_finding": "HOPE perplexity decreases monotonically as more context length is provided, confirming effective memory management."
+        }
+      },
       "paper_reference": {
         "section": "9.6",
         "page": 39,
         "title": "Effect of Context Usage on Model Perplexity",
         "key_finding": "HOPE perplexity decreases monotonically as more context length is provided, confirming effective memory management."
-      },
-      "real_wikitext2_ppl_by_context": {
-        "hope": {
-          "ctx=32": 3572.22,
-          "ctx=64": 3880.642,
-          "ctx=128": 4190.595,
-          "ctx=256": 84496.408
-        },
-        "transformer": {
-          "ctx=32": 3240.295,
-          "ctx=64": 3682.221,
-          "ctx=128": 3629.246,
-          "ctx=256": 2015.717
-        }
       }
     },
     "real_ablations_table6": [
@@ -1689,12 +3908,12 @@
           "memory_levels": 2,
           "mode": "Hope-Attention (2-level CMS)",
           "lowest_freq_chunk": 64,
-          "avg_qasper_perplexity": 20.111,
+          "avg_qasper_perplexity": 20.1115,
           "per_paper_perplexity": [
-            15.902,
-            19.7374,
-            27.5838,
-            17.221
+            15.9032,
+            19.7361,
+            27.5858,
+            17.2208
           ],
           "avg_tokens_per_paper": 484.8
         },
@@ -1704,10 +3923,10 @@
           "lowest_freq_chunk": 64,
           "avg_qasper_perplexity": 20.1128,
           "per_paper_perplexity": [
-            15.9038,
-            19.7367,
-            27.5893,
-            17.2214
+            15.9045,
+            19.7354,
+            27.5894,
+            17.2222
           ],
           "avg_tokens_per_paper": 484.8
         },
@@ -1715,12 +3934,12 @@
           "memory_levels": 4,
           "mode": "Hope-Attention (4-level CMS)",
           "lowest_freq_chunk": 64,
-          "avg_qasper_perplexity": 20.1114,
+          "avg_qasper_perplexity": 20.1125,
           "per_paper_perplexity": [
-            15.9025,
-            19.7342,
-            27.589,
-            17.2199
+            15.9036,
+            19.7369,
+            27.5897,
+            17.2196
           ],
           "avg_tokens_per_paper": 484.8
         },
@@ -1728,12 +3947,12 @@
           "memory_levels": 2,
           "mode": "Hope-Attention (2-level CMS)",
           "lowest_freq_chunk": 128,
-          "avg_qasper_perplexity": 20.1083,
+          "avg_qasper_perplexity": 20.1097,
           "per_paper_perplexity": [
-            15.9007,
-            19.7345,
-            27.5793,
-            17.2187
+            15.9009,
+            19.7361,
+            27.5821,
+            17.2197
           ],
           "avg_tokens_per_paper": 484.8
         },
@@ -1741,12 +3960,12 @@
           "memory_levels": 3,
           "mode": "Hope-Attention (3-level CMS)",
           "lowest_freq_chunk": 128,
-          "avg_qasper_perplexity": 20.1095,
+          "avg_qasper_perplexity": 20.1101,
           "per_paper_perplexity": [
             15.9026,
-            19.7351,
-            27.5815,
-            17.2188
+            19.737,
+            27.5827,
+            17.218
           ],
           "avg_tokens_per_paper": 484.8
         },
@@ -1754,51 +3973,51 @@
           "memory_levels": 4,
           "mode": "Hope-Attention (4-level CMS)",
           "lowest_freq_chunk": 128,
-          "avg_qasper_perplexity": 20.1102,
+          "avg_qasper_perplexity": 20.1101,
           "per_paper_perplexity": [
-            15.9017,
-            19.7356,
-            27.5856,
-            17.2179
+            15.9025,
+            19.7347,
+            27.5844,
+            17.2191
           ],
           "avg_tokens_per_paper": 484.8
         },
         {
           "memory_levels": 2,
           "mode": "Hope-Attention (2-level CMS)",
-          "lowest_freq_chunk": 256,
-          "avg_qasper_perplexity": 20.108,
-          "per_paper_perplexity": [
-            15.9004,
-            19.7349,
-            27.579,
-            17.2175
-          ],
-          "avg_tokens_per_paper": 484.8
-        },
-        {
-          "memory_levels": 3,
-          "mode": "Hope-Attention (3-level CMS)",
-          "lowest_freq_chunk": 256,
-          "avg_qasper_perplexity": 20.1084,
-          "per_paper_perplexity": [
-            15.8998,
-            19.7359,
-            27.5812,
-            17.2168
-          ],
-          "avg_tokens_per_paper": 484.8
-        },
-        {
-          "memory_levels": 4,
-          "mode": "Hope-Attention (4-level CMS)",
           "lowest_freq_chunk": 256,
           "avg_qasper_perplexity": 20.1082,
           "per_paper_perplexity": [
-            15.9008,
-            19.7343,
-            27.5808,
-            17.2167
+            15.9012,
+            19.7345,
+            27.5807,
+            17.2166
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 3,
+          "mode": "Hope-Attention (3-level CMS)",
+          "lowest_freq_chunk": 256,
+          "avg_qasper_perplexity": 20.1092,
+          "per_paper_perplexity": [
+            15.9007,
+            19.7373,
+            27.5815,
+            17.2174
+          ],
+          "avg_tokens_per_paper": 484.8
+        },
+        {
+          "memory_levels": 4,
+          "mode": "Hope-Attention (4-level CMS)",
+          "lowest_freq_chunk": 256,
+          "avg_qasper_perplexity": 20.1083,
+          "per_paper_perplexity": [
+            15.9,
+            19.734,
+            27.5823,
+            17.217
           ],
           "avg_tokens_per_paper": 484.8
         }
@@ -1919,6 +4138,8 @@
       }
     },
     "real_dbpedia_cl_fig6": {
+      "data_origin": "measured_run",
+      "preset": "small_gpu",
       "dataset": {
         "hf_id": "fancyzhx/dbpedia_14",
         "config": "default",
@@ -1941,7 +4162,76 @@
             33.33,
             26.79
           ],
-          "final_acc_pct": 26.79
+          "task_acc_matrix": [
+            [
+              93.75
+            ],
+            [
+              81.25,
+              100.0
+            ],
+            [
+              0.0,
+              100.0,
+              81.25
+            ],
+            [
+              0.0,
+              0.0,
+              93.75,
+              93.75
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              93.75,
+              100.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              100.0,
+              100.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              100.0,
+              87.5
+            ]
+          ],
+          "final_acc_pct": 26.79,
+          "forgetting_metrics": {
+            "num_tasks": 7,
+            "final_avg_task_acc_pct": 26.79,
+            "avg_forgetting_pct": 80.21,
+            "max_forgetting_pct": 100.0,
+            "bwt_pct": -78.12,
+            "retention_pct": 17.58,
+            "per_task_final_acc_pct": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              100.0,
+              87.5
+            ],
+            "per_task_forgetting_pct": [
+              93.75,
+              100.0,
+              93.75,
+              93.75,
+              100.0,
+              0.0
+            ]
+          }
         },
         "EWC": {
           "task_acc_curve": [
@@ -1953,7 +4243,76 @@
             16.67,
             15.18
           ],
-          "final_acc_pct": 15.18
+          "task_acc_matrix": [
+            [
+              93.75
+            ],
+            [
+              0.0,
+              100.0
+            ],
+            [
+              0.0,
+              0.0,
+              100.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              87.5
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              100.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              100.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              18.75,
+              87.5
+            ]
+          ],
+          "final_acc_pct": 15.18,
+          "forgetting_metrics": {
+            "num_tasks": 7,
+            "final_avg_task_acc_pct": 15.18,
+            "avg_forgetting_pct": 93.75,
+            "max_forgetting_pct": 100.0,
+            "bwt_pct": -93.75,
+            "retention_pct": 3.23,
+            "per_task_final_acc_pct": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              18.75,
+              87.5
+            ],
+            "per_task_forgetting_pct": [
+              93.75,
+              100.0,
+              100.0,
+              87.5,
+              100.0,
+              81.25
+            ]
+          }
         },
         "InCA": {
           "task_acc_curve": [
@@ -1965,7 +4324,76 @@
             82.29,
             75.89
           ],
-          "final_acc_pct": 75.89
+          "task_acc_matrix": [
+            [
+              100.0
+            ],
+            [
+              81.25,
+              87.5
+            ],
+            [
+              75.0,
+              87.5,
+              93.75
+            ],
+            [
+              75.0,
+              87.5,
+              93.75,
+              81.25
+            ],
+            [
+              75.0,
+              81.25,
+              93.75,
+              81.25,
+              93.75
+            ],
+            [
+              75.0,
+              68.75,
+              93.75,
+              81.25,
+              81.25,
+              93.75
+            ],
+            [
+              75.0,
+              62.5,
+              93.75,
+              81.25,
+              81.25,
+              93.75,
+              43.75
+            ]
+          ],
+          "final_acc_pct": 75.89,
+          "forgetting_metrics": {
+            "num_tasks": 7,
+            "final_avg_task_acc_pct": 75.89,
+            "avg_forgetting_pct": 10.42,
+            "max_forgetting_pct": 25.0,
+            "bwt_pct": -10.42,
+            "retention_pct": 88.64,
+            "per_task_final_acc_pct": [
+              75.0,
+              62.5,
+              93.75,
+              81.25,
+              81.25,
+              93.75,
+              43.75
+            ],
+            "per_task_forgetting_pct": [
+              25.0,
+              25.0,
+              0.0,
+              0.0,
+              12.5,
+              0.0
+            ]
+          }
         },
         "HOPE": {
           "task_acc_curve": [
@@ -1977,7 +4405,146 @@
             73.96,
             71.43
           ],
-          "final_acc_pct": 71.43
+          "task_acc_matrix": [
+            [
+              93.75
+            ],
+            [
+              81.25,
+              87.5
+            ],
+            [
+              75.0,
+              62.5,
+              93.75
+            ],
+            [
+              75.0,
+              56.25,
+              100.0,
+              87.5
+            ],
+            [
+              62.5,
+              50.0,
+              100.0,
+              68.75,
+              100.0
+            ],
+            [
+              62.5,
+              18.75,
+              100.0,
+              75.0,
+              87.5,
+              100.0
+            ],
+            [
+              62.5,
+              12.5,
+              87.5,
+              81.25,
+              81.25,
+              100.0,
+              75.0
+            ]
+          ],
+          "final_acc_pct": 71.43,
+          "forgetting_metrics": {
+            "num_tasks": 7,
+            "final_avg_task_acc_pct": 71.43,
+            "avg_forgetting_pct": 23.96,
+            "max_forgetting_pct": 75.0,
+            "bwt_pct": -22.92,
+            "retention_pct": 75.56,
+            "per_task_final_acc_pct": [
+              62.5,
+              12.5,
+              87.5,
+              81.25,
+              81.25,
+              100.0,
+              75.0
+            ],
+            "per_task_forgetting_pct": [
+              31.25,
+              75.0,
+              12.5,
+              6.25,
+              18.75,
+              0.0
+            ]
+          }
+        }
+      },
+      "cpu_statistical_tests": {
+        "hope_final_task_ci95": {
+          "mean": 71.4286,
+          "std": 28.3801,
+          "ci95_low": 50.8929,
+          "ci95_high": 88.3929,
+          "n": 7
+        },
+        "hope_vs_icl_final_tasks": {
+          "n": 7,
+          "mean_diff": 44.6429,
+          "ci95_diff_low": 14.2857,
+          "ci95_diff_high": 73.2143,
+          "t_stat": 2.7427,
+          "p_value_perm": 0.08396,
+          "cohens_d": 1.0367,
+          "significant_at_0_05": false
+        },
+        "hope_vs_ewc_final_tasks": {
+          "n": 7,
+          "mean_diff": 56.25,
+          "ci95_diff_low": 28.5714,
+          "ci95_diff_high": 81.25,
+          "t_stat": 3.734,
+          "p_value_perm": 0.03798,
+          "cohens_d": 1.4113,
+          "significant_at_0_05": true
+        }
+      },
+      "paper_reference_only": {
+        "data_origin": "paper_reference_verbatim",
+        "source": "arXiv:2512.24695v1 Figure 6",
+        "spec": {
+          "section": "9.1",
+          "page": 33,
+          "title": "Class-Incremental Learning in Text Classification",
+          "backbones": [
+            "Llama-3-3B",
+            "Llama-3-8B"
+          ],
+          "continual_pretraining_tokens": "15B tokens",
+          "datasets": {
+            "CLINC": {
+              "in_scope_classes": 150,
+              "domains": 10,
+              "total_queries": 23700,
+              "in_scope": 22500,
+              "oos": 1200
+            },
+            "Banking": {
+              "classes": 77,
+              "total_examples": 3083,
+              "note": "heavily imbalanced"
+            },
+            "DBpedia": {
+              "classes": 70,
+              "total_examples": 340000,
+              "sampled_train": 10000,
+              "sampled_test": 1000
+            }
+          },
+          "baselines": [
+            "ICL",
+            "EWC (Kirkpatrick et al. 2017)",
+            "InCA (Momeni et al. 2025)",
+            "Hope (CMS)"
+          ],
+          "key_finding": "HOPE achieves the highest accuracy across CLINC, Banking, and DBpedia over ICL, EWC, and InCA."
         }
       }
     },
@@ -2046,48 +4613,48 @@
       "section4_3_orthogonal_tasks_cpu": {
         "sgd_momentum": {
           "per_task_mse": [
-            18.644312,
-            18.131647,
-            4.080551,
-            0.405548
+            8.854752,
+            69.2332,
+            6.60736,
+            0.089936
           ],
-          "avg_all_tasks_mse": 10.315515
+          "avg_all_tasks_mse": 21.196312
         },
         "delta_gd": {
           "per_task_mse": [
-            0.000809,
-            0.003143,
-            0.001338,
-            0.007233
+            0.002535,
+            0.005594,
+            0.003492,
+            0.000378
           ],
-          "avg_all_tasks_mse": 0.003131
+          "avg_all_tasks_mse": 0.003
         },
         "delta_momentum": {
           "per_task_mse": [
-            0.044114,
-            0.1564,
-            0.04356,
-            0.032771
+            0.101134,
+            0.191225,
+            0.129534,
+            0.002219
           ],
-          "avg_all_tasks_mse": 0.069211
+          "avg_all_tasks_mse": 0.106028
         },
         "feature_map_momentum": {
           "per_task_mse": [
-            0.567884,
-            1.896065,
-            0.334314,
-            0.132852
+            0.903139,
+            3.264057,
+            0.837353,
+            0.010743
           ],
-          "avg_all_tasks_mse": 0.732779
+          "avg_all_tasks_mse": 1.253823
         },
         "dmgd": {
           "per_task_mse": [
-            0.000319,
-            0.000712,
-            0.000302,
-            0.001778
+            0.001008,
+            0.002448,
+            0.000785,
+            0.000111
           ],
-          "avg_all_tasks_mse": 0.000778
+          "avg_all_tasks_mse": 0.001088
         }
       },
       "figure11_vit_gpu": {
@@ -2113,28 +4680,28 @@
           "key_finding": "M3 achieves the lowest train and test loss compared to both AdamW and Muon across both ViT scales."
         },
         "adamw": {
-          "train_loss": 0.0102,
-          "test_loss": 0.0124,
+          "train_loss": 0.0107,
+          "test_loss": 0.0138,
           "test_acc_pct": 100.0,
           "train_loss_curve": [
-            1.1642,
-            0.3997,
-            0.1381,
-            0.0549,
-            0.028,
-            0.0177,
-            0.0129,
-            0.0102
+            1.2436,
+            0.4199,
+            0.1393,
+            0.0541,
+            0.0289,
+            0.0188,
+            0.0137,
+            0.0107
           ],
           "test_loss_curve": [
-            1.4005,
-            0.5016,
-            0.1602,
-            0.064,
-            0.033,
-            0.0213,
-            0.0155,
-            0.0124
+            1.5049,
+            0.536,
+            0.1919,
+            0.0799,
+            0.0407,
+            0.0254,
+            0.0181,
+            0.0138
           ]
         },
         "muon": {
@@ -2231,28 +4798,28 @@
         },
         "measured_real_timings": {
           "muon": {
-            "total_seconds": 2.16,
-            "ms_per_step": 108.002,
-            "tokens_per_sec": 7111.0,
+            "total_seconds": 2.5333,
+            "ms_per_step": 126.663,
+            "tokens_per_sec": 6063.3,
             "final_real_lm_loss": 8.2164,
             "params": 10913472,
             "relative_time_vs_muon": 1.0
           },
           "adamuon": {
-            "total_seconds": 4.4235,
-            "ms_per_step": 221.176,
-            "tokens_per_sec": 3472.4,
+            "total_seconds": 4.9461,
+            "ms_per_step": 247.306,
+            "tokens_per_sec": 3105.5,
             "final_real_lm_loss": 10.2127,
             "params": 10913472,
-            "relative_time_vs_muon": 2.048
+            "relative_time_vs_muon": 1.952
           },
           "m3": {
-            "total_seconds": 2.7997,
-            "ms_per_step": 139.984,
-            "tokens_per_sec": 5486.3,
+            "total_seconds": 3.6906,
+            "ms_per_step": 184.532,
+            "tokens_per_sec": 4161.9,
             "final_real_lm_loss": 10.1716,
             "params": 10913472,
-            "relative_time_vs_muon": 1.296
+            "relative_time_vs_muon": 1.457
           }
         }
       }
@@ -2367,12 +4934,12 @@
         },
         "hope": {
           "Parity": {
-            "Bin0": 62.76,
-            "Bin1": 58.28
+            "Bin0": 65.23,
+            "Bin1": 58.83
           },
           "aa_star": {
-            "Bin0": 100.0,
-            "Bin1": 92.5
+            "Bin0": 95.83,
+            "Bin1": 87.5
           },
           "abab_star": {
             "Bin0": 99.35,
@@ -2387,8 +4954,8 @@
             "Bin1": 90.0
           },
           "Shuffle_2": {
-            "Bin0": 89.97,
-            "Bin1": 60.7
+            "Bin0": 89.06,
+            "Bin1": 57.97
           }
         }
       },
@@ -2642,5 +5209,5 @@
       ]
     }
   },
-  "elapsed_seconds": 2181.37
+  "elapsed_seconds": 2336.16
 }

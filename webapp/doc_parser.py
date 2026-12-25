@@ -204,11 +204,14 @@ def _format_word_paragraph(
 
     is_caption = bool(re.match(r"^(?:hinh|bang|figure|fig\.?|table)\s+\d+", norm_line, re.I))
 
+    deep = re.fullmatch(r"heading\s*([4-6])",style_low)
+    if deep or (outline_lvl is not None and 3 <= outline_lvl <= 5):
+        return "#" * (int(deep[1]) if deep else outline_lvl+1) + " " + txt
     if outline_lvl == 0 or style_low.startswith("heading 1") or style_low in ("heading1", "title"):
         return f"# {txt}"
     if outline_lvl == 1 or style_low.startswith("heading 2") or style_low == "heading2":
         return f"## {txt}"
-    if (outline_lvl is not None and outline_lvl >= 2) or style_low.startswith("heading 3") or style_low == "heading3":
+    if (outline_lvl is not None and outline_lvl == 2) or style_low.startswith("heading 3") or style_low == "heading3":
         return f"### {txt}"
     if len(txt) <= 110 and re.match(r"^(?:CHUONG|PHAN|CHAPTER)\s+(?:\d+|[IVXLCDM]+)\b", norm_line, re.I):
         return f"# {txt}"
@@ -266,6 +269,12 @@ def _extract_docx_via_xml(fpath: Path) -> str:
                         style_map[sid] = nm_el.attrib.get(f"{w_ns}val", sid) or sid
             except Exception:
                 pass
+        images = {}
+        if "word/_rels/document.xml.rels" in names:
+            for rel in ET.fromstring(zf.read("word/_rels/document.xml.rels")):
+                target = rel.get("Target","")
+                if re.fullmatch(r"media/[\w. -]+",target) and "word/"+target in names:
+                    images[rel.get("Id")] = target
         footnotes_root = None
         if "word/footnotes.xml" in names:
             try:
@@ -288,7 +297,15 @@ def _extract_docx_via_xml(fpath: Path) -> str:
             for ch in list(node):
                 if ch.tag == txbx_tag:
                     continue
-                if ch.tag == t_tag and ch.text:
+                if ch.tag == w_ns+"drawing":
+                    for blip in ch.iter("{http://schemas.openxmlformats.org/drawingml/2006/main}blip"):
+                        rid=blip.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed")
+                        if rid in images:
+                            buf.append("〔Ảnh: "+images[rid]+"〕")
+                    continue
+                if ch.tag in (w_ns+"tab",w_ns+"br"):
+                    buf.append(" ")
+                elif ch.tag == t_tag and ch.text:
                     buf.append(ch.text)
                 else:
                     _walk_r(ch)
@@ -353,6 +370,8 @@ def _extract_docx_via_xml(fpath: Path) -> str:
                         except ValueError:
                             num_ilvl = 0
             style_name = style_map.get(style_id, style_id)
+            if re.match(r"^(toc\s*\d+|table of figures|table of authorities)$",style_name.strip(),re.I):
+                return
             all_bold = _is_paragraph_all_bold(p_el, p_pr)
             formatted = _format_word_paragraph(
                 txt,
@@ -362,6 +381,8 @@ def _extract_docx_via_xml(fpath: Path) -> str:
                 num_ilvl=num_ilvl,
             )
             if formatted:
+                if num_ilvl is not None and not formatted.startswith(("#","- ","• ")) and not re.match(r"^(?:Hình|Bảng|Figure|Table)\s+\d",formatted,re.I):
+                    formatted = "- " + formatted
                 parts.append(formatted)
         # Also extract any embedded textboxes/shapes (`w:txbxContent`) inside this paragraph
         for tb in p_el.iter(txbx_tag):
@@ -417,6 +438,8 @@ def _extract_docx_via_xml(fpath: Path) -> str:
                 _walk_container(child)
 
     _walk_container(body)
+    from webapp.report_structure import normalize_report
+    parts = normalize_report(parts)
 
     if footnotes_root is not None:
         fn_lines: List[str] = []
@@ -559,6 +582,9 @@ def extract_doc_text(fpath: Path) -> Tuple[str, List[str]]:
     if head_low.startswith((b"<html", b"<!doctype html", b"<?xml", b"<o:documentproperties")):
         return _strip_html(read_text_smart(fpath)), warnings
 
+    if raw.startswith(bytes.fromhex("d0cf11e0a1b11ae1")) and len(raw)<512:
+        return _extract_doc_binary_fallback(raw), ["Tệp OLE bị thiếu phần đầu. Chỉ khôi phục được văn bản thô."]
+
     # 4. Try LibreOffice or Windows MS Word COM for native OLE2 `.doc`
     txt = _extract_doc_via_soffice(fpath)
     if txt:
@@ -594,6 +620,7 @@ class ExtractionReport:
     failed_pages: List[int] = field(default_factory=list)
     status: str = "ready"  # "ready" | "partial" | "failed"
     extractor: str = "text"
+    layout: dict = field(default_factory=dict, repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -638,10 +665,16 @@ def extract_pdf_report(
     failed_pages: List[int] = []
     total_pages = 0
     extractor = "pypdf"
+    layout = {}
     fitz_doc = None
     try:
         import pymupdf  # type: ignore[import-not-found]
         fitz_doc = pymupdf.open(str(fpath))
+        try:
+            from webapp.layout_local import capture
+            layout = capture(fitz_doc)
+        except Exception as exc:
+            warnings.append(f"PDF layout unavailable: {type(exc).__name__}")
     except Exception:
         fitz_doc = None
 
@@ -737,7 +770,7 @@ def extract_pdf_report(
         ocr_pages=ocr_pages,
         failed_pages=failed_pages,
         status=status,
-        extractor=extractor,
+        extractor=extractor, layout=layout,
     )
 
 

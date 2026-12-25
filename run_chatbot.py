@@ -2,13 +2,20 @@
 Launcher for the Nested Learning Document Q&A Chatbot Website (Gemini / ChatGPT Style UI).
 
 Usage:
-    python run_chatbot.py
-    python run_chatbot.py --port 8080
+    py run_chatbot.py
+    py run_chatbot.py --port 8080
 """
 
 import argparse
 import os
 import sys
+import warnings
+
+warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore", category=SyntaxWarning)
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+os.environ.setdefault("MKL_NUM_THREADS", "4")
+
 import uvicorn
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -22,9 +29,18 @@ def main() -> None:
     args = parser.parse_args()
 
     # Enable 100% homegrown Struct-HOPE + Head 2 + Head 3 for live web UI while respecting explicit env overrides
-    os.environ.setdefault("EMBED_BACKEND", "struct_hope")
-    os.environ.setdefault("USE_HEAD2_STRUCTURE", "1")
-    os.environ.setdefault("USE_HEAD3_RERANK_REFUSAL", "1")
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent
+    ready = (root / "data/struct_hope_bin/bpe_8k_struct.json").is_file() and any(
+        (root / "checkpoints" / folder / "best.pt").is_file() for folder in ("struct_hope_sft", "struct_hope")
+    )
+    os.environ.setdefault("EMBED_BACKEND", "struct_hope" if ready else "hash")
+    for flag in ("USE_HEAD2_STRUCTURE", "USE_HEAD3_RERANK_REFUSAL"):
+        os.environ.setdefault(flag, "1" if ready else "0")
+    os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    if not ready:
+        print("Thiếu encoder Struct-HOPE. Mặc định dùng hash cục bộ và bộ học bố cục.")
 
     print("=" * 76)
     print("  NESTED LEARNING DOCUMENT Q&A CHATBOT (Gemini / ChatGPT Modern UI)")

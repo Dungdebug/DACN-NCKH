@@ -14,6 +14,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import difflib
+import json
+import math
+import os
+from pathlib import Path
+from collections import OrderedDict
 import re
 import threading
 import time
@@ -80,9 +85,7 @@ _SUBJECT_PREFIX_RE = re.compile(
 _SUBJECT_SUFFIX_RE = re.compile(
     r"\s*(?:là\s+gì|la\s+gi|là\s+như\s+thế\s+nào|như\s+thế\s+nào|nhu\s+the\s+nao|"
     r"gồm\s+những\s+(?:gì|mặt\s+nào|phần\s+nào|nội\s+dung\s+nào|yếu\s+tố\s+nào)|"
-    r"bao\s+gồm\s+những\s+gì|có\s+(?:những\s+)?gì|co\s+(?:nhung\s+)?gi|"
-    r"gồm\s+(?:những\s+)?gì|gom\s+(?:nhung\s+)?gi|nói\s+về\s+gì|noi\s+ve\s+gi|"
-    r"có\s+(?:những\s+)?(?:đặc\s+điểm|ưu\s+điểm|nhược\s+điểm|vai\s+trò|tác\s+dụng|ý\s+nghĩa|chức\s+năng)\s+(?:gì|nào)|"
+    r"bao\s+gồm\s+những\s+gì|có\s+(?:những\s+)?(?:đặc\s+điểm|ưu\s+điểm|nhược\s+điểm|vai\s+trò|tác\s+dụng|ý\s+nghĩa|chức\s+năng)\s+(?:gì|nào)|"
     r"được\s+(?:hiểu|định\s+nghĩa|chia|phân\s+loại)\s+như\s+thế\s+nào|có\s+nghĩa\s+là\s+gì|"
     r"ra\s+đời\s+(?:khi\s+nào|trong\s+điều\s+kiện\s+nào)|ở\s+đâu|khi\s+nào|tại\s+sao|vì\s+sao|"
     r"what\s+is|how\s+does|why\s+is)\b.*$",
@@ -106,92 +109,12 @@ class SectionMemoryNode:
     parent_section_id: Optional[str]
     section: str
     summary: str
-    vector: np.ndarray
+    vector: Optional[np.ndarray]
+    path: str = ''
     key_concepts: List[str] = field(default_factory=list)
     segment_ids: List[str] = field(default_factory=list)
     fact_cards: List[Dict[str, str]] = field(default_factory=list)
     updated_at: float = field(default_factory=time.time)
-
-
-_DOMAIN_KEYWORDS: Dict[str, Tuple[str, ...]] = {
-    "finance": (
-        "doanh thu", "loi nhuan", "tai chinh", "ebitda", "arr", "nrr", "churn", "ngan sach",
-        "chi phi", "co tuc", "bao cao tai chinh", "bien loi nhuan", "revenue", "profit",
-        "financial", "fiscal", "quarterly", "budget", "balance sheet", "cash flow", "margin",
-    ),
-    "legal": (
-        "dieu khoan", "hop dong", "quy dinh", "phap ly", "nghi dinh", "thong tu", "bo luat",
-        "vi pham", "che tai", "quyen va nghia vu", "luat", "contract", "clause", "regulation",
-        "statute", "compliance", "liability", "legal", "gdpr", "policy",
-    ),
-    "medical": (
-        "benh nhan", "chan doan", "dieu tri", "huyet ap", "tim mach", "lam sang", "lieu luong",
-        "y te", "benh vien", "trieu chung", "duoc pham", "patient", "diagnosis", "clinical",
-        "treatment", "hypertension", "dosage", "medical", "hospital", "therapy", "lvef",
-    ),
-    "tech_ai": (
-        "hoc may", "hoc sau", "mang no ron", "kien truc", "thuat toan", "co so du lieu",
-        "bao mat", "ma hoa", "giao thuc", "transformer", "embedding", "bm25", "rag",
-        "neural", "algorithm", "software", "protocol", "latency", "api", "jwt", "docker",
-    ),
-    "academic": (
-        "nghien cuu", "luan van", "khoa luan", "bao cao chuyen nganh", "tai lieu tham khao",
-        "thuc nghiem", "phuong phap nghien cuu", "chuong 1", "abstract", "methodology",
-        "experiment", "bibliography", "thesis", "dissertation", "university",
-    ),
-}
-
-_VERSION_YEAR_RE = re.compile(r"\b(202\d|2030)\b")
-_VERSION_QUARTER_RE = re.compile(r"\b(?:q|quy\s*)([1-4])\b", re.IGNORECASE)
-_VERSION_NUM_RE = re.compile(r"\b(?:v|version\s*)([1-9](?:\.\d+)?)\b", re.IGNORECASE)
-
-
-def _infer_doc_domain_and_versions(doc_name: str, text_sample: str) -> Tuple[str, List[str]]:
-    """Lightweight deterministic classifier for SA-CMS Level-3 domain & version/period tags."""
-    name_norm = _strip_accents((doc_name or "").lower())
-    sample_norm = _strip_accents((text_sample or "")[:3000].lower())
-    combined = f"{name_norm} {sample_norm}"
-
-    best_domain = "general"
-    best_score = 0
-    for domain, cues in _DOMAIN_KEYWORDS.items():
-        score = 0
-        for cue in cues:
-            if len(cue) <= 4:
-                pat = r"\b" + re.escape(cue) + r"\b"
-                in_name = bool(re.search(pat, name_norm))
-                in_body = bool(re.search(pat, sample_norm))
-            else:
-                in_name = cue in name_norm
-                in_body = cue in sample_norm
-            if in_name:
-                score += 2
-            elif in_body:
-                score += 1
-        if score > best_score:
-            best_score = score
-            best_domain = domain
-    if best_score < 2:
-        best_domain = "general"
-
-    versions: List[str] = []
-    seen: set = set()
-    for m in _VERSION_YEAR_RE.findall(combined):
-        if m not in seen:
-            seen.add(m)
-            versions.append(m)
-    for m in _VERSION_QUARTER_RE.findall(combined):
-        tag = f"Q{m}"
-        if tag not in seen:
-            seen.add(tag)
-            versions.append(tag)
-    for m in _VERSION_NUM_RE.findall(combined):
-        tag = f"v{m}"
-        if tag not in seen:
-            seen.add(tag)
-            versions.append(tag)
-
-    return best_domain, versions[:8]
 
 
 @dataclass
@@ -209,8 +132,6 @@ class DocumentMemoryNode:
     section_relations: List[str] = field(default_factory=list)
     section_ids: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
-    domain_tag: str = "general"
-    version_tags: List[str] = field(default_factory=list)
     last_accessed: float = field(default_factory=time.time)
 
 
@@ -267,14 +188,7 @@ class QueryUnderstanding:
         entities = cls.extract_entities(q)
 
         is_compare = any(kw in norm_q for kw in ("so sanh", "khac nhau", "giong nhau", "compare", "vs", "versus", "hon gi"))
-        is_overview = any(
-            kw in norm_q
-            for kw in (
-                "tong quan", "tom tat", "tat ca", "toan bo", "noi dung",
-                "co gi", "co nhung gi", "gom gi", "noi ve gi",
-                "overview", "summarize", "summary",
-            )
-        )
+        is_overview = any(kw in norm_q for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "overview", "summarize", "summary"))
         is_section_list = any(
             kw in norm_q
             for kw in (
@@ -601,6 +515,14 @@ class MultiTimescaleMemory:
         # Keyed by doc_id -> DocumentMemoryNode
         self._documents: Dict[str, DocumentMemoryNode] = {}
         # Keyed by doc_id -> latest version delta dict (Level-3 Version-Delta Memory)
+        self._hot = OrderedDict()
+        path = Path(__file__).with_name("memory_weights.json")
+        self._ranker = None
+        if path.is_file() and os.getenv("CMS_LOCAL_RANKER", "1") == "1":
+            w = json.loads(path.read_text(encoding="utf8"))["weights"]
+            if len(w) == 5 and all(math.isfinite(v) for v in w):
+                self._ranker = w
+        self._rebuilds = 0
         self._version_deltas: Dict[str, Dict[str, Any]] = {}
 
     @property
@@ -945,7 +867,7 @@ class MultiTimescaleMemory:
     ) -> None:
         """Builds Level-2 (Section) and Level-3 (Document) memory nodes for one document."""
         with self._lock:
-            self.remove_document(doc_id)
+            self.remove_document(doc_id, keep_delta=bool(chunks))
             if not chunks:
                 return
 
@@ -984,7 +906,8 @@ class MultiTimescaleMemory:
                 if any(k in norm_sec for k in ("ket luan", "conclusion", "discussion", "tong ket")):
                     conclusions = summary
 
-                vec = embed_text_local(f"{sec}. {summary}", dim=384)
+                path = getattr(ch_list[0], "section_path", None) or sec
+                vec = embed_text_local(f"{path}. {summary}", dim=384)
                 fact_cards = self._extract_fact_cards(sec, [c.text for c in ch_list], max_cards=10)
                 self._sections[(doc_id, sec)] = SectionMemoryNode(
                     doc_id=doc_id,
@@ -993,7 +916,7 @@ class MultiTimescaleMemory:
                     parent_section_id=parent_sec_id,
                     section=sec,
                     summary=summary,
-                    vector=vec,
+                    vector=vec, path=path,
                     key_concepts=key_concepts,
                     segment_ids=[c.chunk_id for c in ch_list],
                     fact_cards=fact_cards,
@@ -1003,11 +926,6 @@ class MultiTimescaleMemory:
                 k for k, _ in sorted(all_term_counts.items(), key=lambda x: -x[1])[:12]
             ]
             doc_summary = " | ".join(sec_summaries[:4])[:500]
-            text_sample = " ".join(
-                (getattr(ch, "section", "") + " " + getattr(ch, "text", ""))
-                for ch in chunks[:6]
-            )[:3200]
-            domain_tag, version_tags = _infer_doc_domain_and_versions(doc_name, text_sample)
             self._documents[doc_id] = DocumentMemoryNode(
                 doc_id=doc_id,
                 doc_name=doc_name,
@@ -1017,38 +935,55 @@ class MultiTimescaleMemory:
                 main_topics=list(sec_groups.keys())[:8],
                 objectives_scope=objectives_scope or (sec_summaries[0] if sec_summaries else ""),
                 conclusions=conclusions or (sec_summaries[-1] if sec_summaries else ""),
-                section_relations=sec_relations[:20],
+                section_relations=sec_relations,
                 section_ids=sec_ids,
                 warnings=list(warnings or []),
-                domain_tag=domain_tag,
-                version_tags=version_tags,
             )
-            self._evict_if_needed()
+            self._touch(doc_id)
 
-    def get_document_node(self, doc_id: str) -> Optional[DocumentMemoryNode]:
+    def remove_document(self, doc_id: str, *, keep_delta: bool = False) -> None:
         with self._lock:
-            return self._documents.get(doc_id)
-
-    def remove_document(self, doc_id: str) -> None:
-        with self._lock:
-            drop_keys = [k for k in self._sections if k[0] == doc_id]
-            for k in drop_keys:
-                self._sections.pop(k, None)
+            for key in [k for k in self._sections if k[0] == doc_id]:
+                del self._sections[key]
             self._documents.pop(doc_id, None)
+            self._hot.pop(doc_id, None)
+            if not keep_delta:
+                self._version_deltas.pop(doc_id, None)
 
     def clear(self) -> None:
         with self._lock:
             self._sections.clear()
             self._documents.clear()
+            self._version_deltas.clear()
+            self._hot.clear()
+            self._rebuilds = 0
 
-    def _evict_if_needed(self) -> None:
-        if len(self._documents) <= self.max_cached_docs:
-            return
-        by_age = sorted(self._documents.values(), key=lambda d: d.last_accessed)
-        excess = len(self._documents) - self.max_cached_docs
-        for d in by_age[:excess]:
-            if not d.doc_id.startswith("builtin_"):
-                self.remove_document(d.doc_id)
+    def _touch(self, did):
+        """Evict only reproducible L2 embeddings. Caller holds the memory lock."""
+        self._hot[did] = None
+        self._hot.move_to_end(did)
+        self._documents[did].last_accessed = time.time()
+        while len(self._hot) > self.max_cached_docs:
+            old, _ = self._hot.popitem(last=False)
+            for (owner, _), node in self._sections.items():
+                if owner == old:
+                    node.vector = None
+
+    def _vector(self, node, *, promote=False):
+        if promote:
+            self._touch(node.doc_id)
+        if node.vector is not None:
+            return node.vector
+        self._rebuilds += 1
+        vec = embed_text_local(f"{node.path or node.section}. {node.summary}", dim=384)
+        if node.doc_id in self._hot:
+            node.vector = vec
+        return vec
+
+    @staticmethod
+    def _pool(scores, decay):
+        # Keep at most three distinct pieces of evidence. Invariant to input order.
+        return sum(v * decay**i for i,v in enumerate(sorted(scores, reverse=True)[:3]))
 
     # ------------------------------------------------------------------
     # Bottom-Up Multi-Timescale Routing: Đoạn (L1) -> Mục (L2) -> Tài liệu (L3)
@@ -1072,25 +1007,28 @@ class MultiTimescaleMemory:
         q_toks = set(_tokenize_simple(query))
         ep_map = episodic_boosts or {}
 
-        sec_l1_agg: Dict[Tuple[str, str], float] = {}
+        grouped = {}
         for sc, ch in chunk_candidates:
-            key = (ch.doc_id, ch.section)
-            prev = sec_l1_agg.get(key, 0.0)
-            sec_l1_agg[key] = max(prev, sc) + 0.25 * min(prev, sc)
+            if ch.doc_id not in allowed_doc_ids or not np.isfinite(sc) or sc <= 0:
+                continue
+            group = grouped.setdefault((ch.doc_id, ch.section), {})
+            cid = getattr(ch, "chunk_id", None) or ch.text
+            group[cid] = max(float(sc), group.get(cid, 0.0))
+        sec_l1_agg = {k:self._pool(g.values(),0.25) for k,g in grouped.items()}
 
         sec_scores: Dict[Tuple[str, str], float] = {}
-        sec_id_to_key: Dict[str, Tuple[str, str]] = {}
+        sec_id_to_key: Dict[Tuple[str,str], Tuple[str, str]] = {}
         with self._lock:
             for key, node in self._sections.items():
                 if node.doc_id in allowed_doc_ids:
-                    sec_id_to_key[node.section_id] = key
+                    sec_id_to_key[(node.doc_id,node.section_id)] = key
 
             for key, l1_sc in sec_l1_agg.items():
                 node = self._sections.get(key)
                 if node is None or node.doc_id not in allowed_doc_ids:
                     continue
-                cos = max(0.0, float(np.dot(q_vec, node.vector)))
-                sec_toks = set(_tokenize_simple(node.section))
+                cos = max(0.0, float(np.dot(q_vec, self._vector(node, promote=True))))
+                sec_toks = set(_tokenize_simple(node.path or node.section))
                 title_overlap = (len(q_toks & sec_toks) / max(1, len(q_toks))) if (q_toks and sec_toks) else 0.0
                 concept_overlap = (
                     len(q_toks & set(node.key_concepts)) / max(1, len(q_toks))
@@ -1107,16 +1045,23 @@ class MultiTimescaleMemory:
             prop_updates: Dict[Tuple[str, str], float] = {}
             for key, s_sc in list(sec_scores.items()):
                 node = self._sections.get(key)
-                if node and node.parent_section_id and node.parent_section_id in sec_id_to_key:
-                    p_key = sec_id_to_key[node.parent_section_id]
-                    prop_updates[p_key] = max(prop_updates.get(p_key, 0.0), s_sc * 0.25)
-            for p_key, bonus in prop_updates.items():
-                sec_scores[p_key] = round(sec_scores.get(p_key, 0.0) + bonus, 4)
+                visited = {key}
+                for depth in range(1, 7):
+                    if not node or not node.parent_section_id:
+                        break
+                    parent = sec_id_to_key.get((node.doc_id,node.parent_section_id))
+                    if not parent or parent in visited:
+                        break
+                    visited.add(parent)
+                    prop_updates[parent] = max(prop_updates.get(parent,0), s_sc * 0.25**depth)
+                    node = self._sections.get(parent)
+            for parent, bonus in prop_updates.items():
+                sec_scores[parent] = round(sec_scores.get(parent, 0.0) + bonus, 4)
 
-            doc_l2_agg: Dict[str, float] = {}
-            for (did, _), s_sc in sec_scores.items():
-                prev = doc_l2_agg.get(did, 0.0)
-                doc_l2_agg[did] = max(prev, s_sc) + 0.20 * min(prev, s_sc)
+            doc_groups = {}
+            for (did, _), score in sec_scores.items():
+                doc_groups.setdefault(did, []).append(score)
+            doc_l2_agg = {did:self._pool(vals,0.20) for did,vals in doc_groups.items()}
 
             doc_scores: Dict[str, float] = {}
             for did, l2_sc in doc_l2_agg.items():
@@ -1162,7 +1107,7 @@ class MultiTimescaleMemory:
             for (did, sec), node in self._sections.items():
                 if did not in allowed_doc_ids:
                     continue
-                cos = max(0.0, float(np.dot(q_vec, node.vector)))
+                cos = max(0.0, float(np.dot(q_vec, self._vector(node))))
                 # Check structured Fact-Cards first (highest fidelity)
                 for fc in node.fact_cards:
                     ftoks = set(_tokenize_simple(f"{sec} {fc['text']}"))
@@ -1211,10 +1156,23 @@ class MultiTimescaleMemory:
                     ))
 
         candidates.sort(key=lambda x: x[0], reverse=True)
+        if self._ranker and candidates:
+            # Reorder only already eligible items and never introduce new evidence.
+            from src.unified_encoder.model import extract_pair_lexical_features
+            reranked = []
+            for base, item in candidates[:32]:
+                features = extract_pair_lexical_features(query,item["text"])
+                z = self._ranker[0] + sum(w*x for w,x in zip(self._ranker[1:],features))
+                relevance = 1/(1+math.exp(-max(-30,min(30,z))))
+                item["lexical_relevance"] = round(relevance,4)
+                score = 0.85*base + 0.15*relevance
+                item["score"] = round(score,4)
+                reranked.append((score,item))
+            candidates = sorted(reranked,key=lambda v:v[0],reverse=True) + candidates[32:]
         out: List[Dict[str, Any]] = []
-        seen_sig: Set[str] = set()
+        seen_sig = set()
         for _, item in candidates:
-            sig = _strip_accents(item["text"].lower())[:80]
+            sig = (item["source"], item["text"].casefold())
             if sig in seen_sig:
                 continue
             seen_sig.add(sig)
@@ -1249,6 +1207,10 @@ class MultiTimescaleMemory:
             return {
                 "level2_sections": len(self._sections),
                 "level2_fact_cards": sum(len(n.fact_cards) for n in self._sections.values()),
+                "local_ranker": self._ranker is not None,
+                "hot_documents": len(self._hot),
+                "cold_documents": len(self._documents)-len(self._hot),
+                "vector_rebuilds": self._rebuilds,
                 "level3_documents": len(self._documents),
                 "level3_deltas": len(self._version_deltas),
             }

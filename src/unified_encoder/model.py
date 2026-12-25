@@ -1,25 +1,20 @@
 """
-Unified Zero-LLM Homegrown Multi-Task Heads (v3.0 — 5 Trained Heads) built on frozen from-scratch
-`Struct-HOPE` + `embed_text_local`.
+Unified Zero-LLM Homegrown Multi-Task Heads (v2.0) built on frozen from-scratch `Struct-HOPE` + `embed_text_local`.
 
 Provenance (100% Homegrown — ZERO External Pretrained AI Models):
   - Frozen Backbone: `checkpoints/struct_hope_sft/best.pt` (from-scratch 15.16M Struct-HOPE)
-    fused with deterministic `webapp.vector_store.embed_text_local(dim=384)` -> 384-d vector
-    plus per-token `[B, T, 384]` Struct-HOPE hidden states.
+    fused with deterministic `webapp.vector_store.embed_text_local(dim=384)` -> 384-d vector.
   - Custom Trained Heads (PyTorch, this module):
-      * Head 1 v3 (`ContrastiveProjectionHead`): residual MLP (`LN -> 384 -> 768 -> GELU -> Drop -> 384`)
-        projecting frozen 384-d vectors into a symmetric contrastive retrieval space `[B, 384]` (L2-norm).
+      * Head 1 (`ContrastiveProjectionHead`): residual MLP projecting frozen 384-d vectors
+        into a symmetric contrastive retrieval space `[B, 384] -> [B, 384]` (L2-normalized).
       * Head 2 (`StructureClassifierHead`): 6-class document line structure classifier
         combining raw frozen 384-d embedding + 12 deterministic layout/surface features -> `[B, 6]`.
-      * Head 3 v3 (`SentenceRefusalHead`): bi-encoder interaction & refusal verification head
-        over Head-1 projected `[u, v, |u - v|, u * v, lex_4]` (`1540 -> 384 -> 96 -> 2`)
+      * Head 3 v2 (`SentenceRefusalHead`): bi-encoder interaction & refusal verification head
+        over Head-1 projected `[u, v, |u - v|, u * v, lex_4]` (`[B, 1540]`) -> `[relevance_logit, answerable_logit]`
         with separate validation-calibrated temperatures `[T_rel, T_ans]`.
-      * Head 4 v3 (`DocRouterHead`): coarse-to-fine SA-CMS Level-3 document router over
-        `[u * d_max, |u - d_max|, u * d_mean, cos_max, cos_mean, doc_lex_6]` (`1160 -> 256 -> 64 -> 1`)
+      * Head 4 (`DocRouterHead`): coarse-to-fine SA-CMS Level-3 document router over
+        `[u * d_max, |u - d_max|, u * d_mean, cos_max, cos_mean, doc_lex_6]` (`[B, 1160]`) -> `[B]`
         with validation-calibrated temperature scaling.
-      * Head 5 (`AnswerSpanHead`): extractive sub-span pointer over frozen Struct-HOPE token states
-        `[B, T, 384]` conditioned on Head-1 query vector `[B, 384]` (`1536 -> 256 -> ResConv1d(k=3) -> 2`)
-        producing pad-masked `(start_logits, end_logits)` with calibrated temperature.
 """
 
 from __future__ import annotations
@@ -65,7 +60,6 @@ DEFAULT_PROVENANCE: Dict[str, Any] = {
         "structure_classifier",
         "sentence_refusal_gate",
         "doc_router",
-        "answer_span_extractor",
     ],
 }
 
@@ -388,10 +382,10 @@ def extract_doc_router_features(
 
 class ContrastiveProjectionHead(nn.Module):
     """
-    Head 1 v3: Symmetric Contrastive Retrieval Projection Head.
+    Head 1: Symmetric Contrastive Retrieval Projection Head.
 
     Projects frozen 384-d homegrown vectors into a high-separation contrastive retrieval space:
-      h = Linear(384, 768) -> GELU -> Dropout(0.10) -> Linear(768, 384) applied to LayerNorm(x)
+      h = Linear(384, 512) -> GELU -> Dropout(0.10) -> Linear(512, 384) applied to LayerNorm(x)
       z = F.normalize(x + clamp(res_scale, 0, 2) * h, p=2, dim=-1, eps=1e-12)
     Exact zero vectors (blank strings) remain zero vectors.
     """
@@ -399,7 +393,7 @@ class ContrastiveProjectionHead(nn.Module):
     def __init__(
         self,
         embed_dim: int = EMBED_DIM,
-        hidden_dim: int = 768,
+        hidden_dim: int = 512,
         dropout: float = 0.10,
     ) -> None:
         super().__init__()
@@ -516,8 +510,8 @@ class SentenceRefusalHead(nn.Module):
         self,
         embed_dim: int = EMBED_DIM,
         lex_dim: int = PAIR_LEXICAL_FEATURE_DIM,
-        hidden_dim: int = 384,
-        bottleneck_dim: int = 96,
+        hidden_dim: int = 256,
+        bottleneck_dim: int = 64,
         dropout: float = 0.2,
     ) -> None:
         super().__init__()
@@ -613,7 +607,7 @@ class DocRouterHead(nn.Module):
         self,
         embed_dim: int = EMBED_DIM,
         doc_lex_dim: int = DOC_ROUTER_LEX_DIM,
-        hidden_dim: int = 256,
+        hidden_dim: int = 192,
         bottleneck_dim: int = 64,
         dropout: float = 0.15,
     ) -> None:
@@ -692,175 +686,13 @@ class DocRouterHead(nn.Module):
         return torch.sigmoid(self.forward(u, d_max, d_mean, doc_lex, apply_temperature=True))
 
 
-class AnswerSpanHead(nn.Module):
-    """
-    Head 5: Extractive Sub-Span Pointer over Frozen `Struct-HOPE` Token Hidden States.
-
-    Inputs:
-      - token_hidden: Tensor[B, T, 384] (L2-normalized per-token hidden states from `encode_token_hidden_states`)
-      - token_mask:   Tensor[B, T]      (1.0 on real tokens, 0.0 on `<PAD>`)
-      - query_vec:    Tensor[B, 384]    (Head-1 projected query embedding)
-    Feature interaction:
-      u = query_vec.unsqueeze(1).expand_as(token_hidden)
-      x = cat([h, u, h * u, |h - u|], dim=-1) -> [B, T, 1536]
-    Architecture:
-      h1 = Dropout(GELU(LayerNorm(Linear(1536, 256)(x)))) * mask
-      h2 = LayerNorm(h1 + GELU(Conv1d(256, 256, k=3, pad=1)(h1.T).T))
-      logits = Linear(256, 2)(h2) -> start_logits [B, T], end_logits [B, T]
-      Pad positions (`token_mask <= 0.5`) are masked with `-1e4`.
-    Calibration:
-      - Learnable scalar `temperature` parameter (clamped to `[0.1, 10.0]`) calibrated on Val.
-    """
-
-    def __init__(
-        self,
-        embed_dim: int = EMBED_DIM,
-        hidden_dim: int = 256,
-        dropout: float = 0.15,
-    ) -> None:
-        super().__init__()
-        self.embed_dim = int(embed_dim)
-        self.input_dim = self.embed_dim * 4  # 1536
-        self.hidden_dim = int(hidden_dim)
-        self.dropout_p = float(dropout)
-
-        self.proj = nn.Sequential(
-            nn.Linear(self.input_dim, self.hidden_dim),
-            nn.LayerNorm(self.hidden_dim),
-            nn.GELU(),
-            nn.Dropout(self.dropout_p),
-        )
-        self.conv = nn.Conv1d(self.hidden_dim, self.hidden_dim, kernel_size=3, padding=1)
-        self.conv_ln = nn.LayerNorm(self.hidden_dim)
-        self.out = nn.Linear(self.hidden_dim, 2)
-        self.temperature = nn.Parameter(torch.ones(1, dtype=torch.float32))
-
-    def effective_temperature(self) -> torch.Tensor:
-        return self.temperature.clamp(min=0.1, max=10.0)
-
-    def forward(
-        self,
-        token_hidden: torch.Tensor,
-        token_mask: torch.Tensor,
-        query_vec: torch.Tensor,
-        *,
-        apply_temperature: bool = False,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        if token_hidden.ndim != 3 or token_hidden.shape[2] != self.embed_dim:
-            raise ValueError(
-                f"Expected token_hidden shape [B, T, {self.embed_dim}], got {tuple(token_hidden.shape)}"
-            )
-        bsz, seq_len, _ = token_hidden.shape
-        if token_mask.ndim != 2 or token_mask.shape != (bsz, seq_len):
-            raise ValueError(
-                f"Expected token_mask shape {(bsz, seq_len)}, got {tuple(token_mask.shape)}"
-            )
-        if query_vec.ndim != 2 or query_vec.shape != (bsz, self.embed_dim):
-            raise ValueError(
-                f"Expected query_vec shape {(bsz, self.embed_dim)}, got {tuple(query_vec.shape)}"
-            )
-
-        u = query_vec.unsqueeze(1).expand_as(token_hidden)  # [B, T, 384]
-        x = torch.cat(
-            [token_hidden, u, token_hidden * u, torch.abs(token_hidden - u)],
-            dim=-1,
-        )  # [B, T, 1536]
-        h1 = self.proj(x)  # [B, T, 256]
-        # Zero pad positions BEFORE Conv1d so pad tokens cannot bleed into boundary real tokens
-        real_mask = (token_mask > 0.5).to(dtype=h1.dtype).unsqueeze(-1)  # [B, T, 1]
-        h1 = h1 * real_mask
-        c_out = F.gelu(self.conv(h1.transpose(1, 2)).transpose(1, 2))  # [B, T, 256]
-        h2 = self.conv_ln(h1 + c_out)  # [B, T, 256]
-        logits = self.out(h2)  # [B, T, 2]
-        if apply_temperature:
-            logits = logits / self.effective_temperature()
-
-        pad_mask = token_mask <= 0.5  # [B, T]
-        start_logits = logits[:, :, 0].masked_fill(pad_mask, -1e4)  # [B, T]
-        end_logits = logits[:, :, 1].masked_fill(pad_mask, -1e4)  # [B, T]
-        return start_logits, end_logits
-
-
-def decode_answer_span_from_logits(
-    text: str,
-    char_spans: Sequence[Tuple[int, int]],
-    start_logits: Union[np.ndarray, Sequence[float]],
-    end_logits: Union[np.ndarray, Sequence[float]],
-    max_span_tokens: int = 24,
-) -> Tuple[str, float, int, int]:
-    """
-    Decode the highest-probability valid extractive sub-span `0 <= s <= e < min(L, s + max_span_tokens)`
-    maximizing `log_p_start[s] + log_p_end[e]`, returning `(verbatim_span, confidence, best_s, best_e)`.
-
-    Applies gentle word-boundary alignment so subword BPE boundaries never chop a word in half,
-    while guaranteeing `verbatim_span in text`.
-    """
-    real_len = len(char_spans)
-    if not text or real_len == 0:
-        return "", 0.0, 0, 0
-
-    s_arr = np.asarray(start_logits[:real_len], dtype=np.float64)
-    e_arr = np.asarray(end_logits[:real_len], dtype=np.float64)
-    if s_arr.size == 0 or e_arr.size == 0 or not (np.isfinite(s_arr).all() and np.isfinite(e_arr).all()):
-        return "", 0.0, 0, 0
-
-    s_shift = s_arr - np.max(s_arr)
-    log_ps = s_shift - np.log(np.sum(np.exp(s_shift)) + 1e-12)
-    e_shift = e_arr - np.max(e_arr)
-    log_pe = e_shift - np.log(np.sum(np.exp(e_shift)) + 1e-12)
-    ps = np.exp(log_ps)
-    pe = np.exp(log_pe)
-
-    max_len = max(1, int(max_span_tokens))
-    scores = log_ps[:, None] + log_pe[None, :]  # [L, L]
-    idx = np.arange(real_len)
-    valid = (idx[None, :] >= idx[:, None]) & (idx[None, :] < idx[:, None] + max_len)
-
-    starts_c = np.asarray([sp[0] for sp in char_spans], dtype=np.int64)
-    ends_c = np.asarray([sp[1] for sp in char_spans], dtype=np.int64)
-    valid &= ends_c[None, :] > starts_c[:, None]
-
-    if not np.any(valid):
-        return "", 0.0, 0, 0
-
-    masked_scores = np.where(valid, scores, -1e18)
-    flat_best = int(np.argmax(masked_scores))
-    best_s, best_e = divmod(flat_best, real_len)
-    conf = float(math.sqrt(max(0.0, float(ps[best_s] * pe[best_e]))))
-
-    slen = len(text)
-    c_start = max(0, min(int(char_spans[best_s][0]), slen))
-    c_end = max(c_start, min(int(char_spans[best_e][1]), slen))
-
-    while c_start < c_end and text[c_start].isspace():
-        c_start += 1
-    while c_end > c_start and text[c_end - 1].isspace():
-        c_end -= 1
-
-    # Gentle word-boundary alignment so BPE tokens never split a word in half
-    steps = 0
-    while c_start > 0 and c_start < slen and text[c_start].isalnum() and text[c_start - 1].isalnum() and steps < 24:
-        c_start -= 1
-        steps += 1
-    steps = 0
-    while 0 < c_end < slen and text[c_end - 1].isalnum() and text[c_end].isalnum() and steps < 24:
-        c_end += 1
-        steps += 1
-    if 0 < c_end < slen and text[c_end - 1].isdigit() and text[c_end] == "%":
-        c_end += 1
-
-    span = text[c_start:c_end].strip()
-    return span, conf, int(best_s), int(best_e)
-
-
 class UnifiedZeroLLMHeads(nn.Module):
     """
-    Container module packaging all 5 Homegrown AI v3.0 trained heads:
-      - Head 1 v3: `ContrastiveProjectionHead` (384 -> 768 -> 384)
-      - Head 2:    `StructureClassifierHead` (396 -> 128 -> 6)
-      - Head 3 v3: `SentenceRefusalHead` (1540 -> 384 -> 96 -> 2)
-      - Head 4 v3: `DocRouterHead` (1160 -> 256 -> 64 -> 1)
-      - Head 5:    `AnswerSpanHead` (1536 -> 256 -> ResConv1d(3) -> 2)
+    Container module packaging all 4 Homegrown AI v2.0 trained heads:
+      - Head 1: `ContrastiveProjectionHead`
+      - Head 2: `StructureClassifierHead`
+      - Head 3 v2: `SentenceRefusalHead`
+      - Head 4: `DocRouterHead`
     along with calibrated thresholds, label maps, config, and strict provenance metadata.
     """
 
@@ -871,18 +703,16 @@ class UnifiedZeroLLMHeads(nn.Module):
         layout_dim: int = LAYOUT_FEATURE_DIM,
         lex_dim: int = PAIR_LEXICAL_FEATURE_DIM,
         doc_lex_dim: int = DOC_ROUTER_LEX_DIM,
-        contrastive_hidden_dim: int = 768,
+        contrastive_hidden_dim: int = 512,
         contrastive_dropout: float = 0.10,
         structure_hidden_dim: int = 128,
         structure_dropout: float = 0.15,
-        refusal_hidden_dim: int = 384,
-        refusal_bottleneck_dim: int = 96,
+        refusal_hidden_dim: int = 256,
+        refusal_bottleneck_dim: int = 64,
         refusal_dropout: float = 0.2,
-        doc_router_hidden_dim: int = 256,
+        doc_router_hidden_dim: int = 192,
         doc_router_bottleneck_dim: int = 64,
         doc_router_dropout: float = 0.15,
-        answer_span_hidden_dim: int = 256,
-        answer_span_dropout: float = 0.15,
         relevance_threshold: float = 0.5,
         refusal_threshold: float = 0.5,
         provenance: Optional[Dict[str, Any]] = None,
@@ -903,8 +733,6 @@ class UnifiedZeroLLMHeads(nn.Module):
             "doc_router_hidden_dim": int(doc_router_hidden_dim),
             "doc_router_bottleneck_dim": int(doc_router_bottleneck_dim),
             "doc_router_dropout": float(doc_router_dropout),
-            "answer_span_hidden_dim": int(answer_span_hidden_dim),
-            "answer_span_dropout": float(answer_span_dropout),
         }
         self.contrastive_head = ContrastiveProjectionHead(
             embed_dim=embed_dim,
@@ -932,14 +760,8 @@ class UnifiedZeroLLMHeads(nn.Module):
             bottleneck_dim=doc_router_bottleneck_dim,
             dropout=doc_router_dropout,
         )
-        self.answer_span_head = AnswerSpanHead(
-            embed_dim=embed_dim,
-            hidden_dim=answer_span_hidden_dim,
-            dropout=answer_span_dropout,
-        )
         self.has_contrastive_head: bool = True
         self.has_doc_router_head: bool = True
-        self.has_answer_span_head: bool = True
         self.relevance_threshold: float = float(relevance_threshold)
         self.refusal_threshold: float = float(refusal_threshold)
         self.structure_labels: List[str] = list(STRUCTURE_LABELS)
@@ -986,22 +808,6 @@ class UnifiedZeroLLMHeads(nn.Module):
         logits = self.doc_router_head(u, d_max, d_mean, doc_lex, apply_temperature=apply_temperature)
         return torch.sigmoid(logits)
 
-    def predict_answer_span(
-        self,
-        token_hidden: torch.Tensor,
-        token_mask: torch.Tensor,
-        query_vec: torch.Tensor,
-        *,
-        apply_temperature: bool = True,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Predict pad-masked `(start_logits [B, T], end_logits [B, T])` for extractive answer spans."""
-        return self.answer_span_head(
-            token_hidden,
-            token_mask,
-            query_vec,
-            apply_temperature=apply_temperature,
-        )
-
     def save_checkpoint(
         self,
         path: Union[str, Path],
@@ -1015,9 +821,8 @@ class UnifiedZeroLLMHeads(nn.Module):
         t_rel = float(temps[0])
         t_ans = float(temps[1]) if len(temps) > 1 else t_rel
         t_doc = float(self.doc_router_head.effective_temperature().item())
-        t_span = float(self.answer_span_head.effective_temperature().item())
         payload: Dict[str, Any] = {
-            "format_version": 3,
+            "format_version": 2,
             "config": dict(self.config),
             "thresholds": {
                 "relevance_threshold": float(self.relevance_threshold),
@@ -1026,7 +831,6 @@ class UnifiedZeroLLMHeads(nn.Module):
                 "temperature_rel": t_rel,
                 "temperature_ans": t_ans,
                 "doc_router_temperature": t_doc,
-                "answer_span_temperature": t_span,
             },
             "label_maps": {
                 "structure_labels": list(self.structure_labels),
@@ -1063,32 +867,28 @@ class UnifiedZeroLLMHeads(nn.Module):
             contrastive_dropout=cfg.get("contrastive_dropout", 0.10),
             structure_hidden_dim=cfg["structure_hidden_dim"],
             structure_dropout=cfg["structure_dropout"],
-            refusal_hidden_dim=cfg.get("refusal_hidden_dim", 256),
-            refusal_bottleneck_dim=cfg.get("refusal_bottleneck_dim", 64),
+            refusal_hidden_dim=cfg["refusal_hidden_dim"],
+            refusal_bottleneck_dim=cfg["refusal_bottleneck_dim"],
             refusal_dropout=cfg["refusal_dropout"],
             doc_router_hidden_dim=cfg.get("doc_router_hidden_dim", 192),
             doc_router_bottleneck_dim=cfg.get("doc_router_bottleneck_dim", 64),
             doc_router_dropout=cfg.get("doc_router_dropout", 0.15),
-            answer_span_hidden_dim=cfg.get("answer_span_hidden_dim", 256),
-            answer_span_dropout=cfg.get("answer_span_dropout", 0.15),
             relevance_threshold=thresholds.get("relevance_threshold", 0.5),
             refusal_threshold=thresholds.get("refusal_threshold", 0.5),
             provenance=payload.get("provenance"),
         )
         sd = dict(payload["state_dict"])
-        # Backward compatibility: v1 scalar temperature (1,) -> v2/v3 per-head temperature (2,)
+        # Backward compatibility: v1 scalar temperature (1,) -> v2 per-head temperature (2,)
         t_key = "sentence_refusal_head.temperature"
         if t_key in sd and isinstance(sd[t_key], torch.Tensor) and sd[t_key].numel() == 1:
             sd[t_key] = sd[t_key].reshape(1).repeat(2)
 
         has_c = any(k.startswith("contrastive_head.") for k in sd)
         has_d = any(k.startswith("doc_router_head.") for k in sd)
-        has_s = any(k.startswith("answer_span_head.") for k in sd)
         model.has_contrastive_head = has_c
         model.has_doc_router_head = has_d
-        model.has_answer_span_head = has_s
 
-        if fmt_ver >= 3 and has_c and has_d and has_s:
+        if fmt_ver >= 2 and has_c and has_d:
             model.load_state_dict(sd, strict=True)
         else:
             model.load_state_dict(sd, strict=False)
@@ -1099,7 +899,6 @@ class UnifiedZeroLLMHeads(nn.Module):
             "format_version": fmt_ver,
             "has_contrastive_head": has_c,
             "has_doc_router_head": has_d,
-            "has_answer_span_head": has_s,
             "thresholds": thresholds,
             "label_maps": payload.get("label_maps", {}),
             "provenance": payload.get("provenance", {}),

@@ -3773,3 +3773,12 @@ html[data-theme="dark"] .rag-delta-pill.delta-neg { color: #f87171; }
   gap: 8px;
   font-size: 0.81rem;
 }
+
+.outline-link,.local-outline button {background:transparent;color:#3982cf;cursor:pointer;border:none;font:inherit;font-size:13px;padding:4px 0}
+.local-outline {margin:auto;width:min(660px,93vw);max-height:82vh;padding:24px;background:#fff;color:#182a43;border:0;border-radius:16px;overflow:auto;overflow-wrap:anywhere}
+.local-outline::backdrop {background:#06162999}
+.local-outline>button {float:right}
+.local-outline input {margin:14px 0;padding:10px;width:100%;border:1px solid #afbed2;border-radius:8px;background:white;color:#182a43}
+.local-outline details {border-top:1px solid #dce3ed;padding:10px 0}
+.local-outline summary {font-weight:600;cursor:pointer}
+.local-outline p {line-height:1.55;margin-top:6px;font-size:14px}

@@ -301,7 +301,7 @@ class DocumentRAGEngine:
     @staticmethod
     def _chunk_markdown(text: str, doc_id: str, doc_name: str, max_chars: int = 1600) -> List[DocChunk]:
         """Splits Markdown cleanly by headings while keeping full Markdown tables intact!"""
-        sections = re.split(r"(?m)^(?=#{1,3}\s+)", text.strip())
+        sections = re.split(r"(?m)^(?=#{1,6}\s+)", text.strip())
         chunks: List[DocChunk] = []
         idx = 0
         cursor = 0
@@ -313,11 +313,11 @@ class DocumentRAGEngine:
                 continue
             lines = sec.splitlines()
             raw_first = lines[0]
-            lvl_match = re.match(r"^(#{1,3})\s+", raw_first)
+            lvl_match = re.match(r"^(#{1,6})\s+", raw_first)
             lvl = len(lvl_match.group(1)) if lvl_match else 1
             heading = raw_first.lstrip("#").strip()[:90] or "Tổng quan"
             sec_id = f"{doc_id}::sec_{sec_i}"
-            parent_id = parent_by_level.get(lvl - 1) if lvl > 1 else None
+            parent_id = next((parent_by_level[j] for j in range(lvl-1,0,-1) if j in parent_by_level),None)
             parent_by_level[lvl] = sec_id
             title_by_level[lvl] = heading
             # Clear deeper levels when a higher-level heading appears
@@ -397,7 +397,7 @@ class DocumentRAGEngine:
                             node_id=f"{doc_id}_{idx}",
                             parent_id=sec_id,
                             section_path=sec_path,
-                            level=min(4, lvl + 1),
+                            level=lvl,
                             order_index=idx,
                             is_heading=False,
                             start_position=sub_start,
@@ -420,7 +420,7 @@ class DocumentRAGEngine:
                         node_id=f"{doc_id}_{idx}",
                         parent_id=sec_id,
                         section_path=sec_path,
-                        level=min(4, lvl + 1),
+                        level=lvl,
                         order_index=idx,
                         is_heading=False,
                         start_position=sub_start,
@@ -666,7 +666,7 @@ class DocumentRAGEngine:
     ) -> DocumentRecord:
         if is_paper_pages:
             if self.section_pipeline_config.enable_heading_chunking:
-                new_chunks = chunk_pdf_by_headings(text, doc_id, name, DocChunk)
+                new_chunks = chunk_pdf_by_headings(text, doc_id, name, DocChunk, layout=getattr(extraction_report,"layout",None))
             else:
                 new_chunks = self._chunk_paper_pages(text, doc_id, name)
         elif is_markdown:
@@ -682,9 +682,20 @@ class DocumentRAGEngine:
         if doc_id in self.documents:
             self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
 
+        # Disambiguate same-title sections before CMS and retrieval share their keys.
+        paths = {}
         for ch in new_chunks:
+            paths.setdefault(ch.section, set()).add(ch.section_id)
+        seen_paths = {}
+        for ch in new_chunks:
+            if len(paths[ch.section]) > 1:
+                siblings = seen_paths.setdefault(ch.section_path, {})
+                ordinal = siblings.setdefault(ch.section_id, len(siblings)+1)
+                ch.section = ch.section_path + (f" ({ordinal})" if ordinal > 1 else "")
+                ch.norm_section = strip_accents(ch.section.lower())
+                ch.section_tokens = set(tokenize(ch.section))
             ch.document_version = int(document_version)
-            ch.tokens = tokenize(ch.section + " " + ch.text)
+            ch.tokens = tokenize(ch.section_path + " " + ch.text)
             counts: Dict[str, int] = {}
             for t in ch.tokens:
                 counts[t] = counts.get(t, 0) + 1
@@ -750,7 +761,7 @@ class DocumentRAGEngine:
                         continue
                     doc_id = f"upload_{fpath.stem}"
                     ext = fpath.suffix.lower()
-                    is_md = ext == ".md" or (ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", rep.text)))
+                    is_md = ext == ".md" or (ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,6}\s+", rep.text)))
                     self._add_document_from_text(
                         doc_id=doc_id,
                         name=fpath.name,
@@ -831,12 +842,7 @@ class DocumentRAGEngine:
                 return ("skip", raw_rel_name, "Không trích xuất được văn bản")
             return ("ok", raw_rel_name, display_name, doc_id, stored_name, ext, rep)
 
-        parsed_results = []
-        if len(jobs) > 1:
-            with ThreadPoolExecutor(max_workers=min(4, len(jobs))) as pool:
-                parsed_results = list(pool.map(_parse_job, jobs))
-        else:
-            parsed_results = [_parse_job(j) for j in jobs]
+        parsed_results = [_parse_job(j) for j in jobs]
 
         # Phase 3: Brief critical section to register chunks + single incremental index update
         with self.cms_memory.lock:
@@ -846,7 +852,7 @@ class DocumentRAGEngine:
                     continue
                 _, _raw_rel, display_name, doc_id, stored_name, ext, rep = res
                 has_md_headings = ext == ".md" or (
-                    ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", rep.text))
+                    ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,6}\s+", rep.text))
                 )
                 before_count = len(self.chunks)
                 rec = self._add_document_from_text(
@@ -908,7 +914,7 @@ class DocumentRAGEngine:
 
         doc_id = f"upload_{dest.stem}_{uuid.uuid4().hex[:4]}"
         has_md_headings = dest.suffix.lower() == ".md" or (
-            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", rep.text))
+            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,6}\s+", rep.text))
         )
         with self.cms_memory.lock:
             before_count = len(self.chunks)
@@ -945,7 +951,7 @@ class DocumentRAGEngine:
             raise ValueError("Tệp phiên bản mới không chứa văn bản có thể trích xuất được.")
 
         has_md_headings = dest.suffix.lower() == ".md" or (
-            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,3}\s+", rep.text))
+            dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,6}\s+", rep.text))
         )
         next_version = int(old_rec.version) + 1
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -1001,7 +1007,6 @@ class DocumentRAGEngine:
                     }
                     for ch in new_chunks
                 ])
-                self.prewarm_unified_cache(new_chunks)
         return rec
 
     def consolidate_self_study_qa(self, doc_id: str) -> Optional[Dict[str, Any]]:
@@ -1041,7 +1046,7 @@ class DocumentRAGEngine:
                     order_index=10000 + idx,
                     section_path=f"{sec_title} > Self-Study",
                 )
-                ch.tokens = tokenize(ch.section + " " + ch.text)
+                ch.tokens = tokenize(ch.section_path + " " + ch.text)
                 counts: Dict[str, int] = {}
                 for t in ch.tokens:
                     counts[t] = counts.get(t, 0) + 1
@@ -1193,7 +1198,7 @@ class DocumentRAGEngine:
                     end_position=int(c.get("end_position", 0)),
                     embedding_id=str(c.get("embedding_id", "")),
                 )
-                ch.tokens = tokenize(ch.section + " " + ch.text)
+                ch.tokens = tokenize(ch.section_path + " " + ch.text)
                 counts: Dict[str, int] = {}
                 for t in ch.tokens:
                     counts[t] = counts.get(t, 0) + 1
@@ -1356,101 +1361,6 @@ class DocumentRAGEngine:
             }
             for ch in new_chunks
         ])
-        self.prewarm_unified_cache(new_chunks)
-
-    def prewarm_unified_cache(self, target_chunks: Optional[Sequence[DocChunk]] = None) -> int:
-        """
-        Pre-warms the UnifiedEncoderRuntime 16,384-entry LRU passage cache in ONE GPU pass
-        when Head 3 or Head 4 is active so query-time scoring hits cache in <1 ms.
-        """
-        try:
-            from src.unified_encoder.runtime import (
-                UnifiedEncoderRuntime,
-                is_head3_enabled,
-                is_head4_enabled,
-            )
-
-            if not (is_head3_enabled() or is_head4_enabled()):
-                return 0
-            rt = UnifiedEncoderRuntime.get_instance()
-            if rt is None:
-                return 0
-        except Exception:
-            return 0
-
-        chunks_seq = list(target_chunks) if target_chunks is not None else [
-            ch for ch in self.chunks
-            if (self.documents.get(ch.doc_id) is None or self.documents[ch.doc_id].enabled)
-        ]
-        if not chunks_seq:
-            return 0
-
-        to_warm: List[str] = []
-        seen: set = set()
-        cap = 4000
-
-        def _add(s: str) -> None:
-            k = (s or "").strip()[:2000]
-            if k and k not in seen and len(to_warm) < cap:
-                seen.add(k)
-                to_warm.append(k)
-
-        # Pass 1: chunk texts (Head 4 DocRouter) & section-prefixed texts (Head 3 EvidenceVerifier)
-        for ch in chunks_seq:
-            txt = ch.text or ""
-            _add(txt)
-            sec = ch.section or ""
-            if sec and sec not in txt[:140]:
-                _add(f"{sec}\n{txt}")
-
-        # Pass 2: paragraphs & short lead sentences (Synthesizer Head 3) if corpus is compact and <= 4,000 strings
-        if len(chunks_seq) <= 300 and len(to_warm) < cap:
-            for ch in chunks_seq:
-                if len(to_warm) >= cap:
-                    break
-                txt = (ch.text or "").strip()
-                if not txt:
-                    continue
-                sec = (ch.section or "").strip()
-                paras = StructuredExtractiveSynthesizer._split_paragraphs(txt)
-                cand_paras = [
-                    p for p in paras
-                    if not (
-                        p.startswith("#")
-                        or p.startswith("|")
-                        or p.startswith("```")
-                        or StructuredExtractiveSynthesizer._is_universal_heading(p)
-                    )
-                ]
-                for p in cand_paras[:6]:
-                    _add(p)
-                    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", p) if len(s.strip()) > 15]
-                    for s_txt in sents[:6]:
-                        _add(s_txt)
-                        if len(to_warm) >= cap:
-                            break
-                    if len(to_warm) >= cap:
-                        break
-                if len(to_warm) < cap:
-                    flat_sents = [
-                        s.strip()
-                        for s in re.split(r"(?<=[.!?])\s+", txt.replace("\n", " "))
-                        if len(s.strip()) > 15
-                    ]
-                    if not flat_sents and txt:
-                        flat_sents = [txt[:360]]
-                    for s_txt in flat_sents[:6]:
-                        scored_s = f"{sec}: {s_txt}" if (sec and sec.lower() not in s_txt.lower()) else s_txt
-                        _add(scored_s)
-                        if len(to_warm) >= cap:
-                            break
-
-        if not to_warm:
-            return 0
-        try:
-            return int(rt.prewarm_passages(to_warm))
-        except Exception:
-            return 0
 
     def _rebuild_index(self, force: bool = False) -> None:
         with self.cms_memory.lock:
@@ -1460,7 +1370,6 @@ class DocumentRAGEngine:
                 stored_ids = self.vector_store.stored_chunk_ids()
                 current_ids = {ch.chunk_id for ch in self.chunks}
                 if stored_ids is not None and stored_ids == current_ids:
-                    self.prewarm_unified_cache()
                     return
             self.vector_store.clear()
             if self.chunks:
@@ -1479,7 +1388,6 @@ class DocumentRAGEngine:
                     }
                     for ch in self.chunks
                 ])
-                self.prewarm_unified_cache()
 
     def _fuzzy_expand_tokens(self, tokens: List[str]) -> List[str]:
         if not self._df:
@@ -2118,33 +2026,6 @@ class DocumentRAGEngine:
     # -------------------------------------------------------------------------
     # Answer Synthesis (100% Internal Structured SA-CMS Synthesizer)
     # -------------------------------------------------------------------------
-    def _synthesize_cms_rag_result(
-        self,
-        query: str,
-        citations: List[Dict[str, Any]],
-        detail_level: str = "detailed",
-        contradictions: Optional[List[Dict[str, Any]]] = None,
-    ) -> Any:
-        q_tokens = set(self._fuzzy_expand_tokens(expand_query_tokens(query, include_ml_synonyms=any(c["doc_id"].startswith("builtin_") for c in citations))))
-        norm_q = strip_accents(query.lower())
-        qa_info = QueryUnderstanding.analyze(query)
-        is_chap_overview = bool(re.findall(r"(?:chuong|chapter|phan)\s*\d+", norm_q)) and any(
-            kw in norm_q
-            for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "overview", "summarize", "all")
-        )
-        return self.synthesizer.synthesize(
-            query=query,
-            citations=citations,
-            q_tokens=q_tokens,
-            extra={
-                "is_chapter_overview": is_chap_overview,
-                "is_overview": bool(qa_info.get("is_overview")),
-                "is_compare": bool(qa_info["is_compare"]),
-                "detail_level": detail_level,
-                "contradictions": list(contradictions or []),
-            },
-        )
-
     def _synthesize_cms_rag_answer(
         self,
         query: str,
@@ -2152,12 +2033,25 @@ class DocumentRAGEngine:
         detail_level: str = "detailed",
         contradictions: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
-        return self._synthesize_cms_rag_result(
+        q_tokens = set(self._fuzzy_expand_tokens(expand_query_tokens(query, include_ml_synonyms=any(c["doc_id"].startswith("builtin_") for c in citations))))
+        norm_q = strip_accents(query.lower())
+        qa_info = QueryUnderstanding.analyze(query)
+        is_chap_overview = bool(re.findall(r"(?:chuong|chapter|phan)\s*\d+", norm_q)) and any(
+            kw in norm_q
+            for kw in ("tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "overview", "summarize", "all")
+        )
+        res = self.synthesizer.synthesize(
             query=query,
             citations=citations,
-            detail_level=detail_level,
-            contradictions=contradictions,
-        ).answer
+            q_tokens=q_tokens,
+            extra={
+                "is_chapter_overview": is_chap_overview,
+                "is_compare": bool(qa_info["is_compare"]),
+                "detail_level": detail_level,
+                "contradictions": list(contradictions or []),
+            },
+        )
+        return res.answer
 
     @staticmethod
     def _extract_best_sentences(text: str, q_tokens: set, max_items: int = 3) -> List[str]:
@@ -2424,6 +2318,18 @@ class DocumentRAGEngine:
             else {d.doc_id for d in self.documents.values() if d.enabled}
         )
 
+        if norm_mode == "hybrid_sa_cms" and (section_pipeline_config or self.section_pipeline_config).enable_section_routing:
+            from webapp.report_structure import lookup
+            with self.cms_memory.lock:
+                located = lookup(query, self.chunks, allowed_ids)
+            if located is not None:
+                content, refs = located
+                return {"answer": content, "citations": refs, "resolution": resolution,
+                        "telemetry": {"engine":"Word structural lookup","mode":norm_mode,
+                        "refused":not refs,"retrieved_chunks":len(refs),
+                        "latency_sec":round(time.perf_counter()-t0,3)},
+                        "gate_activations":self._compute_gate_activations(query,refs,mode=norm_mode)}
+
         # --- RQ3 Mode 0: Full Context (explicit baseline mode preserved for RQ3 evaluation & tests) ---
         if norm_mode == "full_context":
             full_chunks = [ch for ch in self.chunks if ch.doc_id in allowed_ids]
@@ -2528,6 +2434,16 @@ class DocumentRAGEngine:
                     if len(recalled_lines) >= 4:
                         break
 
+            # Require phrase support for long questions, not just individual common words.
+            terms = re.findall(r"\w+", retrieval_query.casefold())
+            phrase_support = None
+            if len(terms) >= 8 and recalled_lines:
+                pairs = list(zip(terms,terms[1:]))
+                phrase_support = max(
+                    sum((a+" "+b) in line.casefold() for a,b in pairs)/len(pairs)
+                    for line in recalled_lines)
+                if phrase_support < 0.20:
+                    recalled_lines.clear()
             gates = self._compute_gate_activations(query, [], mode="pure_sa_cms", cms_model=None)
 
             if recalled_lines:
@@ -2541,6 +2457,8 @@ class DocumentRAGEngine:
                 answer = STANDARD_REFUSAL_MESSAGE
 
             telemetry = {
+                "refused": not recalled_lines,
+                "phrase_support": phrase_support,
                 "engine": "Pure SA-CMS Memory (Internal L2 Fact-Cards + L3 Memory, No M0 RAG)",
                 "mode": "pure_sa_cms",
                 "device": gates.get("device", "CPU/RAM (100% Internal)"),
@@ -2781,14 +2699,12 @@ class DocumentRAGEngine:
 
         context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, citations)
         t_syn0 = time.perf_counter()
-        synth_res = self._synthesize_cms_rag_result(
+        answer = self._synthesize_cms_rag_answer(
             retrieval_query,
             citations,
             detail_level=detail_level,
             contradictions=contradictions,
         )
-        answer = synth_res.answer
-        synth_tel = getattr(synth_res, "telemetry", None) or {}
         synth_ms = round((time.perf_counter() - t_syn0) * 1000.0, 2)
         ram_mb = 0.0
         try:
@@ -2807,28 +2723,18 @@ class DocumentRAGEngine:
 
         h1_active = False
         h4_active = False
-        h5_active = False
         try:
             from src.unified_encoder.runtime import UnifiedEncoderRuntime
 
             h1_active = UnifiedEncoderRuntime.is_head1_enabled()
             h4_active = UnifiedEncoderRuntime.is_head4_enabled()
-            h5_active = UnifiedEncoderRuntime.is_head5_enabled()
         except Exception:
             pass
         doc_router_top1 = None
-        top_doc_domain = "general"
-        top_doc_versions: List[str] = []
         if citations:
             cs0 = citations[0].get("channel_scores")
             if isinstance(cs0, dict) and "doc_router" in cs0:
                 doc_router_top1 = cs0["doc_router"]
-            top_did = str(citations[0].get("doc_id") or "")
-            if top_did:
-                d_node = self.cms_memory.get_document_node(top_did)
-                if d_node is not None:
-                    top_doc_domain = str(getattr(d_node, "domain_tag", "general") or "general")
-                    top_doc_versions = list(getattr(d_node, "version_tags", []) or [])
 
         telemetry = {
             "engine": (
@@ -2845,11 +2751,6 @@ class DocumentRAGEngine:
             "hybrid_retrieval_enabled": eff_cfg.enabled,
             "head1_contrastive_active": h1_active,
             "head4_doc_router_active": h4_active,
-            "head5_answer_span_active": h5_active,
-            "extracted_span": str(synth_tel.get("extracted_span") or ""),
-            "span_confidence": float(synth_tel.get("span_confidence") or 0.0),
-            "domain_tag": top_doc_domain,
-            "version_tags": top_doc_versions,
             "doc_router_top1_prob": doc_router_top1,
             "channel_counts": channel_counts,
             "timings_ms": retrieval_timings,
@@ -2876,7 +2777,8 @@ class DocumentRAGEngine:
             "latency_sec": round(time.perf_counter() - t0, 3),
         }
 
-        return {
+        from webapp.local_evidence import improve
+        return improve({
             "answer": answer,
             "citations": citations,
             "resolution": resolution,
@@ -2884,4 +2786,4 @@ class DocumentRAGEngine:
             "evidence_verification": evidence_verification,
             "telemetry": telemetry,
             "gate_activations": gates,
-        }
+        }, query, norm_mode)

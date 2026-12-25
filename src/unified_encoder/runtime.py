@@ -9,7 +9,6 @@ Shares the frozen 100% homegrown `webapp.neural_encoder.StructHopeHomegrownEncod
 
 from __future__ import annotations
 
-from collections import OrderedDict
 import os
 from pathlib import Path
 import threading
@@ -20,7 +19,6 @@ import torch
 
 from src.unified_encoder.model import (
     UnifiedZeroLLMHeads,
-    decode_answer_span_from_logits,
     extract_doc_router_features,
     extract_layout_features,
     extract_pair_lexical_features,
@@ -37,7 +35,7 @@ class UnifiedEncoderRuntime:
 
     _instances: Dict[Tuple[str, str], "UnifiedEncoderRuntime"] = {}
     _instances_lock = threading.Lock()
-    _MAX_CACHE_ENTRIES = 16384
+    _MAX_CACHE_ENTRIES = 2048
 
     def __init__(
         self,
@@ -65,7 +63,7 @@ class UnifiedEncoderRuntime:
         )
         self._infer_lock = threading.Lock()
         self._cache_lock = threading.Lock()
-        self._passage_cache: "OrderedDict[Tuple[bool, str], np.ndarray]" = OrderedDict()
+        self._passage_cache: Dict[Tuple[bool, str], np.ndarray] = {}
 
     @classmethod
     def resolve_checkpoint_path(cls, checkpoint_path: Optional[Union[str, Path]] = None) -> Path:
@@ -102,6 +100,16 @@ class UnifiedEncoderRuntime:
         key = (resolved, mtime_ns, head_prefix)
         if key in cache:
             return cache[key]
+        # Reuse already-loaded runtime instance if available to avoid calling torch.load in worker threads
+        for (inst_path, _dev), inst in list(cls._instances.items()):
+            if inst_path == resolved and getattr(inst, "heads", None) is not None:
+                try:
+                    present = any(k.startswith(head_prefix) for k in inst.heads.state_dict().keys())
+                    cache[key] = present
+                    setattr(cls, cache_attr, cache)
+                    return present
+                except Exception:
+                    break
         try:
             payload = torch.load(str(ckpt), map_location="cpu", weights_only=False)
             sd = payload.get("state_dict") or {}
@@ -141,13 +149,6 @@ class UnifiedEncoderRuntime:
         return cls._checkpoint_has_head("doc_router_head.", checkpoint_path)
 
     @classmethod
-    def is_head5_enabled(cls, checkpoint_path: Optional[Union[str, Path]] = None) -> bool:
-        raw = os.environ.get("USE_HEAD5_SPAN", "1").strip().lower()
-        if raw in ("0", "false", "no", "off"):
-            return False
-        return cls._checkpoint_has_head("answer_span_head.", checkpoint_path)
-
-    @classmethod
     def get_instance(
         cls,
         checkpoint_path: Optional[Union[str, Path]] = None,
@@ -171,14 +172,8 @@ class UnifiedEncoderRuntime:
                     return None
             return inst
 
-    def _put_cache_locked(self, cache_key: Tuple[bool, str], vec: np.ndarray) -> None:
-        self._passage_cache[cache_key] = vec
-        self._passage_cache.move_to_end(cache_key)
-        while len(self._passage_cache) > self._MAX_CACHE_ENTRIES:
-            self._passage_cache.popitem(last=False)
-
     def _encode_passages_cached(self, texts: Sequence[str]) -> np.ndarray:
-        """Encode passages with bounded LRU in-memory cache keyed by (head1_active, text)."""
+        """Encode passages with bounded in-memory cache keyed by (head1_active, text)."""
         n = len(texts)
         if n == 0:
             return np.zeros((0, self.encoder.dim), dtype=np.float32)
@@ -191,10 +186,8 @@ class UnifiedEncoderRuntime:
 
         with self._cache_lock:
             for i, k in enumerate(keys):
-                ck = (h1_active, k)
-                vec = self._passage_cache.get(ck)
+                vec = self._passage_cache.get((h1_active, k))
                 if vec is not None:
-                    self._passage_cache.move_to_end(ck)
                     out[i] = vec
                 else:
                     missing_idx.append(i)
@@ -203,52 +196,17 @@ class UnifiedEncoderRuntime:
         if missing_texts:
             encoded = self.encoder.encode_passages(
                 missing_texts,
-                batch_size=64,
+                batch_size=32,
                 max_length=self.max_length,
             )
             with self._cache_lock:
+                if len(self._passage_cache) + len(missing_texts) > self._MAX_CACHE_ENTRIES:
+                    self._passage_cache.clear()
                 for local_i, orig_i in enumerate(missing_idx):
                     vec = encoded[local_i]
                     out[orig_i] = vec
-                    self._put_cache_locked((h1_active, keys[orig_i]), vec)
+                    self._passage_cache[(h1_active, keys[orig_i])] = vec
         return out
-
-    def prewarm_passages(self, texts: Sequence[str]) -> int:
-        """
-        Batch-encode uncached passages/sentences in one GPU pass (batch_size=64) to warm the LRU cache.
-
-        Returns the count of newly encoded and cached unique passages.
-        """
-        if not texts:
-            return 0
-        h1_active = self.encoder.is_head1_contrastive_active()
-        missing: List[str] = []
-        seen_local = set()
-
-        with self._cache_lock:
-            for t in texts:
-                k = (t or "").strip()[:2000]
-                if not k or k in seen_local:
-                    continue
-                seen_local.add(k)
-                ck = (h1_active, k)
-                if ck in self._passage_cache:
-                    self._passage_cache.move_to_end(ck)
-                else:
-                    missing.append(k)
-
-        if not missing:
-            return 0
-
-        encoded = self.encoder.encode_passages(
-            missing,
-            batch_size=64,
-            max_length=self.max_length,
-        )
-        with self._cache_lock:
-            for k, vec in zip(missing, encoded):
-                self._put_cache_locked((h1_active, k), vec)
-        return len(missing)
 
     def classify_lines(
         self,
@@ -407,56 +365,6 @@ class UnifiedEncoderRuntime:
 
         return [float(p) for p in probs.tolist()]
 
-    def extract_answer_span(
-        self,
-        query: str,
-        text: str,
-        max_span_tokens: int = 24,
-    ) -> Tuple[str, float]:
-        """
-        Extract the best verbatim answer sub-span from `text` conditioned on `query` using trained
-        Head 5 (`AnswerSpanHead`).
-
-        Returns `(verbatim_span, calibrated_confidence)` where `verbatim_span in text`.
-        """
-        if not (query or "").strip() or not (text or "").strip():
-            return "", 0.0
-        if not getattr(self.heads, "has_answer_span_head", False):
-            return "", 0.0
-
-        q_vec = self.encoder.encode_query(query, max_length=self.max_length)  # (384,)
-        hidden_np, mask_np, char_spans_list = self.encoder.encode_token_hidden_states(
-            [text],
-            max_length=self.max_length,
-            batch_size=1,
-        )
-        if not char_spans_list or not char_spans_list[0]:
-            return "", 0.0
-        char_spans = char_spans_list[0]
-
-        with self._infer_lock, torch.inference_mode():
-            h_t = torch.from_numpy(hidden_np).to(device=self.device, dtype=torch.float32)  # [1, T, 384]
-            m_t = torch.from_numpy(mask_np).to(device=self.device, dtype=torch.float32)  # [1, T]
-            q_t = (
-                torch.from_numpy(q_vec)
-                .to(device=self.device, dtype=torch.float32)
-                .unsqueeze(0)
-            )  # [1, 384]
-            start_logits, end_logits = self.heads.predict_answer_span(
-                h_t, m_t, q_t, apply_temperature=True
-            )
-            s_np = start_logits[0].detach().cpu().numpy()
-            e_np = end_logits[0].detach().cpu().numpy()
-
-        span, conf, _s, _e = decode_answer_span_from_logits(
-            text,
-            char_spans,
-            s_np,
-            e_np,
-            max_span_tokens=max_span_tokens,
-        )
-        return span, float(conf)
-
 
 def is_head1_enabled() -> bool:
     """Module-level convenience helper for Head 1 Contrastive Projection toggle."""
@@ -476,8 +384,3 @@ def is_head3_enabled() -> bool:
 def is_head4_enabled() -> bool:
     """Module-level convenience helper for Head 4 DocRouter toggle."""
     return UnifiedEncoderRuntime.is_head4_enabled()
-
-
-def is_head5_enabled(checkpoint_path: Optional[Union[str, Path]] = None) -> bool:
-    """Module-level convenience helper for Head 5 AnswerSpanHead toggle."""
-    return UnifiedEncoderRuntime.is_head5_enabled(checkpoint_path=checkpoint_path)

@@ -8,15 +8,11 @@ rewriting without altering or fabricating facts.
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from dataclasses import dataclass, field
 import os
 import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
-
-_HEAD2_STRUCT_CACHE: "OrderedDict[Tuple[str, ...], Dict[int, Tuple[str, float]]]" = OrderedDict()
-_HEAD2_CACHE_MAX = 4096
 
 
 def _get_head2_runtime() -> Any:
@@ -43,81 +39,6 @@ def _get_head3_runtime() -> Any:
     except Exception:
         return None
     return None
-
-
-def _get_head5_runtime() -> Any:
-    raw = os.environ.get("USE_HEAD5_SPAN", "1").strip().lower()
-    if raw in ("0", "false", "no", "off"):
-        return None
-    try:
-        from src.unified_encoder.runtime import UnifiedEncoderRuntime
-
-        if UnifiedEncoderRuntime.is_head5_enabled():
-            return UnifiedEncoderRuntime.get_instance()
-    except Exception:
-        return None
-    return None
-
-
-_FACTOID_QUERY_RE = re.compile(
-    r"\b(?:"
-    r"bao\s+nhieu|nam\s+nao|khi\s+nao|o\s+dau|ai|giao\s+thuc|ty\s+le|dat|toc\s+do|la\s+gi|"
-    r"what|who|when|where|which|how\s+many|how\s+much|in\s+what\s+year"
-    r")\b",
-    re.IGNORECASE,
-)
-
-
-def _maybe_extract_head5_span(
-    query: str,
-    primary_text: str,
-    *,
-    is_overview: bool,
-    is_compare: bool,
-) -> Tuple[str, float]:
-    """Extracts a crisp verbatim factoid span using Head 5 (`AnswerSpanHead`) when confident."""
-    if is_overview or is_compare or not (query or "").strip() or not (primary_text or "").strip():
-        return "", 0.0
-    if not _FACTOID_QUERY_RE.search(_strip_accents_lower(query)):
-        return "", 0.0
-    head5_rt = _get_head5_runtime()
-    if head5_rt is None:
-        return "", 0.0
-
-    body_clean = re.sub(r"^(?:#{1,6}\s+[^\n]+\n+)+", "", primary_text.strip()).strip()
-    if not body_clean:
-        return "", 0.0
-    snippet = body_clean[:500]
-    try:
-        span, conf = head5_rt.extract_answer_span(query, snippet, max_span_tokens=20)
-    except Exception:
-        return "", 0.0
-
-    span = (span or "").strip()
-    conf_f = float(conf or 0.0)
-    if (
-        conf_f >= 0.42
-        and 2 <= len(span) <= 100
-        and len(span) < 0.70 * len(body_clean)
-        and "\n" not in span
-        and "|" not in span
-    ):
-        return span, conf_f
-    return "", 0.0
-
-
-def _prepend_head5_badge(query: str, answer: str, span_text: str) -> str:
-    """Prepends a compact direct-answer lead when the answer doesn't already start with it."""
-    if not span_text or not answer:
-        return answer
-    first_line = next((ln.strip() for ln in answer.splitlines() if ln.strip()), "")
-    if first_line.startswith(("**Trọng tâm:**", "**Key answer:**")):
-        return answer
-    if len(first_line) <= 100 and span_text.lower() in first_line.lower():
-        return answer
-    is_vi = any(ord(ch) > 127 for ch in (query or ""))
-    badge = f"**Trọng tâm:** {span_text}\n\n" if is_vi else f"**Key answer:** {span_text}\n\n"
-    return badge + answer
 
 
 def _strip_accents_lower(text: str) -> str:
@@ -415,68 +336,6 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         return cls.find_exact_block(query, text, q_tokens)
 
     @classmethod
-    def _batch_score_citations_h3(
-        cls,
-        query: str,
-        citations: List[Dict[str, Any]],
-        *,
-        include_en_multihop_sec: bool = False,
-    ) -> Tuple[Dict[str, Tuple[float, float]], float, float]:
-        """Batch-scores all candidate paragraphs & sentences across citations in ONE Head 3 pass."""
-        if not query or not citations:
-            return {}, 0.45, 0.50
-        head3_rt = _get_head3_runtime()
-        if head3_rt is None:
-            return {}, 0.45, 0.50
-
-        unique_texts: List[str] = []
-        seen: set = set()
-
-        def _add(t: str) -> None:
-            if t and t not in seen:
-                seen.add(t)
-                unique_texts.append(t)
-
-        for c_idx, c in enumerate(citations[:8]):
-            txt = c.get("text") or ""
-            paras = cls._split_paragraphs(txt)
-            cand_paras = [
-                p for p in paras
-                if not (p.startswith("#") or p.startswith("|") or p.startswith("```") or cls._is_universal_heading(p))
-            ]
-            if len(cand_paras) >= 2:
-                for p in cand_paras:
-                    _add(p)
-            for p in cand_paras[:4]:
-                sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", p) if len(s.strip()) > 15]
-                if len(sents) > 1:
-                    for s in sents:
-                        _add(s)
-            if include_en_multihop_sec and c_idx >= 1:
-                sec_hdr = str(c.get("section") or "").strip()
-                c_sents = [
-                    s.strip()
-                    for s in re.split(r"(?<=[.!?])\s+", txt.replace("\n", " "))
-                    if len(s.strip()) > 15
-                ]
-                if not c_sents and txt.strip():
-                    c_sents = [txt.strip()[:360]]
-                for s_txt in c_sents[:6]:
-                    scored_s = f"{sec_hdr}: {s_txt}" if (sec_hdr and sec_hdr.lower() not in s_txt.lower()) else s_txt
-                    _add(scored_s)
-
-        if not unique_texts:
-            return {}, float(getattr(head3_rt, "relevance_threshold", 0.45)), float(getattr(head3_rt, "refusal_threshold", 0.50))
-
-        try:
-            scores = head3_rt.score_query_texts(query, unique_texts)
-            rel_thr = float(getattr(head3_rt, "relevance_threshold", 0.45))
-            ans_thr = float(getattr(head3_rt, "refusal_threshold", 0.50))
-            return {t: sc for t, sc in zip(unique_texts, scores)}, rel_thr, ans_thr
-        except Exception:
-            return {}, 0.45, 0.50
-
-    @classmethod
     def extract_best_sentences(
         cls,
         text: str,
@@ -484,7 +343,6 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         max_items: int = 3,
         query: str = "",
         is_secondary: bool = False,
-        h3_score_cache: Optional[Dict[str, Tuple[float, float]]] = None,
     ) -> List[str]:
         paras = cls._split_paragraphs(text)
         if not paras:
@@ -518,6 +376,22 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
 
         q_clean = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
 
+        # Optional Head 2 structure classification (BULLET_ITEM vs BODY) for colon-bullet preservation
+        head2_rt = _get_head2_runtime()
+        para_struct: Dict[int, Tuple[str, float]] = {}
+        if head2_rt is not None and len(paras) >= 2:
+            try:
+                preds = head2_rt.classify_lines(paras)
+                para_struct = {i: preds[i] for i in range(len(preds))}
+            except Exception:
+                para_struct = {}
+
+        def _is_bullet_at(i: int) -> bool:
+            if cls._is_list_or_continuation(paras[i]):
+                return True
+            lbl, conf = para_struct.get(i, ("", 0.0))
+            return lbl == "BULLET_ITEM" and conf >= 0.55
+
         cand_entries: List[Tuple[int, str, float, set, float]] = []
         for idx, p in enumerate(paras):
             if p.startswith("#") or p.startswith("|") or p.startswith("```") or cls._is_universal_heading(p):
@@ -541,60 +415,21 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             fallback = text.strip()[:360].replace("\n", " ")
             return [fallback] if fallback else []
 
-        # Optional Head 2 structure classification (only when >=2 non-heading candidates or colon-intro has followers)
-        para_struct: Dict[int, Tuple[str, float]] = {}
-        need_head2 = len(cand_entries) >= 2 or (
-            cand_entries[0][1].rstrip().endswith(":") and cand_entries[0][0] + 1 < len(paras)
-        )
-        if need_head2:
-            head2_rt = _get_head2_runtime()
-            if head2_rt is not None:
-                cache_key = tuple(paras)
-                cached_struct = _HEAD2_STRUCT_CACHE.get(cache_key)
-                if cached_struct is not None:
-                    _HEAD2_STRUCT_CACHE.move_to_end(cache_key)
-                    para_struct = cached_struct
-                else:
-                    try:
-                        preds = head2_rt.classify_lines(paras)
-                        para_struct = {i: preds[i] for i in range(len(preds))}
-                        _HEAD2_STRUCT_CACHE[cache_key] = para_struct
-                        _HEAD2_STRUCT_CACHE.move_to_end(cache_key)
-                        while len(_HEAD2_STRUCT_CACHE) > _HEAD2_CACHE_MAX:
-                            _HEAD2_STRUCT_CACHE.popitem(last=False)
-                    except Exception:
-                        para_struct = {}
-
-        def _is_bullet_at(i: int) -> bool:
-            if cls._is_list_or_continuation(paras[i]):
-                return True
-            lbl, conf = para_struct.get(i, ("", 0.0))
-            return lbl == "BULLET_ITEM" and conf >= 0.55
-
-        # Optional Head 3 neural paragraph/bullet ranking (uses batched cache when provided)
+        # Optional Head 3 neural paragraph/bullet ranking
         h3_by_idx: Dict[int, Tuple[float, float]] = {}
         h3_rel_thr = 0.45
         h3_ans_thr = 0.50
         if query and len(cand_entries) >= 2:
             head3_rt = _get_head3_runtime()
             if head3_rt is not None:
-                h3_rel_thr = float(getattr(head3_rt, "relevance_threshold", 0.45))
-                h3_ans_thr = float(getattr(head3_rt, "refusal_threshold", 0.50))
-                missing_cands: List[Tuple[int, str]] = []
-                for idx, p, _, _, _ in cand_entries:
-                    if h3_score_cache is not None and p in h3_score_cache:
-                        h3_by_idx[idx] = h3_score_cache[p]
-                    else:
-                        missing_cands.append((idx, p))
-                if missing_cands:
-                    try:
-                        h3_scores = head3_rt.score_query_texts(query, [p for _, p in missing_cands])
-                        for (idx, p), sc in zip(missing_cands, h3_scores):
-                            h3_by_idx[idx] = sc
-                            if h3_score_cache is not None:
-                                h3_score_cache[p] = sc
-                    except Exception:
-                        pass
+                try:
+                    h3_scores = head3_rt.score_query_texts(query, [c[1] for c in cand_entries])
+                    h3_rel_thr = float(getattr(head3_rt, "relevance_threshold", 0.45))
+                    h3_ans_thr = float(getattr(head3_rt, "refusal_threshold", 0.50))
+                    for (idx, _, _, _, _), sc in zip(cand_entries, h3_scores):
+                        h3_by_idx[idx] = sc
+                except Exception:
+                    h3_by_idx = {}
 
         scored_paras: List[Tuple[float, int, str, set, float]] = []
         for idx, p, lex_sc, matched, lbl_b in cand_entries:
@@ -641,11 +476,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 return [top_p] + attached_bullets
 
         # Multi-bullet / multi-paragraph coverage when distinct query terms span multiple bullets (e.g. ARR+NRR+Churn)
-        top_h3_ans = h3_by_idx.get(top_idx, (0.0, 0.0))[1]
-        if is_secondary and top_h3_ans >= h3_ans_thr and not top_p.rstrip().endswith(":"):
-            max_bullets = 1
-        else:
-            max_bullets = min(max_items, 2) if is_secondary else max(max_items, 5)
+        max_bullets = min(max_items, 2) if is_secondary else max(max_items, 5)
         chosen_paras: List[Tuple[int, str]] = [(top_idx, top_p)]
         covered_toks = set(top_matched)
         remaining_toks = q_clean - covered_toks
@@ -687,40 +518,16 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
         sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", top_p) if len(s.strip()) > 15]
         if not sents:
             return [top_p]
-        head3_rt = _get_head3_runtime() if (query and len(sents) > 1) else None
-        can_trim_secondary = bool(is_secondary and head3_rt is not None and len(sents) >= 2 and max_items >= 2)
-        if not can_trim_secondary and (
-            (not is_secondary and max_items >= 3 and len(top_p) <= 950) or len(sents) <= max_items
-        ):
+        if (not is_secondary and max_items >= 3 and len(top_p) <= 950) or len(sents) <= max_items:
             return sents
 
-        sent_h3: List[Tuple[float, float]] = []
-        if head3_rt is not None and (len(sents) > max_items or can_trim_secondary):
-            if h3_score_cache is not None and all(s in h3_score_cache for s in sents):
-                sent_h3 = [h3_score_cache[s] for s in sents]
-            else:
-                try:
-                    sent_h3 = head3_rt.score_query_texts(query, sents)
-                    if h3_score_cache is not None:
-                        for s, sc in zip(sents, sent_h3):
-                            h3_score_cache[s] = sc
-                except Exception:
-                    sent_h3 = []
-
-        scored_cands: List[Tuple[float, int, str, float]] = []
+        scored_cands: List[Tuple[float, int, str]] = []
         for pos, cand in enumerate(sents):
             toks = _tok_norm(cand)
             overlap = _spec_weight(toks & q_clean)
-            lex_sc = overlap * 2.0 + (0.2 if pos == 0 else 0.0)
-            rel_p, ans_p = sent_h3[pos] if pos < len(sent_h3) else (0.0, 0.0)
-            fused_sc = lex_sc + (4.0 * ans_p + 1.5 * rel_p if sent_h3 else 0.0)
-            scored_cands.append((fused_sc, pos, cand, ans_p))
+            scored_cands.append((overlap * 2.0 + (0.2 if pos == 0 else 0.0), pos, cand))
         scored_cands.sort(key=lambda x: (-x[0], x[1]))
-        eff_max = max_items
-        sec_trim_thr = float(getattr(head3_rt, "refusal_threshold", 0.55)) if head3_rt is not None else 0.70
-        if is_secondary and sent_h3 and scored_cands and scored_cands[0][3] >= sec_trim_thr:
-            eff_max = 1
-        chosen = sorted(scored_cands[:eff_max], key=lambda x: x[1])
+        chosen = sorted(scored_cands[:max_items], key=lambda x: x[1])
         return [c[2] for c in chosen]
 
     def synthesize(
@@ -879,14 +686,6 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
 
         matched_docs = list(dict.fromkeys(c["doc_name"] for c in citations))
         is_compare = bool((extra or {}).get("is_compare"))
-        is_overview_any = is_chapter_overview or bool((extra or {}).get("is_overview"))
-        q_clean_pre = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
-        is_en_multihop_pre = (not any(ord(ch) > 127 for ch in (query or ""))) and len(q_clean_pre) >= 6
-        h3_cache, _, _ = self._batch_score_citations_h3(
-            query,
-            citations,
-            include_en_multihop_sec=is_en_multihop_pre and len(matched_docs) == 1,
-        )
 
         exact_para = None
         exact_cit = primary
@@ -935,13 +734,9 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             exact_path = str(exact_cit.get("section_path") or exact_cit.get("section") or "")
             child_prefix = f"{exact_path} > " if exact_path else ""
             q_clean_exact = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
-            ep_toks_exact = _tok_norm(f"{exact_cit.get('section', '')} {exact_para}")
-            uncovered_exact = q_clean_exact - ep_toks_exact
             max_sibs = 2 if len(q_clean_exact) >= 4 else 4
             exact_ev = float(exact_cit.get("evidence_score", 0.0) or 0.0)
-
-            is_en_exact = not any(ord(ch) > 127 for ch in (query or ""))
-            sib_cands: List[Tuple[bool, int, float, Dict[str, Any]]] = []
+            sub_lines: List[str] = []
             for sib in citations:
                 if sib is exact_cit or sib["doc_name"] != exact_cit["doc_name"]:
                     continue
@@ -950,16 +745,10 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 is_direct_sib = sib.get("evidence_label") == "direct_answer"
                 if not (is_child or is_direct_sib):
                     continue
-                sib_ev = float(sib.get("evidence_score", 0.0) or 0.0)
-                sib_novel = len(uncovered_exact & _tok_norm(f"{sib.get('section', '')} {sib.get('text', '')}"))
                 if len(q_clean_exact) >= 4 and not is_child:
-                    if sib_ev < exact_ev - 0.15 and (not is_en_exact or sib_novel == 0):
+                    sib_ev = float(sib.get("evidence_score", 0.0) or 0.0)
+                    if sib_ev < exact_ev - 0.15:
                         continue
-                sib_cands.append((is_child, sib_novel, sib_ev, sib))
-
-            sib_cands.sort(key=lambda item: (item[0], item[1] > 0, item[1], item[2]), reverse=True)
-            sub_lines: List[str] = []
-            for is_child, _, _, sib in sib_cands:
                 sib_sents = _filter_unique(
                     self.extract_best_sentences(
                         sib["text"],
@@ -967,7 +756,6 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                         max_items=3 if is_child else 2,
                         query=query,
                         is_secondary=not is_child,
-                        h3_score_cache=h3_cache,
                     )
                 )
                 if not sib_sents:
@@ -985,31 +773,12 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 followups = self._generate_followup_questions(query, citations, exclude_text=exact_para)
                 if followups:
                     parts.append("**Gợi ý hỏi tiếp:**\n" + "\n".join(followups[:3]))
-            span_text, span_conf = _maybe_extract_head5_span(
-                query,
-                exact_para or exact_cit.get("text", ""),
-                is_overview=is_overview_any,
-                is_compare=is_compare,
-            )
-            final_ans = _prepend_head5_badge(query, "\n\n".join(parts), span_text)
             return SynthesisResult(
-                answer=final_ans,
+                answer="\n\n".join(parts),
                 engine_name="Structured Extractive Synthesizer",
-                telemetry={
-                    "extracted_span": span_text,
-                    "span_confidence": round(float(span_conf), 4),
-                },
             )
 
-        lead_sents = _filter_unique(
-            self.extract_best_sentences(
-                primary["text"],
-                q_tokens,
-                max_items=2 if is_concise else 3,
-                query=query,
-                h3_score_cache=h3_cache,
-            )
-        )
+        lead_sents = _filter_unique(self.extract_best_sentences(primary["text"], q_tokens, max_items=2 if is_concise else 3, query=query))
         if lead_sents:
             parts.append(" ".join(lead_sents) + f" `[{primary['index']}]`")
 
@@ -1028,9 +797,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             for d_name, d_cits in by_doc_cmp.items():
                 short_d = d_name.split(" (")[0].replace("|", "/")
                 c0 = d_cits[0]
-                sents = self.extract_best_sentences(
-                    c0["text"], q_tokens, max_items=2, query=query, h3_score_cache=h3_cache
-                )
+                sents = self.extract_best_sentences(c0["text"], q_tokens, max_items=2, query=query)
                 summary_cell = (" ".join(sents) if sents else c0["text"][:200]).replace("\n", " ").replace("|", "/")[:240]
                 sec_cell = str(c0["section"]).replace("|", "/")[:60]
                 rows.append(f"| **{short_d}** | {sec_cell} | {summary_cell} | `[{c0['index']}]` |")
@@ -1044,11 +811,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 short_d = d_name.split(" (")[0]
                 d_lines: List[str] = []
                 for c in d_cits:
-                    sents = _filter_unique(
-                        self.extract_best_sentences(
-                            c["text"], q_tokens, max_items=2, query=query, h3_score_cache=h3_cache
-                        )
-                    )
+                    sents = _filter_unique(self.extract_best_sentences(c["text"], q_tokens, max_items=2, query=query))
                     if not sents:
                         continue
                     pg = c.get("page_number")
@@ -1060,7 +823,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             q_clean = {t for t in q_tokens if t not in _SYNTH_STOPWORDS} or set(q_tokens)
             p0_ev = float(primary.get("evidence_score", 0.0) or 0.0)
             p0_toks = _tok_norm(
-                f"{primary.get('section_path', '')} "
+                f"{primary.get('doc_name', '')} {primary.get('section_path', '')} "
                 f"{primary.get('section', '')} {primary.get('text', '')}"
             )
             uncovered = q_clean - p0_toks
@@ -1068,91 +831,34 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             p0_path = str(primary.get("section_path") or primary.get("section") or "")
             p0_child_prefix = f"{p0_path} > " if p0_path else ""
             has_ev_labels = bool(primary.get("evidence_label"))
-
-            is_en_multihop = (not any(ord(ch) > 127 for ch in (query or ""))) and len(q_clean) >= 6
-            sec_pool = list(citations[1:max_cits])
-            sec_max_ans: Dict[int, float] = {}
-            if is_en_multihop and sec_pool and query:
-                head3_rt = _get_head3_runtime()
-                if head3_rt is not None:
-                    flat_sents: List[str] = []
-                    flat_owners: List[int] = []
-                    for s_idx, c in enumerate(sec_pool):
-                        sec_hdr = str(c.get("section") or "").strip()
-                        c_sents = [
-                            s.strip()
-                            for s in re.split(r"(?<=[.!?])\s+", (c.get("text") or "").replace("\n", " "))
-                            if len(s.strip()) > 15
-                        ]
-                        if not c_sents and (c.get("text") or "").strip():
-                            c_sents = [(c.get("text") or "").strip()[:360]]
-                        for s_txt in c_sents[:6]:
-                            scored_s = f"{sec_hdr}: {s_txt}" if (sec_hdr and sec_hdr.lower() not in s_txt.lower()) else s_txt
-                            flat_sents.append(scored_s)
-                            flat_owners.append(s_idx)
-                    if flat_sents:
-                        missing_flat = [s for s in flat_sents if s not in h3_cache]
-                        if missing_flat:
-                            try:
-                                h3_new = head3_rt.score_query_texts(query, missing_flat)
-                                for s_k, sc_v in zip(missing_flat, h3_new):
-                                    h3_cache[s_k] = sc_v
-                            except Exception:
-                                pass
-                        for owner_idx, s_k in zip(flat_owners, flat_sents):
-                            sc_pair = h3_cache.get(s_k)
-                            if sc_pair is not None and sc_pair[1] > sec_max_ans.get(owner_idx, 0.0):
-                                sec_max_ans[owner_idx] = float(sc_pair[1])
-
-            sec_meta: List[Tuple[int, Dict[str, Any], bool, bool, float, int, float, bool]] = []
-            for s_idx, c in enumerate(sec_pool):
+            kept_extra = 0
+            for c in citations[1:max_cits]:
                 is_direct = (c.get("evidence_label") == "direct_answer") if has_ev_labels else True
                 c_path = str(c.get("section_path") or c.get("section") or "")
                 is_child = bool(p0_child_prefix and c_path.startswith(p0_child_prefix))
                 c_ev = float(c.get("evidence_score", 0.0) or 0.0)
-                c_toks = _tok_norm(f"{c.get('section', '')} {c.get('text', '')}")
-                novel_hits = len(uncovered & c_toks)
-                c_ans_p = sec_max_ans.get(s_idx, 0.0)
-                c_is_bridge = is_en_multihop and ("2nd-hop same-doc bridge" in str(c.get("evidence_reason") or ""))
-                sec_meta.append((s_idx, c, is_direct, is_child, c_ev, novel_hits, c_ans_p, c_is_bridge))
-
-            sec_meta.sort(
-                key=lambda item: (
-                    item[3],
-                    item[5] > 0 or item[6] >= 0.55 or item[7],
-                    item[5],
-                    round(item[6], 3),
-                    item[4],
-                ),
-                reverse=True,
-            )
-
-            kept_extra = 0
-            for _, c, is_direct, is_child, c_ev, novel_hits, c_ans_p, c_is_bridge in sec_meta:
                 if len(q_clean) >= 4:
-                    extra_cap = 3 if (is_en_multihop and (novel_hits >= 1 or c_ans_p >= 0.55 or c_is_bridge)) else 2
-                    if kept_extra >= extra_cap and not is_child:
+                    if kept_extra >= 2 and not is_child:
                         continue
+                    c_toks = _tok_norm(f"{c.get('section', '')} {c.get('text', '')}")
+                    novel_hits = len(uncovered & c_toks)
                     keep = (
                         is_child
                         or (novel_hits >= 1 and (p0_cov < 0.90 or c_ev >= p0_ev - 0.15))
                         or (p0_cov < 0.75 and is_direct and c_ev >= p0_ev - 0.12)
-                        or (is_en_multihop and (c_ans_p >= 0.55 or c_is_bridge))
                     )
                     if not keep:
                         continue
                 else:
                     if not (is_child or (is_direct and c_ev >= p0_ev - 0.10)):
                         continue
-                sec_max_items = 1 if (not is_child and (p0_cov >= (0.75 if is_en_multihop else 0.65))) else 2
                 sents = _filter_unique(
                     self.extract_best_sentences(
                         c["text"],
                         q_tokens,
-                        max_items=sec_max_items,
+                        max_items=1 if (p0_cov >= 0.75 and not is_child) else 2,
                         query=query,
                         is_secondary=True,
-                        h3_score_cache=h3_cache,
                     )
                 )
                 if not sents:
@@ -1181,20 +887,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             followups = self._generate_followup_questions(query, citations, exclude_text=" ".join(lead_sents))
             if followups:
                 parts.append("**Gợi ý hỏi tiếp:**\n" + "\n".join(followups[:3]))
-        lead_joined = " ".join(lead_sents)
-        span_source = lead_joined if len(lead_joined) >= 40 else primary.get("text", "")
-        span_text, span_conf = _maybe_extract_head5_span(
-            query,
-            span_source,
-            is_overview=is_overview_any,
-            is_compare=is_compare,
-        )
-        final_ans = _prepend_head5_badge(query, "\n\n".join(parts), span_text)
         return SynthesisResult(
-            answer=final_ans,
+            answer="\n\n".join(parts),
             engine_name="Structured Extractive Synthesizer",
-            telemetry={
-                "extracted_span": span_text,
-                "span_confidence": round(float(span_conf), 4),
-            },
         )

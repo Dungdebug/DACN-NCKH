@@ -1,0 +1,16 @@
+{
+  "output_jsonl": "C:\\Users\\ACER\\Downloads\\Cai-tien-chatgpt\\NCKH-DACN-Report\\NCKH-DACN\\data\\struct_hope_bin\\sft_train.jsonl",
+  "total_samples": 12107,
+  "total_tokens": 6000974,
+  "task_counts": {
+    "QA": 7265,
+    "SUM": 4237,
+    "REFUSAL": 605
+  },
+  "vi_qa_loaded": {
+    "qa": 27184,
+    "refusal": 9216
+  },
+  "leakage_blocked": 0,
+  "zero_leakage_verified": true
+}

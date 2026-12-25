@@ -282,6 +282,7 @@ def chunk_pdf_by_headings(
     chunk_cls: Any,
     max_chars: int = 1300,
     overlap_chars: int = 150,
+    layout=None,
 ) -> List[Any]:
     """
     Heading-aligned PDF parser & word-safe chunker spanning across page breaks.
@@ -343,6 +344,8 @@ def chunk_pdf_by_headings(
         return acc
 
     current_sec = _start_section(1, "Mở đầu", page_pairs[0][0])
+    from webapp.layout_local import key, level
+    layout = layout or {}
     head2_rt = _get_head2_runtime()
     neural_bullet_lines: Set[Tuple[int, str]] = set()
     _H2_LEVEL_MAP = {"CHAPTER": 1, "SECTION": 2, "SUBSECTION": 3}
@@ -369,7 +372,7 @@ def chunk_pdf_by_headings(
                 if stripped_l and not _PAGE_NUM_ONLY_RE.match(stripped_l):
                     cand_idx.append(li)
                     cand_lines.append(stripped_l)
-                    cand_meta.append({"font_size_ratio": 1.0, "is_bold": False, "page_pos_ratio": li / denom})
+                    cand_meta.append(layout.get((page_num,key(stripped_l)), {"font_size_ratio": 1.0, "is_bold": False, "page_pos_ratio": li / denom}))
             if cand_lines:
                 try:
                     cls_out = head2_rt.classify_lines(cand_lines, layout_meta=cand_meta)
@@ -389,8 +392,11 @@ def chunk_pdf_by_headings(
                 in_footnote = True
                 continue
 
+            meta = layout.get((page_num,key(ln)))
+            if meta and meta.get("running") and not _CHAP_RE.match(ln):
+                continue
             h2_lbl, h2_conf = h2_preds.get(li, ("", 0.0))
-            if h2_lbl == "TOC_FOOTNOTE" and h2_conf >= 0.72 and not _CHAP_RE.match(ln):
+            if not meta and h2_lbl == "TOC_FOOTNOTE" and h2_conf >= 0.72 and not _CHAP_RE.match(ln):
                 continue
             if h2_lbl == "BULLET_ITEM" and h2_conf >= 0.60:
                 neural_bullet_lines.add((page_num, ln))
@@ -408,6 +414,10 @@ def chunk_pdf_by_headings(
                     and not _FOOTNOTE_CITE_RE.match(ln)
                 ):
                     hd = (_H2_LEVEL_MAP[h2_lbl], ln[:95])
+                if hd is None and not in_footnote and 4<=len(ln)<=100 and not _CAPTION_RE.match(ln) and "...." not in ln:
+                    learned = level(ln,meta)
+                    if learned:
+                        hd = (learned,ln)
                 if hd is not None:
                     lvl, title = hd
                     # Merge consecutive chapter subtitle line if previous section was a bare "Chương X" with no body yet
@@ -446,6 +456,8 @@ def chunk_pdf_by_headings(
             buf_lines.clear()
 
         for p_num, ln in sec.lines:
+            if buf_lines and p_num != buf_page:
+                _flush_para()
             if not ln:
                 _flush_para()
                 continue
@@ -468,7 +480,7 @@ def chunk_pdf_by_headings(
         _flush_para()
 
         sec_text = "\n\n".join(para_parts).strip()
-        if not sec_text or len(sec_text) < 25:
+        if not sec_text or sec_text == sec.title:
             continue
 
         def _page_at_offset(off: int) -> int:
@@ -482,7 +494,7 @@ def chunk_pdf_by_headings(
 
         splits = word_safe_split(sec_text, max_chars=max_chars, overlap_chars=overlap_chars)
         for s_off, e_off, piece in splits:
-            if len(piece) < 25:
+            if not piece.strip():
                 continue
             ch_p_start = _page_at_offset(s_off)
             ch_p_end = _page_at_offset(max(s_off, e_off - 1))
@@ -505,8 +517,8 @@ def chunk_pdf_by_headings(
                     end_position=global_cursor + e_off,
                     section_uid=sec.section_uid,
                     title=sec.title,
-                    page_start=sec.page_start,
-                    page_end=max(sec.page_end, ch_p_end),
+                    page_start=ch_p_start,
+                    page_end=ch_p_end,
                 )
             )
             chunk_idx += 1
@@ -822,36 +834,18 @@ class OutOfScopeGuard:
 
         best_norm_cov = 0.0
         best_acc_cov = 0.0
-        union_toks: set = set()
-        for idx_c, c in enumerate(citations[:4]):
+        for c in citations[:3]:
             combo = f"{c.get('doc_name', '')} {c.get('section', '')} {c.get('section_path', '')} {c.get('text', '')}"
             c_toks = set(_norm_tokens(combo))
-            union_toks |= c_toks
-            if idx_c < 3:
-                norm_cov = len(q_set & c_toks) / max(1, len(q_set))
-                if norm_cov > best_norm_cov:
-                    best_norm_cov = norm_cov
+            norm_cov = len(q_set & c_toks) / max(1, len(q_set))
+            if norm_cov > best_norm_cov:
+                best_norm_cov = norm_cov
 
-                if q_accent:
-                    c_acc = {w for w in re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFC", combo.lower())) if not w.isascii()}
-                    acc_cov = len(q_accent & c_acc) / len(q_accent)
-                    if acc_cov > best_acc_cov:
-                        best_acc_cov = acc_cov
-
-        # Non-accented (EN) long multi-hop queries may distribute evidence across top citations
-        if not q_accent and len(q_set) >= 6:
-            union_cov = len(q_set & union_toks) / max(1, len(q_set))
-            union_thr = 0.35 if len(q_set) >= 10 else 0.40
-            if union_cov >= union_thr:
-                return False
-            if (
-                len(citations) >= 2
-                and citations[0].get("evidence_label") == "direct_answer"
-                and citations[1].get("evidence_label") in ("direct_answer", "supporting")
-                and float(citations[0].get("evidence_score", 0.0) or 0.0) >= 0.55
-                and best_norm_cov >= 0.22
-            ):
-                return False
+            if q_accent:
+                c_acc = {w for w in re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFC", combo.lower())) if not w.isascii()}
+                acc_cov = len(q_accent & c_acc) / len(q_accent)
+                if acc_cov > best_acc_cov:
+                    best_acc_cov = acc_cov
 
         # Refuse when normalized content coverage is too low (<0.40), or borderline (<0.55) with weak accented Vietnamese match
         if best_norm_cov < 0.40:

@@ -69,6 +69,11 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--thermal_safe", action="store_true", help="Cap CPU/GPU load & temperature (50-60%% duty cycle, <=72C)")
+    parser.add_argument("--cpu_threads", type=int, default=0, help="Cap PyTorch CPU threads (0=default)")
+    parser.add_argument("--step_cooldown_ms", type=float, default=0.0, help="Inter-step GPU cooldown pause in ms")
+    parser.add_argument("--max_gpu_temp_c", type=float, default=0.0, help="Pause briefly if GPU temp >= this Celsius threshold")
+    parser.add_argument("--save_interval_sec", type=float, default=1800.0, help="Periodic latest.pt save interval in seconds")
     parser.add_argument("--scan-only", action="store_true", help="Only scan hardware & save results/hardware_plan.json")
     args = parser.parse_args()
 
@@ -86,6 +91,32 @@ def main() -> int:
     resolved_target_tokens = int(args.target_tokens if args.target_tokens is not None else sh_auto["target_tokens"])
     resolved_max_vram_mb = float(args.max_vram_mb if args.max_vram_mb is not None else sh_auto["max_vram_mb"])
     resolved_vram_frac = float(sh_auto["vram_memory_fraction"]) or 0.75
+    resolved_cpu_threads = int(args.cpu_threads)
+    resolved_cooldown_ms = float(args.step_cooldown_ms)
+    resolved_max_temp_c = float(args.max_gpu_temp_c)
+    resolved_save_sec = float(args.save_interval_sec)
+    resolved_low_prio = False
+
+    if args.thermal_safe:
+        # Preserve effective batch (micro_batch * grad_accum) while halving instantaneous GPU load
+        if args.micro_batch_size is None and args.grad_accum_steps is None and resolved_micro_batch >= 8:
+            resolved_micro_batch = 4
+            resolved_grad_accum = max(2, resolved_grad_accum * 2)
+        if resolved_cpu_threads <= 0:
+            resolved_cpu_threads = 4
+        if resolved_cooldown_ms <= 0.0:
+            resolved_cooldown_ms = 180.0
+        if resolved_max_temp_c <= 0.0:
+            resolved_max_temp_c = 72.0
+        if args.save_interval_sec == 1800.0:
+            resolved_save_sec = 300.0
+        resolved_low_prio = True
+        print(
+            f"[Thermal-Safe Mode] micro_batch={resolved_micro_batch}, grad_accum={resolved_grad_accum}, "
+            f"cpu_threads={resolved_cpu_threads}, cooldown={resolved_cooldown_ms}ms/step, "
+            f"max_gpu_temp={resolved_max_temp_c}C, save_every={resolved_save_sec:.0f}s",
+            flush=True,
+        )
 
     if not TOK_PATH.exists() or not TRAIN_BIN.exists() or not VAL_BIN.exists():
         build_corpus_to_target(target_tokens=2_000_000, vocab_size=args.vocab_size, max_rounds=40, force_rebuild=True)
@@ -142,7 +173,12 @@ def main() -> int:
         lr=args.lr,
         max_vram_mb=resolved_max_vram_mb if resolved_max_vram_mb > 0 else 3072.0,
         vram_memory_fraction=resolved_vram_frac,
+        save_interval_sec=resolved_save_sec,
         resume=args.resume,
+        cpu_threads=resolved_cpu_threads,
+        step_cooldown_ms=resolved_cooldown_ms,
+        max_gpu_temp_c=resolved_max_temp_c,
+        low_priority=resolved_low_prio,
     )
     res = run_training(model, cfg, tcfg, smoke_test_only=(args.mode == "smoke"))
     print(json.dumps(res, indent=2))

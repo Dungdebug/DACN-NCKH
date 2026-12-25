@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import math
 import os
-from pathlib import Path
 import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -209,7 +208,6 @@ class HybridReranker:
         explicit_multidoc: bool,
         mentioned_doc_ids: Set[str],
         doc_router_probs: Optional[Dict[str, float]] = None,
-        same_doc_min_ratio: float = 0.58,
     ) -> List[FusedCandidate]:
         if not candidates:
             return []
@@ -233,20 +231,21 @@ class HybridReranker:
             if s1 >= 1.18 * max(s2, 1e-9):
                 return top1_chs[:base_k]
 
-            p1 = float(doc_router_probs.get(top1_did, 0.0)) if doc_router_probs else 0.0
-            p2 = float(doc_router_probs.get(top2_did, 0.0)) if doc_router_probs else 0.0
-            allow_doc2 = (s2 >= 0.88 * s1) and (
-                not doc_router_probs or (p1 > 0.0 and p2 >= 0.45 and p2 >= 0.82 * p1)
-            )
+            allow_doc2 = s2 >= 0.88 * s1
+            if not allow_doc2 and doc_router_probs:
+                p1 = float(doc_router_probs.get(top1_did, 0.0))
+                p2 = float(doc_router_probs.get(top2_did, 0.0))
+                if p1 > 0.0 and p2 >= 0.82 * p1 and p2 >= 0.45:
+                    allow_doc2 = True
 
-            # Keep up to max(3, base_k - 1) chunks from top1_did down to same_doc_min_ratio * s1
+            # Keep up to max(3, base_k - 1) chunks from top1_did down to 0.58 * s1
             # so 2nd-hop supporting chunks of the winning doc stay together.
             top1_limit = max(3, base_k - 1) if allow_doc2 else base_k
             picked: List[FusedCandidate] = [top1_chs[0]]
             for c in top1_chs[1:]:
                 if len(picked) >= top1_limit:
                     break
-                if c.final_score >= same_doc_min_ratio * s1:
+                if c.final_score >= 0.58 * s1:
                     picked.append(c)
 
             if allow_doc2:
@@ -296,15 +295,12 @@ class HybridReranker:
         chap_variants: List[Tuple[str, str]] = cues["chap_variants"]  # type: ignore[assignment]
         chap_nums = [a for a, _ in chap_variants]
 
-        wants_all = (
-            any(
-                kw in norm_query
-                for kw in (
-                    "tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "chi tiet",
-                    "day du", "tron bo", "muc con", "cac muc", "gom nhung", "phan nao",
-                )
+        wants_all = any(
+            kw in norm_query
+            for kw in (
+                "tong quan", "tom tat", "tat ca", "toan bo", "noi dung", "chi tiet",
+                "day du", "tron bo", "overview", "summarize", "all", "muc con", "cac muc", "gom nhung", "phan nao",
             )
-            or bool(re.search(r"\b(?:all|overview|summarize)\b", norm_query))
         )
         explicit_multidoc = (
             bool(req.is_compare)
@@ -332,42 +328,6 @@ class HybridReranker:
                 channel_scores={"metadata_expand": round(fallback_score, 4)},
                 matched_signals=["subtree_expand"],
             )
-
-        # Case 0: Spaceless filename overview match (e.g. "báo cáo chuyên ngành có gì" -> BAOCAOCHUYENNGANH.docx)
-        if len(mentioned_doc_ids) == 1 and (req.is_overview or wants_all) and not chap_nums:
-            only_did = next(iter(mentioned_doc_ids))
-            rec = corpus.documents.get(only_did)
-            if rec is not None:
-                stem = strip_accents(Path(rec.name.split(" (")[0]).stem.lower())
-                stem_clean = re.sub(r"^[0-9a-f]{8}_", "", stem)
-                stem_compact = re.sub(r"[^a-z0-9]+", "", stem_clean)
-                if len(stem_compact) >= 6:
-                    rem_q = re.sub(
-                        r"\b(?:tong quan|tom tat|co nhung gi|co gi|gom nhung gi|gom gi|noi ve gi|la gi|noi dung|toan bo|tai lieu|file|ve|cua|trong)\b",
-                        " ",
-                        norm_query,
-                    )
-                    rem_compact = re.sub(r"[^a-z0-9]+", "", rem_q)
-                    if rem_compact == stem_compact:
-                        base_ref = max(reranked[0].final_score if reranked else 0.05, 0.05)
-                        doc_lead = [
-                            ch
-                            for ch in corpus.chunks
-                            if ch.doc_id == only_did
-                            and not cls._is_toc_chunk(ch)
-                            and not getattr(ch, "is_boilerplate", False)
-                            and len((ch.text or "").strip()) >= 25
-                        ]
-                        if not doc_lead:
-                            doc_lead = [
-                                ch
-                                for ch in corpus.chunks
-                                if ch.doc_id == only_did and not cls._is_toc_chunk(ch)
-                            ]
-                        doc_lead.sort(key=lambda c: getattr(c, "order_index", 0))
-                        if doc_lead:
-                            wrapped = [_wrap_chunk(ch, base_ref) for ch in doc_lead[: req.top_k]]
-                            return wrapped, True, False
 
         # Case A: Explicit chapter-wide request ("tất cả chương 2", "tóm tắt chương 1")
         if cfg.enable_subtree_expansion and chap_nums and wants_all:
@@ -522,18 +482,12 @@ class HybridReranker:
                     return [c for _, c in scored_scoped[: req.top_k]], False, False
 
         # Route C: Standard doc-scoped top selection + multi-page continuation
-        is_en_multihop = (
-            not any(ord(ch) > 127 for ch in (req.resolved_query or ""))
-            and len(norm_tokens(req.resolved_query)) >= 8
-        )
-        same_doc_ratio = 0.34 if is_en_multihop else 0.58
         top = cls._select_doc_scoped_top(
             reranked,
             req.top_k,
             explicit_multidoc=explicit_multidoc,
             mentioned_doc_ids=mentioned_doc_ids,
             doc_router_probs=doc_router_probs,
-            same_doc_min_ratio=same_doc_ratio,
         )
 
         if cfg.enable_multipage_continuation and top and not multi_doc_overview and not req.is_compare:
@@ -583,10 +537,8 @@ class HybridReranker:
             for cand in top[1:]:
                 if cand.chunk_id in seen_cids:
                     continue
-                same_doc = cand.chunk.doc_id == top_ch.doc_id
-                same_sec = same_doc and cand.chunk.section == top_ch.section
-                score_thr = top_sc * (same_doc_ratio if same_doc else 0.58)
-                if same_sec or cand.final_score >= score_thr:
+                same_sec = cand.chunk.doc_id == top_ch.doc_id and cand.chunk.section == top_ch.section
+                if same_sec or cand.final_score >= top_sc * 0.58:
                     filtered.append(cand)
                     seen_cids.add(cand.chunk_id)
 

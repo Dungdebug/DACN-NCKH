@@ -9,74 +9,77 @@
 \usepackage{url}
 \usepackage[hidelinks]{hyperref}
 
-\title{Homegrown AI v3.0: A 100\% Self-Contained Zero-LLM Five-Head Neural Architecture on From-Scratch \textsc{Struct-HOPE} and \textsc{SA-CMS} for Air-Gapped Document Question Answering}
+\title{100\% Homegrown Zero-LLM Multi-Task Neural Architecture on From-Scratch \textsc{Struct-HOPE} for Air-Gapped Vietnamese Document Question Answering}
 
 \author{
 \IEEEauthorblockN{NCKH / \DJ{}ACN Research Team}
 \IEEEauthorblockA{Department of Information Technology\\
 Air-Gapped Document Intelligence \& Nested Learning Laboratory\\
-Branch: \texttt{main} (Homegrown AI v3.0, \texttt{format\_version=3})}
+Branch: \texttt{feat/zero-llm-unified-encoder} (Commit \texttt{e699198})}
 }
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Sovereign and air-gapped Vietnamese and bilingual document question-answering (Q\&A) deployments often forbid not only cloud or local generative Large Language Models (LLMs), but also external third-party pre-trained weights, HuggingFace hubs, and external model libraries. Building on the theoretical foundations of Continuum Memory Systems (CMS) and HOPE~\cite{behrouz2025nested,behrouz2025titans}, we present \textbf{Homegrown AI v3.0}, a strictly verified, 100\% homegrown Zero-LLM architecture (\texttt{external\_pretrained\_models=[]}) combining our from-scratch \textsc{Struct-HOPE} backbone ($\sim$15.16M parameters; 100M-token pretraining Val PPL 27.672 vs.\ 27.946 for baseline HOPE; SFT Val PPL 39.352 vs.\ 39.864, QA F1 13.86\% vs.\ 11.64\%), our Structure-Aligned CMS (\textsc{SA-CMS}) with Level-3 domain/version tagging, bounded LRU ingest prewarming, and five lightweight PyTorch multi-task heads totaling \textbf{2,179,376 parameters} (\textbf{8.34\,MB} checkpoint). Atop frozen LayerNorm-de-biased \textsc{Struct-HOPE} pooled and per-token hidden states fused ($\alpha=0.35$) with deterministic Vietnamese-diacritic hashing (74.78\,MB encoder peak VRAM), we train across 3 seeds (\texttt{42, 123, 2026}) on a strictly doc-disjoint corpus (2,185 train / 400 val documents; \textbf{0 data overlaps} audited across all 9 benchmark sources, 3,975 queries, 19,862 passages, and 2,585 doc IDs) within \textbf{612.62\,MB} peak VRAM on an NVIDIA GeForce GTX 1650 Ti: Head~1 v3 (\texttt{ContrastiveProjectionHead}, $384{\to}768{\to}384$, VI MRR@5 $0.9460 \pm 0.0146$, EN MRR@5 $0.6606 \pm 0.0068$), Head~2 (\texttt{StructureClassifierHead}, Val Macro-F1 $78.97\% \pm 0.75\%$), Head~3 v3 (\texttt{SentenceRefusalHead}, $1540{\to}384{\to}96{\to}2$, Chunk Refusal F1 $93.96\% \pm 0.32\%$, \textbf{0.00\% $\pm$ 0.00\% OOS-Hard FAR} across all 3 seeds, VI Sent-Span Acc@1 $96.86\% \pm 0.89\%$), Head~4 v3 (\texttt{DocRouterHead}, $K{=}20$ hard multi-doc episodes, EN Top-1 $93.73\% \pm 0.61\%$ / Top-3 $99.89\% \pm 0.15\%$), and \textbf{new Head~5} (\texttt{AnswerSpanHead}, $1536{\to}256{\to}\mathrm{ResConv1d}(3){\to}2$ over \textsc{Struct-HOPE} token states, \textbf{VI Span EM $73.72\% \pm 0.91\%$ / Token-F1 $85.99\% \pm 0.95\%$}). Across a held-out 3-dataset suite (114 queries / 69 documents / 285 chunks), Homegrown AI v3.0 lifts pooled pass rate from 56.14\% to \textbf{74.56\%} ($+18.42$\,pp), Recall@5/MRR to \textbf{99.02\%} ($+10.78$\,pp), required-fact recall to \textbf{67.36\%} ($+17.60$\,pp), and Refusal F1 to \textbf{96.00\%} ($+33.14$\,pp; 0 missed refusals) with \textbf{0.00\%} leakage, achieving \textbf{100.00\%} (36/36) on VI-RAG 6-Bucket Gold and \textbf{51.67\%} (91.2\% of the 56.67\% Zero-Hallucination oracle ceiling) on 60-document HotpotQA, while LRU prewarming cuts pooled latency by \textbf{$-26.6\%$ p50} (299.38\,ms) and \textbf{$-53.4\%$ p95} (417.32\,ms) versus v2.5.
+Sovereign and air-gapped Vietnamese document question-answering (Q\&A) deployments often forbid not only cloud or local generative Large Language Models (LLMs), but also any external third-party pre-trained weights, HuggingFace downloads, or external model libraries. We present a strictly verified, 100\% homegrown Zero-LLM architecture built exclusively from in-repository models trained from scratch on commodity hardware. Our unified encoder (\texttt{StructHopeHomegrownEncoder}) extracts 384-dimensional, LayerNorm-de-biased FP32 masked mean-pooled representations from our own from-scratch \textsc{Struct-HOPE} continual-memory model (15.16M parameters, custom 8K BPE tokenizer, read-only $\eta_{\text{scale}}=0.0$, max length 256) and fuses them ($\alpha=0.35$) with deterministic Vietnamese-diacritic local hash embeddings, consuming only 74.78\,MB encoder peak VRAM (18.39\,ms/query). Atop this frozen homegrown backbone, we train two lightweight PyTorch multi-task heads (463,433 parameters; 1.775\,MB checkpoint) across 3 seeds (\texttt{42, 123, 2026}) on a doc-disjoint corpus (32 train / 10 validation documents; 0 leakage across all 3 leakage audits) in 82.54\,s on an NVIDIA GeForce GTX 1650 Ti (339.3\,MB peak VRAM): Head~2 classifies 6 document line structures (3-seed Val Macro-F1 $78.75\% \pm 0.45\%$) and Head~3 performs temperature-calibrated relevance and selective refusal verification (3-seed Val Relevance F1 $94.81\% \pm 0.67\%$, Refusal F1 $97.17\% \pm 0.22\%$, FAR $3.24\% \pm 0.00\%$, OOS-Hard FAR $0.00\% \pm 0.00\%$; deployed \texttt{seed=123} temperature $T=1.0904$). On a held-out 36-query 6-bucket Vietnamese RAG benchmark, single-variable ablation (R0$\to$R3) achieves \textbf{97.22\%} end-to-end pass rate (35/36 vs. 91.67\% [33/36] baseline; $+5.56$\,pp, McNemar $1/3$ $p=0.6171$, permutation $p=0.6373$, Holm-Bonferroni $p=1.0$), \textbf{100.00\%} Recall@5, eliminates \textbf{100\%} of cross-document leakage ($10.00\% \to 0.00\%$), lifts required-fact recall up to 95.83\% (R2) / 93.61\% (R3), preserves 100.00\% Refusal F1 within 101.9\,MB GPU VRAM ($p_{50}=115.5$\,ms, $p_{95}=472.8$\,ms), and reproduces identical 97.22\% accuracy and 0.00\% leakage in CPU-only mode (0.0\,MB VRAM, $p_{50}=170.0$\,ms, $p_{95}=784.2$\,ms).
 \end{abstract}
 
 \begin{IEEEkeywords}
-100\% Homegrown AI, Zero-LLM RAG, Struct-HOPE, SA-CMS, Nested Learning, Five-Head Multi-Task Architecture, Extractive Answer Span Pointer, LRU Prewarming, Selective Refusal
+100\% Homegrown AI, Zero-LLM RAG, Struct-HOPE, Nested Learning, Vietnamese Document QA, Multi-Task Neural Heads, Selective Refusal
 \end{IEEEkeywords}
 
 \section{Introduction}
-High-assurance Vietnamese and bilingual (Vietnamese--English) document Q\&A systems in government, healthcare, legal, and academic institutions face strict air-gapped sovereignty requirements. Beyond prohibiting external LLM APIs and multi-billion-parameter generative decoders due to privacy, 4\,GB GPU limits, and hallucination risks~\cite{chen2024rgb,joren2025sufficient}, sovereign deployments increasingly forbid external pre-trained checkpoints and third-party model hubs so that every weight in production is 100\% team-authored, auditable, and reproducible from scratch.
+High-assurance Vietnamese and bilingual (Vietnamese--English) document Q\&A systems in government, healthcare, legal, and academic settings face stringent air-gapped sovereignty requirements. Beyond prohibiting external LLM APIs and multi-billion-parameter generative decoders due to privacy, 4\,GB GPU limits, and hallucination risks~\cite{chen2024rgb,joren2025sufficient}, many sovereign deployments also forbid external pre-trained checkpoints and third-party model hubs entirely so that every weight in production is 100\% team-authored, auditable, and reproducible from scratch.
 
-Purely lexical Zero-LLM baselines built on hashing, Okapi BM25~\cite{robertson2009probabilistic}, and regex heading parsers guarantee zero hallucination and low latency, yet degrade sharply on multi-document disambiguation, 60-file retrieval, hierarchical section routing, and selective abstention. Prior neural retrieval stacks typically import external pre-trained encoders such as \texttt{multilingual-e5}~\cite{wang2024multilingual}, violating strict supply-chain self-containment. Meanwhile, our Stage-1 v1.0 two-head prototype (463K params) eliminated cross-document leakage on 5 documents, and our v2.5 four-head milestone (1.094M params) reached 100\% on VI-RAG and 51.67\% on 60-file HotpotQA, but still lacked token-level extractive sub-span pointing, hard $K{=}20$ multi-doc routing capacity, Level-3 domain/version metadata, and low-latency passage prewarming.
+Purely lexical Zero-LLM baselines built on hashing, Okapi BM25~\cite{robertson2009probabilistic}, and regular-expression heading parsers guarantee zero hallucination and low latency, yet struggle with multi-document disambiguation, hierarchical section routing, and short or bilingual queries. Prior neural retrieval stacks typically remedy these gaps by importing external pre-trained encoders, breaking strict supply-chain self-containment and adding hundreds of megabytes of third-party weights and framework dependencies.
 
-To clarify scientific provenance, the foundational \textbf{Continuum Memory System (CMS)} and \textbf{HOPE} architectures originate from Behrouz et al.\ (Google Research / NeurIPS 2025, \texttt{arXiv:2512.24695v1})~\cite{behrouz2025nested}, building on Titans~\cite{behrouz2025titans}. Our group's proposed contributions---built and trained 100\% in-repository with zero external AI models (\texttt{external\_pretrained\_models=[]})---are:
+In this work, we eliminate all external AI models, external checkpoints, and \texttt{transformers}/HuggingFace dependencies, demonstrating a \textbf{100\% homegrown Zero-LLM neural retrieval and verification architecture} built solely on our repository's own from-scratch components:
 \begin{enumerate}
-    \item \textbf{From-Scratch \textsc{Struct-HOPE} Backbone and Domain/Version-Tagged \textsc{SA-CMS}:} We extend CMS/HOPE into Structure-Aligned CMS (\textsc{SA-CMS}, enhanced in v3.0 with deterministic Level-3 \texttt{domain\_tag} and \texttt{version\_tags} indexing) and \textsc{Struct-HOPE} ($\sim$15.16M parameters, custom 8K BPE tokenizer), outperforming matched-budget \texttt{baseline\_hope} in 100M pretraining (Val PPL 27.672 vs.\ 27.946) and SFT (Val PPL 39.352 vs.\ 39.864; QA F1 13.86\% vs.\ 11.64\%), then freeze it inside \texttt{StructHopeHomegrownEncoder} (74.78\,MB encoder peak VRAM) to emit both pooled 384-d vectors and unpooled per-token hidden states $[B, T, 384]$.
-    \item \textbf{Homegrown AI v3.0 Five-Head Multi-Task Architecture (2,179,376 Parameters, 8.34\,MB):} Trained across 3 seeds (\texttt{42, 123, 2026}) with \textbf{0 data leakage} audited across all 9 benchmark sources (3,975 queries, 19,862 passages, 2,585 doc IDs) within 612.62\,MB peak VRAM on a GTX 1650 Ti: widened Head~1 v3 ($384{\to}768{\to}384$), Head~2 ($396{\to}128{\to}6$), widened Head~3 v3 ($1540{\to}384{\to}96{\to}2$, achieving \textbf{0.00\% $\pm$ 0.00\% OOS-Hard FAR} across all 3 seeds), widened Head~4 v3 ($1160{\to}256{\to}64{\to}1$ trained on hard $K{=}20$ episodes), and \textbf{new Head~5 (\texttt{AnswerSpanHead})}, a token-level extractive sub-span pointer achieving \textbf{73.72\% $\pm$ 0.91\% VI Span EM} and \textbf{85.99\% $\pm$ 0.95\% VI Token-F1}.
-    \item \textbf{LRU Prewarm Speedup, Multi-Dataset Verification, and Preserved Stage-1 Ablation:} Bounded LRU passage caching (16,384 entries) with batch-64 ingest prewarming cuts pooled latency by \textbf{$-26.6\%$ p50} ($407.94 \to 299.38$\,ms) and \textbf{$-53.4\%$ p95} ($895.62 \to 417.32$\,ms), and 60-file HotpotQA latency by \textbf{$-44.1\%$ p50 / $-56.4\%$ p95} ($590.79/973.36 \to 330.31/424.40$\,ms), while delivering \textbf{74.56\%} pooled pass rate ($+18.42$\,pp), \textbf{99.02\%} Recall@5/MRR, \textbf{96.00\%} Refusal F1, \textbf{0.00\%} leakage, \textbf{100.00\%} (36/36) on VI-RAG, and \textbf{51.67\%} (91.2\% of the 56.67\% oracle ceiling) on HotpotQA. We keep Stage-1 v1.0 ablation and its $p$-values strictly isolated from v3.0.
+    \item \textbf{From-Scratch \textsc{Struct-HOPE} Backbone Reused as a Frozen Homegrown Encoder:} We keep our existing from-scratch \textsc{Struct-HOPE} continual-memory model ($\sim$15.16M parameters, inspired by Nested Learning~\cite{behrouz2025nested}) intact and extract LayerNorm-de-biased FP32 masked mean-pooled hidden states ($\eta_{\text{scale}}=0.0$, max length 256), fused ($\alpha=0.35$) with deterministic Vietnamese-diacritic local hash embeddings inside \texttt{StructHopeHomegrownEncoder} (74.78\,MB encoder VRAM; 101.9\,MB full runtime VRAM; 0.0\,MB on CPU).
+    \item \textbf{Multi-Seed Trained Multi-Task Neural Heads with Zero Data Leakage:} Atop the frozen 384-d homegrown representation, we train a 6-class layout-fused structure classifier (Head~2, 51,846 parameters) and a temperature-calibrated sentence relevance and refusal gate (Head~3, 411,587 parameters; total 463,433 parameters / 1.775\,MB checkpoint) across 3 seeds (\texttt{42, 123, 2026}) on a doc-disjoint 32/10 document split with 0 leakage across all 3 automated leakage audits.
+    \item \textbf{Honest Single-Variable Ablation (GPU \& CPU-Only) and Full Compliance Audit:} We report a controlled R0$\to$R3 ablation plus a real CPU-only deployment evaluation on a held-out 36-query 6-bucket benchmark, reaching \textbf{97.22\%} pass rate (35/36, $+5.56$\,pp over a strong 91.67\% baseline), \textbf{100.00\%} Recall@5, complete elimination of cross-document leakage ($10.00\% \to 0.00\%$), 100.00\% Refusal F1, 0 AST Zero-LLM violations across 34 Python files, and an honest analysis of both the single remaining failure (\texttt{q09}) and the baseline-ceiling power limit on $n=36$.
 \end{enumerate}
 
 \section{Related Work}
 
 \subsection{Nested Memory Architectures and Test-Time Memorization}
-Recent sequence-modeling research interprets deep architectures as nested optimization hierarchies across multiple memory timescales. Titans~\cite{behrouz2025titans} introduces neural long-term memory modules updated at test time via surprise-driven gradients. Extending this paradigm, Behrouz et al.~\cite{behrouz2025nested} formulate Continuum Memory Systems (CMS) and the HOPE architecture to mitigate catastrophic forgetting over long contexts. Building directly on these foundations, our group designed and trained \textsc{Struct-HOPE} ($\sim$15.16M parameters) from scratch by introducing Structure-Triggered CMS (ST-CMS) and Structure-Gated Dual-Scale Delta Gradient Descent, alongside \textsc{SA-CMS} for hierarchical document memory, and repurposes frozen \textsc{Struct-HOPE} pooled and per-token hidden states as a self-contained feature backbone for grounded Zero-LLM RAG.
+Recent sequence-modeling literature recasts deep architectures as nested optimization hierarchies across multiple memory timescales. Titans~\cite{behrouz2025titans} introduces neural long-term memory modules updated at test time via surprise-driven gradients. Building on this view, \emph{Nested Learning: The Illusion of Deep Learning Architectures}~\cite{behrouz2025nested} formulates Continuum Memory Systems (CMS) and the HOPE architecture to mitigate catastrophic forgetting over long contexts. Our repository implemented \textsc{Struct-HOPE} ($\sim$15.16M parameters) from scratch by combining Structure-Triggered CMS with Structure-Gated Dual-Scale Delta Gradient Descent. Here, we repurpose our frozen from-scratch \textsc{Struct-HOPE} hidden states as a self-contained semantic feature extractor for grounded multi-document RAG without invoking generative decoding.
 
-\subsection{Hybrid Retrieval, Multilingual Encoders, and Structure-Aware Indexing}
-Hybrid RAG pipelines routinely fuse probabilistic lexical retrieval such as Okapi BM25~\cite{robertson2009probabilistic} with dense vectors via Reciprocal Rank Fusion (RRF)~\cite{cormack2009reciprocal}. External pre-trained multilingual bi-encoders such as \texttt{multilingual-e5}~\cite{wang2024multilingual} provide strong cross-lingual embeddings at the cost of third-party weights and external framework stacks; we instead replace external encoders with a 100\% homegrown representation refined by our trained Head~1 v3 contrastive projection and Head~4 v3 $K{=}20$ document router. To exploit document hierarchy without LLM-generated recursive trees (RAPTOR~\cite{sarthi2024raptor}) or generative proposition indexing (Dense X~\cite{chen2024densex}), we follow layout-aware routing principles from LAD-RAG~\cite{sourati2025ladrag} using our 51,846-parameter Head~2 classifier.
+\subsection{Hybrid Retrieval, External Multilingual Encoders, and Structure-Aware Indexing}
+Hybrid RAG pipelines routinely fuse probabilistic lexical retrieval such as Okapi BM25~\cite{robertson2009probabilistic} with dense vector representations via Reciprocal Rank Fusion (RRF)~\cite{cormack2009reciprocal}. In open-weight pipelines, external pre-trained multilingual bi-encoders such as \texttt{multilingual-e5}~\cite{wang2024multilingual} provide strong cross-lingual alignment across 100+ languages at the cost of external pre-training provenance and third-party runtime stacks; in contrast, our system replaces external pre-trained encoders entirely with a 100\% in-repo homegrown representation fused from \textsc{Struct-HOPE} and deterministic Vietnamese-diacritic hashing. To preserve document hierarchy, prior works employ LLM-generated recursive tree summaries in RAPTOR~\cite{sarthi2024raptor}, generative proposition indexing in Dense X Retrieval~\cite{chen2024densex}, and layout-aware dynamic graph routing in LAD-RAG~\cite{sourati2025ladrag}. Our Head~2 classifier achieves offline layout-aware structural routing using only 51,846 parameters over homegrown 384-d embeddings plus 12 deterministic surface features.
 
-\subsection{Evidence Sufficiency, Selective Refusal, and Extractive Spans}
-Preventing ungrounded answers requires explicit verification of evidential sufficiency. The RGB benchmark~\cite{chen2024rgb} evaluates noise robustness and negative rejection, while Joren et al.~\cite{joren2025sufficient} formalize \emph{sufficient context} for selective abstention. Rather than invoking LLM judges or external NLI/QA checkpoints, Head~3 v3 performs calibrated chunk relevance/refusal verification and sentence-level answer-span ranking, while Head~5 (\texttt{AnswerSpanHead}) extracts verbatim sub-spans directly from frozen \textsc{Struct-HOPE} token states.
+\subsection{Evidence Sufficiency and Selective Refusal in RAG}
+Preventing unsupported answers requires dedicated grounding verification. The RGB benchmark~\cite{chen2024rgb} evaluates noise robustness, negative rejection, and information integration failures in RAG, while Joren et al.~\cite{joren2025sufficient} establish \emph{sufficient context} as a formal lens for selective abstention. Rather than relying on LLM judges or external NLI checkpoints, our Head~3 module performs calibrated relevance scoring and selective refusal strictly inside our homegrown 384-d space plus 4 Vietnamese lexical features, trained against in-split hard OOS negatives.
 
 \section{Methodology}
 
-\subsection{Provenance Separation, \textsc{Struct-HOPE}, and Homegrown Encoding}
-Our pipeline guarantees zero external pre-trained models (\texttt{external\_pretrained\_models=[]}) across three strictly in-repo tiers:
+\subsection{100\% Homegrown Provenance Separation and \textsc{Struct-HOPE} Backbone}
+Our architecture contains zero external pre-trained models (\texttt{external\_pretrained\_models=[]}) and separates three strictly in-repository components:
 \begin{itemize}
-    \item \textbf{Tier A (From-Scratch \textsc{Struct-HOPE}, Frozen):} Implemented in \texttt{src/struct\_hope/models.py} ($\sim$15.16M parameters; 6 layers, $d_{\text{model}}=384$, 6 heads, $d_{\text{mem}}=128$, custom 8,192-token BPE \texttt{bpe\_8k\_struct.json}) and loaded from \texttt{checkpoints/struct\_hope\_sft/best.pt}. Each block combines causal self-attention, a Structure-Gated Dual-Scale DGD memory maintaining FP32 matrices $(\mathbf{M}_{\text{fast}}, \mathbf{M}_{\text{slow}}) \in \mathbb{R}^{128\times 128}$ with frozen orthogonal $\mathbf{W}_q$ and boundary-gated reset $\alpha_{\text{fast}} \leftarrow \alpha_{\text{fast}}(1 - 0.65\,b_t)$, and a 3-level ST-CMS:
+    \item \textbf{Tier A (From-Scratch \textsc{Struct-HOPE}, Frozen):} Implemented in \texttt{src/struct\_hope/models.py} ($\sim$15.16M parameters; 6 layers, $d_{\text{model}}=384$, 6 heads, $d_{\text{mem}}=128$, $d_{\text{ff,cms}}=512$, tied 8,192-token custom BPE vocabulary \texttt{bpe\_8k\_struct.json}) and loaded from \texttt{checkpoints/struct\_hope\_sft/best.pt}. Each \textsc{Struct-HOPE} block combines causal self-attention, a Structure-Gated Dual-Scale DGD memory maintaining FP32 matrices $(\mathbf{M}_{\text{fast}}, \mathbf{M}_{\text{slow}}) \in \mathbb{R}^{128\times 128}$ with frozen orthogonal $\mathbf{W}_q$ and $\ell_2$-normalized queries/keys, and a 3-level Structure-Triggered CMS (ST-CMS):
     \begin{align}
         \mathbf{s}_{\text{mid}} &\leftarrow 0.70\,\mathbf{s}_{\text{mid}} + 0.30\,\overline{\mathbf{h}}_{\text{mid}} \quad (\text{on \texttt{[H2]}/\texttt{[TABLE]} or age}\ge 4), \\
         \mathbf{s}_{\text{low}} &\leftarrow 0.85\,\mathbf{s}_{\text{low}} + 0.15\,\overline{\mathbf{h}}_{\text{low}} \quad (\text{on \texttt{[H1]}/\texttt{[DOC]} or age}\ge 16).
     \end{align}
-    \item \textbf{Tier B (Frozen Homegrown Encoder + Token States + LRU Prewarm):} Inside \texttt{StructHopeHomegrownEncoder} (\texttt{webapp/neural\_encoder.py}), inputs tokenized to $T \le 256$ run through the 6 frozen blocks in read-only mode ($\eta_{\text{scale}}=0.0$). Subtracting $\boldsymbol{\beta}_{\text{ln}} = \texttt{ln\_f.bias}$ yields both unpooled $\ell_2$-normalized token states $\hat{\mathbf{h}}_t = \operatorname{L2Norm}(\tilde{\mathbf{h}}_t)\cdot m_t$ (with character offsets for Head~5) and fused passage vectors ($\alpha=0.35$) with deterministic Vietnamese-diacritic hashing $\mathbf{e}_{\text{hash}} = \texttt{embed\_text\_local}(x, 384)$:
-    \begin{equation}
-        \tilde{\mathbf{h}}_t = \mathbf{h}_t - \boldsymbol{\beta}_{\text{ln}}, \qquad
-        \mathbf{e}_{\text{hope}} = \operatorname{L2Norm}\!\left(\frac{\sum_{t=1}^{T} m_t \tilde{\mathbf{h}}_t}{\max\!\left(\sum_{t=1}^{T} m_t,\, 10^{-9}\right)}\right),
-        \label{eq:hope_pool}
-    \end{equation}
-    \begin{equation}
-        \mathbf{e}_{\text{raw}} = \operatorname{L2Norm}\!\left(0.35\,\mathbf{e}_{\text{hope}} + 0.65\,\mathbf{e}_{\text{hash}}\right) \in \mathbb{R}^{384},
-        \label{eq:homegrown_fusion}
-    \end{equation}
-    requiring 74.78\,MB encoder peak VRAM (18.39\,ms/query). \texttt{UnifiedEncoderRuntime} pairs this encoder with a thread-safe 16,384-entry LRU cache keyed by $(\text{head1\_active}, \text{text})$ and batch-64 \texttt{prewarm\_passages} at ingest.
-    \item \textbf{Tier C (Homegrown AI v3.0 Five Multi-Task Heads):} Packaged in \texttt{UnifiedZeroLLMHeads} (\texttt{src/unified\_encoder/model.py}, \texttt{format\_version=3}, \textbf{2,179,376 parameters}, \textbf{8.34\,MB} [8.335\,MB]): Head~1 v3 (591,745), Head~2 (51,846), Head~3 v3 (629,668), Head~4 v3 (314,242), and Head~5 (591,875).
+    Fast retention resets softly at document boundaries $b_t \in \{0,1\}$ via $\alpha_{\text{fast}} \leftarrow \alpha_{\text{fast}}(1 - 0.65\,b_t)$, while slow write rates scale with the normalized local surprisal score $\text{LSS} = \operatorname{clip}\!\left(\frac{\overline{\|\mathbf{v}-\mathbf{k}\mathbf{M}_{\text{fast}}\|_2}}{\overline{\|\mathbf{v}\|_2} + 10^{-5}}, 0, 2\right)$ and an elastic diagonal anchor.
+    \item \textbf{Tier B (Homegrown Fused Neural Encoder):} \texttt{StructHopeHomegrownEncoder} (\texttt{webapp/neural\_encoder.py}), combining frozen \textsc{Struct-HOPE} hidden states with deterministic local Vietnamese hashing.
+    \item \textbf{Tier C (Team-Trained Multi-Task Heads):} \texttt{UnifiedZeroLLMHeads} (\texttt{src/unified\_encoder/model.py}, 463,433 parameters), trained over 3 seeds on cached Tier~B vectors.
 \end{itemize}
 
-In \texttt{VectorRetriever}, after boilerplate attenuation ($0.35\times$), vector candidates over sorted cosine scores $s_{(1)} \ge s_{(2)} \ge \dots$ undergo relative-margin pruning:
+\subsection{Homegrown \textsc{Struct-HOPE} + Local Hash Encoder and Margin Pruning}
+Given an input text tokenized with our custom BPE vocabulary to length $T \le 256$ (identical \texttt{max\_length=256} across training and inference) and right-padded with \texttt{<PAD>} mask $m_t \in \{0,1\}$, we run the 6 frozen \textsc{Struct-HOPE} blocks with fresh initial states and read-only memory ($\eta_{\text{scale}}=0.0$) under CUDA FP16 autocast (promoted to FP32 with automatic FP32 fallback). Because causal attention and $\eta_{\text{scale}}=0.0$ memory reads do not attend to future padding positions, real-token states are strictly batch-size and right-padding invariant. To counter causal LM hidden-state anisotropy without any data leakage, we subtract the checkpoint's learned final LayerNorm affine bias $\boldsymbol{\beta}_{\text{ln}} = \texttt{ln\_f.bias}$, apply FP32 masked mean pooling, and $\ell_2$-normalize:
+\begin{equation}
+    \tilde{\mathbf{h}}_t = \mathbf{h}_t - \boldsymbol{\beta}_{\text{ln}}, \qquad
+    \mathbf{e}_{\text{hope}} = \operatorname{L2Norm}\!\left(\frac{\sum_{t=1}^{T} m_t \tilde{\mathbf{h}}_t}{\max\!\left(\sum_{t=1}^{T} m_t,\, 10^{-9}\right)}\right) \in \mathbb{R}^{384}.
+    \label{eq:hope_pool}
+\end{equation}
+We then fuse $\mathbf{e}_{\text{hope}}$ with our deterministic Vietnamese-diacritic and bigram hash vector $\mathbf{e}_{\text{hash}} = \texttt{embed\_text\_local}(x, 384)$ using $\alpha = 0.35$:
+\begin{equation}
+    \mathbf{e} = \operatorname{L2Norm}\!\left(0.35\,\mathbf{e}_{\text{hope}} + 0.65\,\mathbf{e}_{\text{hash}}\right) \in \mathbb{R}^{384}.
+    \label{eq:homegrown_fusion}
+\end{equation}
+Standalone encoding uses 74.78\,MB peak VRAM at 18.39\,ms/query. Unlike external anisotropic encoders whose OOS cosine clusters near $0.80$, our fused homegrown cosine space exhibits well-separated OOS noise floors (train OOS top-1 mean $0.3282$, p90 $0.3734$; val OOS top-1 mean $0.2783$, p90 $0.3457$). In \texttt{VectorRetriever} (\texttt{webapp/hybrid\_retrieval/vector\_retriever.py}), after boilerplate attenuation ($0.35\times$), we apply calibrated relative-margin pruning over sorted cosine scores $s_{(1)} \ge s_{(2)} \ge \dots$:
 \begin{equation}
     \mathcal{H}_{\text{vec}} =
     \begin{cases}
@@ -85,238 +88,149 @@ In \texttt{VectorRetriever}, after boilerplate attenuation ($0.35\times$), vecto
     \end{cases}
     \label{eq:margin_prune}
 \end{equation}
-Four channels---Keyword ($w=0.28$), Okapi BM25 ($k_1=1.5, b=0.75, w=0.34$), pruned Head-1 v3 Vector ($w=0.20$), and Metadata ($w=0.18$)---are fused via weighted RRF~\cite{cormack2009reciprocal} ($k_{\text{rrf}}=60$) with multi-channel consensus bonuses ($1.10\times$ for 2 channels, $1.20\times$ for $\ge 3$ channels). At \textsc{SA-CMS} Level-3 (\texttt{webapp/cms\_memory.py}), \texttt{\_infer\_doc\_domain\_and\_versions} deterministically tags each \texttt{DocumentMemoryNode} with a domain (\texttt{finance}, \texttt{legal}, \texttt{medical}, \texttt{tech\_ai}, \texttt{academic}, or \texttt{general}) and period/version tags (\texttt{202x}, \texttt{Q1--Q4}, \texttt{v1.x}).
+Active retrieval channels---Keyword ($w=0.28$), Okapi BM25 ($k_1=1.5, b=0.75, w=0.34$), pruned Vector ($w=0.20$), and Metadata ($w=0.18$)---are fused via weighted RRF~\cite{cormack2009reciprocal} with $k_{\text{rrf}}=60$ and multi-channel consensus bonuses ($1.10\times$ for 2 channels, $1.20\times$ for $\ge 3$ channels).
 
-\subsection{Head 1 v3: Widened Contrastive Projection (591,745 Params)}
-Widening the residual bottleneck to $384 \to 768 \to 384$, Head~1 v3 (\texttt{ContrastiveProjectionHead}) sharpens bilingual separation while preserving rare entity hash coordinates via learnable $\gamma = \operatorname{clamp}(\texttt{res\_scale}, 0, 2)$ (\texttt{seed=42}: $\gamma = 0.2386$):
+\subsection{Head 2: Structure-Aware Line Classifier}
+Head~2 (\texttt{StructureClassifierHead}, 51,846 parameters) classifies candidate lines into 6 structural categories (\texttt{CHAPTER}, \texttt{SECTION}, \texttt{SUBSECTION}, \texttt{BULLET\_ITEM}, \texttt{BODY}, \texttt{TOC\_FOOTNOTE}) by concatenating the frozen 384-d homegrown embedding $\mathbf{e}_i$ with 12 deterministic layout/surface features $\mathbf{f}_{\text{layout},i} \in \mathbb{R}^{12}$ (font-size ratio, bold indicator, vertical page ratio, $\log(1+\text{chars})/6$, normalized word count, uppercase ratio, 4 prefix regex indicators, sentence-ending punctuation, and TOC/footnote indicator):
 \begin{equation}
-    \mathbf{z}(\mathbf{x}) = \operatorname{L2Norm}\!\left(\mathbf{x} + \gamma\,\mathbf{W}_2^{(1)}\operatorname{Drop}_{0.10}\!\left(\operatorname{GELU}\!\left(\mathbf{W}_1^{(1)}\operatorname{LN}(\mathbf{x}) + \mathbf{b}_1^{(1)}\right)\right) + \gamma\,\mathbf{b}_2^{(1)}\right),
-    \label{eq:head1}
+    \mathbf{z}_i = \left[\mathbf{e}_i \,\|\, \mathbf{f}_{\text{layout},i}\right] \in \mathbb{R}^{396},
 \end{equation}
-trained with symmetric InfoNCE ($\tau=0.07$, masking same-\texttt{doc\_id} false negatives), explicit hard-negative margin loss ($m=0.25$), and identity anchor ($\lambda_{\text{anc}}=2.0$):
 \begin{equation}
-    \mathcal{L}_{\text{H1}} = \mathcal{L}_{\text{InfoNCE}}^{\text{sym}}(\tau=0.07) + \mathcal{L}_{\text{margin}}(m=0.25) + 2.0\,\mathcal{L}_{\text{anchor}}.
-    \label{eq:head1_loss}
-\end{equation}
-OOS top-1 cosine noise floors drop to $0.2647$ (p90 $0.3072$) on train and $0.2117$ (p90 $0.2544$) on val (\texttt{seed=42}).
-
-\subsection{Head 2: Structure-Aware Line Classifier (51,846 Params)}
-Head~2 (\texttt{StructureClassifierHead}) maps raw frozen embeddings $\mathbf{e}_{\text{raw},i}$ concatenated with 12 deterministic layout features $\mathbf{f}_{\text{layout},i} \in \mathbb{R}^{12}$ into 6 structural classes (\texttt{CHAPTER}, \texttt{SECTION}, \texttt{SUBSECTION}, \texttt{BULLET\_ITEM}, \texttt{BODY}, \texttt{TOC\_FOOTNOTE}):
-\begin{equation}
-    \mathbf{z}_i = \left[\mathbf{e}_{\text{raw},i} \,\|\, \mathbf{f}_{\text{layout},i}\right] \in \mathbb{R}^{396} \xrightarrow{\text{396}\to\text{128}\to\text{6}} \hat{\mathbf{y}}_i^{\text{struct}} \in \mathbb{R}^{6},
+    \hat{\mathbf{y}}_i^{\text{struct}} = \mathbf{W}_2\,\operatorname{Drop}_{0.15}\!\left(\operatorname{GELU}\!\left(\operatorname{LN}\!\left(\mathbf{W}_1 \mathbf{z}_i + \mathbf{b}_1\right)\right)\right) + \mathbf{b}_2 \in \mathbb{R}^{6},
     \label{eq:head2}
 \end{equation}
-trained with smooth inverse-frequency weighted cross-entropy ($w_c \propto (N/(6 n_c))^{0.75}$, label smoothing $0.03$) and integrated into \texttt{SectionRoutingAdapter}.
+with $\mathbf{W}_1 \in \mathbb{R}^{128\times 396}$ and $\mathbf{W}_2 \in \mathbb{R}^{6\times 128}$. Head~2 is trained with smooth inverse-frequency weighted cross-entropy ($w_c \propto (N/(6 n_c))^{0.75}$, label smoothing $0.03$) and integrated into \texttt{SectionRoutingAdapter} (\texttt{webapp/section\_pipeline.py}) with ancestor heading caching to verify multi-level \texttt{section\_path} hierarchies and detect bullet boundaries.
 
-\subsection{Head 3 v3: Widened Refusal \& Sentence-Span Gate (629,668 Params)}
-Operating on Head-1 v3 projected vectors $(\mathbf{u}, \mathbf{v}) \in \mathbb{R}^{384}\times\mathbb{R}^{384}$ plus 4 Vietnamese-aware lexical features $\mathbf{f}_{\text{lex}} \in [0,1]^4$, Head~3 v3 (\texttt{SentenceRefusalHead}) scales capacity to $1540 \to 384 \to 96 \to 2$ over $\mathbf{x} = [\mathbf{u}, \mathbf{v}, |\mathbf{u}-\mathbf{v}|, \mathbf{u}\odot\mathbf{v}, \mathbf{f}_{\text{lex}}]$ to produce $[z_{\text{rel}}, z_{\text{ans}}]^{\top}$. Training combines positive-weighted BCE, chunk-level margin ranking ($m=0.25$, 5,817 pairs), and sentence-level answer-span margin ranking ($m_s=0.35$, 3,738 query-shared pairs contrasting answer-bearing vs.\ same-paragraph distractor sentences):
+\subsection{Head 3: Calibrated Sentence Relevance and Refusal Gate}
+Given query embedding $\mathbf{u} \in \mathbb{R}^{384}$ and candidate passage embedding $\mathbf{v} \in \mathbb{R}^{384}$ from \texttt{StructHopeHomegrownEncoder} plus 4 Vietnamese-aware lexical features $\mathbf{f}_{\text{lex}} \in [0,1]^4$ (content token coverage, bigram coverage, exact/contiguous phrase hit, and normalized length ratio), Head~3 (\texttt{SentenceRefusalHead}, 411,587 parameters including scalar temperature $T$) computes:
 \begin{equation}
-    \mathcal{L}_{\text{H3}} = \mathcal{L}_{\text{BCE}}^{\text{rel}} + 1.25\,\mathcal{L}_{\text{BCE}}^{\text{ans}} + \mathcal{L}_{\text{rank}}^{\text{chunk}} + 1.25\,\mathcal{L}_{\text{sent}}^{\text{prob}}(0.35) + 0.35\,\mathcal{L}_{\text{sent}}^{\text{logit}}(0.35).
-    \label{eq:head3_loss}
+    \mathbf{x} = \left[\mathbf{u},\; \mathbf{v},\; |\mathbf{u} - \mathbf{v}|,\; \mathbf{u} \odot \mathbf{v},\; \mathbf{f}_{\text{lex}}\right] \in \mathbb{R}^{1540},
+    \label{eq:head3_in}
 \end{equation}
-Post-hoc LBFGS fits dual temperatures $[T_{\text{rel}}, T_{\text{ans}}]$ (\texttt{seed=42}: $T_{\text{rel}}=2.5100$, $T_{\text{ans}}=3.3444$; Val NLL $0.4645 \to 0.2759$):
+\begin{align}
+    \mathbf{h}_1 &= \operatorname{Drop}_{0.20}\!\left(\operatorname{GELU}\!\left(\operatorname{LN}\!\left(\mathbf{W}_1^{\text{ref}}\mathbf{x} + \mathbf{b}_1^{\text{ref}}\right)\right)\right) \in \mathbb{R}^{256}, \\
+    \mathbf{h}_2 &= \operatorname{GELU}\!\left(\mathbf{W}_2^{\text{ref}}\mathbf{h}_1 + \mathbf{b}_2^{\text{ref}}\right) \in \mathbb{R}^{64}, \\
+    \left[z_{\text{rel}}, z_{\text{ans}}\right]^{\top} &= \mathbf{W}_3^{\text{ref}}\mathbf{h}_2 + \mathbf{b}_3^{\text{ref}} \in \mathbb{R}^{2}.
+    \label{eq:head3_mlp}
+\end{align}
+Training minimizes positive-weighted BCE $\mathcal{L} = \mathcal{L}_{\text{BCE}}(z_{\text{rel}}, y_{\text{rel}}) + 1.25\,\mathcal{L}_{\text{BCE}}(z_{\text{ans}}, y_{\text{ans}})$ with 15\% per-batch lexical attenuation ($\mathbf{f}_{\text{lex}} \leftarrow 0.25\,\mathbf{f}_{\text{lex}}$). After early stopping on validation composite F1, MLP weights are frozen and scalar temperature $T \in [0.25, 5.0]$ is fit via LBFGS minimizing validation BCE NLL:
 \begin{equation}
-    p_{\text{rel}} = \sigma\!\left(\frac{z_{\text{rel}}}{T_{\text{rel}}}\right), \qquad p_{\text{ans}} = \sigma\!\left(\frac{z_{\text{ans}}}{T_{\text{ans}}}\right),
+    p_{\text{rel}} = \sigma\!\left(\frac{z_{\text{rel}}}{T}\right), \qquad
+    p_{\text{ans}} = \sigma\!\left(\frac{z_{\text{ans}}}{T}\right), \qquad T = 1.0904\;(\text{seed }123).
     \label{eq:temp_cal}
 \end{equation}
-yielding \textbf{0.00\% $\pm$ 0.00\% OOS-Hard FAR} across all three seeds.
-
-\subsection{Head 4 v3: Hard $K{=}20$ \textsc{SA-CMS} DocRouter (314,242 Params)}
-To handle crowded multi-file repositories, Head~4 v3 (\texttt{DocRouterHead}) widens to $1160 \to 256 \to 64 \to 1$ and trains on harder $K{=}20$ candidate-document episodes (Val: $K{=}20$ EN, $K{=}10$ VI) over Level-3 features combining $\mathbf{u}$, best-chunk vector $\mathbf{d}_{\max}$, document mean vector $\mathbf{d}_{\text{mean}}$, their cosines, and 6 document lexical/BM25 features $\mathbf{f}_{\text{doc}} \in \mathbb{R}^{6}$:
-\begin{equation}
-    \mathbf{x}_{\text{doc}} = \left[\mathbf{u}\odot\mathbf{d}_{\max},\, |\mathbf{u}-\mathbf{d}_{\max}|,\, \mathbf{u}\odot\mathbf{d}_{\text{mean}},\, \mathbf{u}^{\top}\mathbf{d}_{\max},\, \mathbf{u}^{\top}\mathbf{d}_{\text{mean}},\, \mathbf{f}_{\text{doc}}\right] \in \mathbb{R}^{1160}.
-    \label{eq:head4_in}
-\end{equation}
-Episode training minimizes $\mathcal{L}_{\text{H4}} = \mathcal{L}_{\text{CE}}^{\text{listwise}} + 0.5\,\mathcal{L}_{\text{BCE}}^{\text{doc}}$ with 15\% BM25 dropout, calibrated via LBFGS scalar temperature (\texttt{seed=42}: $T_{\text{doc}}=2.3541$, Val NLL $0.0826 \to 0.0514$).
-
-\subsection{Head 5 (New): Extractive Sub-Span Pointer (591,875 Params)}
-Head~5 (\texttt{AnswerSpanHead}) operates directly over frozen unpooled \textsc{Struct-HOPE} per-token hidden states $\hat{\mathbf{h}}_t \in \mathbb{R}^{384}$ (mask $m_t \in \{0,1\}$) conditioned on Head-1 v3 query vector $\mathbf{u} \in \mathbb{R}^{384}$:
-\begin{equation}
-    \mathbf{x}_t = \left[\hat{\mathbf{h}}_t,\, \mathbf{u},\, \hat{\mathbf{h}}_t \odot \mathbf{u},\, |\hat{\mathbf{h}}_t - \mathbf{u}|\right] \in \mathbb{R}^{1536},
-    \label{eq:head5_in}
-\end{equation}
-\begin{equation}
-    \mathbf{H}^{(2)} = \operatorname{LN}\!\left(\mathbf{H}^{(1)} + \operatorname{GELU}\!\left(\operatorname{Conv1d}_{k=3}\!\left(\mathbf{H}^{(1)}\right)\right)\right) \xrightarrow{\text{256}\to\text{2}} [z_t^{\text{start}}, z_t^{\text{end}}]^{\top},
-    \label{eq:head5_out}
-\end{equation}
-where $\mathbf{h}_t^{(1)} = m_t \cdot \operatorname{Drop}_{0.15}(\operatorname{GELU}(\operatorname{LN}(\mathbf{W}_{\text{proj}}\mathbf{x}_t + \mathbf{b}_{\text{proj}}))) \in \mathbb{R}^{256}$ zeros pad positions before convolution and masks pad logits with $-10^4$. Training minimizes $\mathcal{L}_{\text{H5}} = \frac{1}{2}(\mathcal{L}_{\text{CE}}^{\text{start}} + \mathcal{L}_{\text{CE}}^{\text{end}})$ followed by LBFGS temperature calibration (\texttt{seed=42}: $T_{\text{span}}=3.7252$, Val NLL $4.6821 \to 2.1907$). Decoding maximizes $\log p_{\text{start}}(s) + \log p_{\text{end}}(e)$ over valid spans $0 \le s \le e < \min(L, s + L_{\max})$ with word-boundary snapping so \texttt{span in text} holds strictly. In \texttt{webapp/synthesizer.py}, high-confidence factoid spans ($\text{conf} \ge 0.42$, $2\text{--}100$ chars) prepend a crisp verbatim lead without altering supporting evidence.
+Inside \texttt{EvidenceVerifier} (\texttt{webapp/evidence\_verifier.py}), calibrated probabilities $(p_{\text{rel}}, p_{\text{ans}})$ perform borderline passage rescue, dual-gate selective refusal, and cross-document pruning for non-comparison queries.
 
 \section{Experimental Setup}
 
-\subsection{Hardware, Zero-Leakage Corpus Audit, and 3-Seed Protocol}
-All v3.0 training and evaluation runs executed on an NVIDIA GeForce GTX 1650 Ti (4\,GB VRAM; Python 3.9.13, Windows 10 AMD64). Before dataset construction (\texttt{src/unified\_encoder/dataset\_builder.py}), an automated leakage index scanned all \textbf{9} benchmark and evaluation corpus sources (194 benchmark questions, 554 titles, 132 doc IDs, 585 passage prefixes). Filtering 6,900 SFT rows dropped 11 title overlaps, 2,109 truncated QA rows lacking answers, and 52 cross-split Head-2 leaks, yielding a strictly \texttt{doc\_id}-disjoint split of \textbf{2,185 train / 400 val documents} (26,931 unique texts and 2,089 unique span contexts encoded once). The final audit in \texttt{.research/heads\_train\_log.json} verified \textbf{\texttt{overlap\_count = 0}} across \textbf{3,975 unique queries}, \textbf{19,862 unique passages}, and \textbf{2,585 doc IDs} (0 question, 0 doc-ID, 0 title, and 0 passage-prefix overlaps).
+\subsection{Hardware, 3-Seed Protocol, and Zero-Leakage Isolation}
+All training and evaluation runs executed on an NVIDIA GeForce GTX 1650 Ti (4\,GB VRAM) and host CPU (Python 3.9.13, Windows 10 AMD64). Both heads were trained across 3 independent random seeds (\texttt{42, 123, 2026}; dataset split fixed at \texttt{dataset\_seed=42}) using AdamW (cosine annealing to $\eta_{\min}=10^{-5}$, gradient clip $1.0$, batch size 64, max 45 epochs, patience 12; lr $2\times 10^{-3}$ for Head~2 and $1.5\times 10^{-3}$ for Head~3). The best composite-validation checkpoint (\texttt{seed=123}, score $0.8922$) was serialized to \texttt{checkpoints/unified\_zero\_llm/heads.pt} (1.775\,MB, reload verified at \texttt{atol=1e-6}).
 
-All five heads were trained across 3 deterministic seeds (\texttt{42, 123, 2026}; AdamW, cosine LR decay, grad clip 1.0, VI oversampling $5\times$ for H1/H3 and $3\times$ for H4/H5) in \textbf{793.05\,s} total wall-clock time (302.38\,s embedding cache, 20.25\,s token hidden-state cache, 22.18\,s H1, 7.17\,s H2, 164.28\,s H3, 143.69\,s H4, 90.97\,s H5) with \textbf{612.62\,MB} peak VRAM. The selected checkpoint (\texttt{seed=42}, composite score $0.8103$) was serialized to \texttt{checkpoints/unified\_zero\_llm/heads.pt} (\textbf{8.34\,MB} [8.335\,MB], \textbf{2,179,376 parameters}, \texttt{format\_version=3}, \texttt{reload\_verified=true} across all 5 heads).
-
-\subsection{Benchmarks and Compliance Audits}
-We evaluate at three levels:
-\begin{enumerate}
-    \item \textbf{From-Scratch Backbone Benchmark (\texttt{results/struct\_hope\_eval\_tables.md}):} Matched-budget 100M pretraining, Stage-2 SFT, and fair 20M ablation comparing \textsc{Struct-HOPE} vs.\ \texttt{baseline\_hope}.
-    \item \textbf{Main v3.0 Multi-Dataset Evaluation (\texttt{results/rag\_all\_datasets\_comparison.json}, \texttt{suite\_20261223\_202236\_558029}):} Compares Baseline Legacy RAG (Legacy \textsc{SA-CMS} + local hash, CPU) against Homegrown AI v3.0 (4-Channel Hybrid RRF + \textsc{Struct-HOPE} + 5 Heads + LRU Prewarm + \textsc{SA-CMS}, CUDA) across 3 held-out datasets totaling \textbf{114 queries / 69 documents / 285 chunks}: \texttt{vi\_rag\_6bucket\_gold} (36q / 5 docs), \texttt{vn\_sacms\_eval\_benchmark} (18q / 4 docs), and \texttt{hotpotqa\_val\_benchmark} (60q / 60 docs).
-    \item \textbf{Preserved Stage-1 v1.0 Single-Variable Ablation (\texttt{.research/ablation/*}):} Preserves our controlled R0$\to$R3 + R3-CPU ablation (2 Heads, 463,433 parameters) on the 36-query \texttt{vi\_rag\_6bucket\_gold} suite alongside its isolated paired statistical tests. Static AST auditing (\texttt{audit\_zero\_llm.json}) scanned 34 Python files and passed with \textbf{0 Zero-LLM violations} and 0 hardcoded paths.
-\end{enumerate}
-
-\section{Results and Analysis}
-
-\subsection{From-Scratch \textsc{Struct-HOPE} Backbone Evaluation}
-Table~\ref{tab:struct_hope} summarizes our from-scratch backbone comparison. Across 100M pretraining tokens, \textsc{Struct-HOPE} improves validation perplexity from 27.946 to \textbf{27.672} and QA F1 from 8.55\% to \textbf{9.17\%}. After Stage-2 SFT, \texttt{struct\_hope\_sft} (our frozen RAG backbone) improves Val PPL from 39.864 to \textbf{39.352}, QA EM from 6.0\% to \textbf{8.0\%}, and QA F1 from 11.64\% to \textbf{13.86\%} at 306.59\,MB VRAM. In the fair 20M ablation, removing Structure-Gated DGD drops QA EM from 4.0\% to 1.0\% and QA F1 from 4.00\% to 1.11\%.
-
-\begin{table}[t]
-\centering
-\caption{From-scratch \textsc{Struct-HOPE} (15.16M) vs.\ matched \texttt{baseline\_hope} on 100M pretraining, Stage-2 SFT, and fair 20M ablation (\texttt{results/struct\_hope\_eval\_tables.md}).}
-\label{tab:struct_hope}
-\setlength{\tabcolsep}{3.0pt}
-\begin{tabular}{lccccc}
-\toprule
-\textbf{Model / Stage} & \textbf{Val PPL} $\downarrow$ & \textbf{Doc Loss} $\downarrow$ & \textbf{QA EM} $\uparrow$ & \textbf{QA F1} $\uparrow$ & \textbf{VRAM} $\downarrow$ \\
-\midrule
-\texttt{baseline\_hope} (100M) & \underline{27.946} & \underline{3.3411} & \textbf{5.0\%} & \underline{8.55\%} & \textbf{310.4\,MB} \\
-\textbf{\texttt{struct\_hope}} (100M) & \textbf{27.672} & \textbf{3.3377} & \textbf{5.0\%} & \textbf{9.17\%} & \underline{310.5\,MB} \\
-\midrule
-\texttt{baseline\_hope\_sft} & \underline{39.864} & \underline{3.7384} & \underline{6.0\%} & \underline{11.64\%} & \underline{307.1\,MB} \\
-\textbf{\texttt{struct\_hope\_sft}} (RAG) & \textbf{39.352} & \textbf{3.7351} & \textbf{8.0\%} & \textbf{13.86\%} & \textbf{306.6\,MB} \\
-\midrule
-\texttt{struct\_hope\_20m\_fair} & \underline{108.518} & \underline{4.6950} & \textbf{4.0\%} & \textbf{4.00\%} & 311.2\,MB \\
-\texttt{ablation\_no\_st\_cms} & 108.802 & 4.7041 & \textbf{4.0\%} & \textbf{4.00\%} & \textbf{310.5\,MB} \\
-\texttt{ablation\_no\_struct\_dgd} & \textbf{108.328} & \textbf{4.6942} & 1.0\% & 1.11\% & \underline{311.2\,MB} \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\subsection{Homegrown AI v3.0 3-Seed Five-Head Validation}
-Table~\ref{tab:v30_train} reports 3-seed validation stability (\texttt{.research/heads\_train\_log.json}):
+The doc-disjoint dataset builder (\texttt{src/unified\_encoder/dataset\_builder.py}) partitions canonical workspace documents strictly by \texttt{doc\_id} into 32 training documents (12 real PDF/DOCX/MD + 20 synthetic) and 10 validation documents (4 real PDF/MD + 6 synthetic), never reading \texttt{tests/}:
 \begin{itemize}
-    \item \textbf{Head~1 v3} reaches VI MRR@5 \textbf{$0.9460 \pm 0.0146$}, EN MRR@5 \textbf{$0.6606 \pm 0.0068$} (\texttt{seed=42}: \textbf{0.6693}), and EN margin \textbf{$0.2152 \pm 0.0075$} while suppressing EN wrong-doc cosine from 0.1095 to 0.0691 (\texttt{seed=42}).
-    \item \textbf{Head~2} achieves \textbf{$78.97\% \pm 0.75\%$} Val Macro-F1 (\texttt{seed=42}: \textbf{79.81\%}; per-class F1: \texttt{SUBSECTION} 1.0000, \texttt{TOC\_FOOTNOTE} 0.8514, \texttt{CHAPTER} 0.8113, \texttt{BULLET\_ITEM} 0.7412, \texttt{SECTION} 0.7097, \texttt{BODY} 0.6752).
-    \item \textbf{Head~3 v3} achieves \textbf{$92.87\% \pm 0.88\%$} Chunk Rel-F1, \textbf{$93.96\% \pm 0.32\%$} Chunk Refusal F1 (\texttt{seed=42}: \textbf{94.00\%}), \textbf{0.00\% $\pm$ 0.00\% OOS-Hard FAR} on all 3 seeds, and \textbf{$96.86\% \pm 0.89\%$} VI Sent-Span Acc@1 (max \textbf{98.11\%}; MRR $98.32\% \pm 0.54\%$).
-    \item \textbf{Head~4 v3 ($K{=}20$)} routes hard EN multi-doc episodes at \textbf{$93.73\% \pm 0.61\%$} Top-1 (\texttt{seed=42}: \textbf{94.16\%}), \textbf{$99.89\% \pm 0.15\%$} Top-3 (\texttt{seed=42}: \textbf{100.00\%}), and \textbf{$96.76\% \pm 0.31\%$} MRR (\texttt{seed=42}: \textbf{97.02\%}); Overall Top-1 is \textbf{$91.21\% \pm 0.78\%$} and MRR \textbf{$94.70\% \pm 0.53\%$}.
-    \item \textbf{New Head~5 (\texttt{AnswerSpanHead})} extracts verbatim spans at \textbf{$73.72\% \pm 0.91\%$} VI Span EM and \textbf{$85.99\% \pm 0.95\%$} VI Token-F1 (\texttt{seed=42}: \textbf{86.16\%}), $24.09\% \pm 2.60\%$ EN EM / $36.98\% \pm 2.64\%$ EN F1 (\texttt{seed=42}: \textbf{40.70\%}), and $32.00\% \pm 2.10\%$ Overall EM / $44.80\% \pm 2.26\%$ Overall F1 (\texttt{seed=42}: \textbf{47.95\%}).
+    \item \textbf{Head~2:} 1,565 train / 415 val lines across 6 structure classes.
+    \item \textbf{Head~3:} 1,519 train / 450 val query--passage pairs, including 240 train / 84 val \texttt{neg\_oos\_hard} distractors mined strictly within each split via top-3 homegrown cosine similarity.
+\end{itemize}
+All 3 automated \texttt{lab\_cli.py leakage} audits confirmed \textbf{0 data leakage} across train/val and the held-out gold test benchmark.
+
+\subsection{Held-Out 36-Query 6-Bucket Benchmark, Ablation, and AST Compliance}
+End-to-end evaluation uses the immutable 36-query 6-bucket Vietnamese/bilingual benchmark \texttt{tests/benchmarks/vi\_rag\_6bucket\_gold.jsonl} (5 domain documents, 33 chunks, 6 queries per bucket: \texttt{exact\_parent\_heading}, \texttt{short\_substring\_query}, \texttt{parenthetical\_bilingual}, \texttt{bullet\_and\_single\_fact}, \texttt{multidoc\_disambiguation}, and \texttt{hard\_out\_of\_scope}). Auto-appended follow-up suggestions are stripped prior to computing \texttt{required\_fact\_recall}, and NDCG@5 is strictly normalized to $[0,1]$. We evaluate four single-variable stages plus a real CPU-only deployment run:
+\begin{itemize}
+    \item \textbf{R0 (Baseline):} Local Blake2b hash embeddings + regex sectioning + deterministic verifier (CPU, 0.0\,MB VRAM).
+    \item \textbf{R1 (+Struct-HOPE Homegrown Encoder):} Replaces hash embeddings with \texttt{StructHopeHomegrownEncoder} + calibrated margin pruning (GPU).
+    \item \textbf{R2 (+Head-2 Structure Classifier):} Adds trained Head~2 structure-aware routing and bullet segmentation (GPU).
+    \item \textbf{R3 (+Head-3 Rerank \& Refusal, Full):} Adds trained, calibrated Head~3 verification and cross-document pruning (GPU, 101.9\,MB VRAM).
+    \item \textbf{R3-CPU (Full, CPU-Only):} Runs the identical full R3 homegrown stack strictly on CPU (0.0\,MB VRAM).
+\end{itemize}
+Automated AST auditing (\texttt{.research/ablation/audit\_zero\_llm.json}) scanned 34 Python files, reporting \texttt{PASS} with 0 Zero-LLM violations, 0 syntax errors, 0 hardcoded absolute paths, and 5/5 verified core symbols (\texttt{SectionRoutingAdapter}, \texttt{EvidenceVerifier}, \texttt{UnifiedZeroLLMHeads}, \texttt{StructHopeHomegrownEncoder}, \texttt{StructHOPE}).
+
+\section{Results and Ablation Analysis}
+
+\subsection{3-Seed GPU Training and Validation Stability}
+Training across all 3 seeds (\texttt{42, 123, 2026}) completed in 82.54\,s total wall-clock time on the GTX 1650 Ti (54.82\,s homegrown embedding caching, 11.43\,s total Head~2 training, 9.21\,s total Head~3 training) with only \textbf{339.3\,MB} peak VRAM:
+\begin{itemize}
+    \item \textbf{Head~2 (3-Seed Val):} Macro-F1 \textbf{$78.75\% \pm 0.45\%$} (range $78.40\%\text{--}79.39\%$), Accuracy $75.10\% \pm 0.23\%$, Weighted-F1 $75.00\% \pm 0.23\%$. On the selected \texttt{seed=123} checkpoint (best epoch 20/32, loss 0.2086), per-class F1 scores are: \texttt{SUBSECTION} 1.0000 ($n=24$), \texttt{TOC\_FOOTNOTE} 0.8551 ($n=68$), \texttt{CHAPTER} 0.7475 ($n=48$), \texttt{BULLET\_ITEM} 0.7123 ($n=82$), \texttt{BODY} 0.7004 ($n=133$), and \texttt{SECTION} 0.6885 ($n=60$).
+    \item \textbf{Head~3 (3-Seed Val):} Relevance F1 \textbf{$94.81\% \pm 0.67\%$} (Accuracy $95.48\% \pm 0.58\%$), Refusal F1 \textbf{$97.17\% \pm 0.22\%$} (Accuracy $96.52\% \pm 0.28\%$, Answerable F1 $95.48\% \pm 0.38\%$), FAR \textbf{$3.24\% \pm 0.00\%$}, FRR $3.88\% \pm 0.72\%$, and OOS-Hard FAR \textbf{$0.00\% \pm 0.00\%$} across all 3 seeds. On the selected \texttt{seed=123} checkpoint (best epoch 3/15, loss 0.3205), temperature scaling yields $T=1.0904$ (Val NLL $0.1304 \to 0.1296$), $\tau_{\text{rel}}=0.53$, $\tau_{\text{ref}}=0.52$, Relevance F1 95.41\%, Refusal F1 97.46\%, FAR 3.24\%, FRR 2.91\%, and OOS-Hard FAR 0.00\%.
 \end{itemize}
 
-\begin{table}[t]
-\centering
-\caption{Homegrown AI v3.0 3-seed (\texttt{42, 123, 2026}) validation metrics and deployed \texttt{seed=42} checkpoint (2,179,376 params, 8.34\,MB, 612.62\,MB peak VRAM, 0 overlaps across 9 sources / 3,975 queries / 19,862 passages / 2,585 doc IDs).}
-\label{tab:v30_train}
-\setlength{\tabcolsep}{2.6pt}
-\begin{tabular}{lccc}
-\toprule
-\textbf{Head / Validation Metric} & \textbf{Params} & \textbf{3-Seed (Mean $\pm$ Std)} & \textbf{Seed 42} \\
-\midrule
-H1 v3: VI MRR@5 / Margin & \multirow{2}{*}{591,745} & 0.9460$\pm$0.0146 / 0.3719 & 0.9272 / 0.3718 \\
-H1 v3: EN MRR@5 / Margin & & 0.6606$\pm$0.0068 / 0.2152 & \textbf{0.6693} / 0.2112 \\
-\midrule
-H2: Val Macro-F1 / Acc & 51,846 & 78.97$\pm$0.75\% / 75.18\% & \textbf{79.81\%} / 76.14\% \\
-\midrule
-H3 v3: Chunk Rel / Ref-F1 & \multirow{3}{*}{629,668} & 92.87$\pm$0.88\% / 93.96$\pm$0.32\% & 93.45\% / \textbf{94.00\%} \\
-H3 v3: OOS-Hard FAR $\downarrow$ & & \textbf{0.00$\pm$0.00\%} & \textbf{0.00\%} \\
-H3 v3: VI Sent Acc@1 / MRR & & \textbf{96.86$\pm$0.89\%} / 98.32\% & 96.23\% / 98.11\% \\
-\midrule
-H4 v3: EN ($K{=}20$) T1 / T3 & \multirow{2}{*}{314,242} & 93.73$\pm$0.61\% / \textbf{99.89\%} & \textbf{94.16\%} / \textbf{100.00\%} \\
-H4 v3: Overall T1 / MRR & & 91.21$\pm$0.78\% / 94.70\% & \textbf{92.26\%} / \textbf{95.35\%} \\
-\midrule
-H5: VI Span EM / Token-F1 & \multirow{3}{*}{591,875} & \textbf{73.72$\pm$0.91\%} / \textbf{85.99$\pm$0.95\%} & 73.08\% / \textbf{86.16\%} \\
-H5: EN Span EM / Token-F1 & & 24.09$\pm$2.60\% / 36.98$\pm$2.64\% & 27.74\% / \textbf{40.70\%} \\
-H5: Overall EM / Token-F1 & & 32.00$\pm$2.10\% / 44.80$\pm$2.26\% & 34.97\% / \textbf{47.95\%} \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\subsection{Main End-to-End Multi-Dataset Comparison (Homegrown AI v3.0)}
-Table~\ref{tab:v30_multi} presents the end-to-end comparison on all three held-out datasets (\texttt{suite\_20261223\_202236\_558029}, 114 queries / 69 documents / 285 chunks):
-\begin{enumerate}
-    \item \textbf{VI-RAG 6-Bucket Gold (36q / 5 docs):} Homegrown AI v3.0 reaches \textbf{100.00\% (36/36, 0 errors)} vs.\ Baseline 80.56\% (69.16\,ms p50), \textbf{100.00\%} Recall@5/MRR/Refusal F1, \textbf{92.22\%} FactRec, \textbf{0.00\%} leakage, 701.1 avg tokens ($-26.8\%$ vs.\ v1.0), and \textbf{181.14\,ms p50} (364.51\,ms p95; \textbf{$-25.9\%$ faster} than v2.5's 244.44\,ms).
-    \item \textbf{VN \textsc{SA-CMS} Structured QA (18q / 4 docs):} Preserves \textbf{100.00\%} Pass Rate, Recall@5, FactRec, Refusal F1, and \textbf{0.00\%} leakage at 154.56\,ms p50.
-    \item \textbf{HotpotQA Multi-File EN (60q / 60 docs):} Lifts Pass Rate from 28.33\% to \textbf{51.67\% (31/60; 91.2\% of the 56.67\% Zero-Hallucination oracle ceiling)}, Recall@5/MRR from 80.00\% to \textbf{98.33\%}, FactRec from 24.07\% to \textbf{46.30\%}, cuts false refusals from 12 to \textbf{1}, keeps \textbf{0.00\%} leakage, and accelerates latency to \textbf{330.31\,ms p50 / 424.40\,ms p95} (\textbf{$-44.1\%$ p50 / $-56.4\%$ p95 faster} than v2.5's 590.79 / 973.36\,ms).
-    \item \textbf{Pooled All-3-Datasets (114q / 69 docs / 285 chunks):} Lifts Pass Rate from 56.14\% to \textbf{74.56\% ($+18.42$\,pp)}, Recall@5/MRR from 88.24\% to \textbf{99.02\% ($+10.78$\,pp)}, FactRec from 49.76\% to \textbf{67.36\% ($+17.60$\,pp)}, Refusal F1 from 62.86\% to \textbf{96.00\% ($+33.14$\,pp; P=92.31\%, R=100.00\%, 0 missed refusals)}, keeps \textbf{0.00\%} leakage (0/102), cuts total errors by \textbf{42.0\%} ($50 \to 29$), and lowers latency to \textbf{299.38\,ms p50 / 417.32\,ms p95} (\textbf{$-26.6\%$ p50 / $-53.4\%$ p95 vs.\ v2.5}).
-\end{enumerate}
+\subsection{Controlled Single-Variable Ablation (R0--R3 + CPU-Only)}
+Table~\ref{tab:ablation} reports the official single-variable ablation from \texttt{.research/ablation/ablation\_table.tex} augmented with the real CPU-only R3 benchmark (\texttt{r3\_cpu\_eval.json}) and measured peak VRAM. Table~\ref{tab:stats_holm} reports paired statistical tests vs. R0 from \texttt{.research/ablation/stats\_holm.json}, and Table~\ref{tab:bucket_breakdown} breaks down pass rates by query bucket.
 
 \begin{table*}[t]
 \centering
-\caption{End-to-end multi-dataset evaluation comparing Baseline Legacy RAG (Legacy \textsc{SA-CMS} + Hash) vs.\ \textbf{Homegrown AI v3.0} (5 Trained Heads + Hybrid RRF + LRU Prewarm + \textsc{SA-CMS}) across 3 held-out datasets (\texttt{results/rag\_all\_datasets\_comparison.json}, \texttt{suite\_20261223\_202236\_558029}). Stage-1 v1.0 $p$-values are strictly isolated and never attached to v3.0.}
-\label{tab:v30_multi}
-\setlength{\tabcolsep}{3.2pt}
-\begin{tabular}{llccccccccc}
-\toprule
-\textbf{Dataset (Scale)} & \textbf{System} & \textbf{Pass (\%)} $\uparrow$ & \textbf{R@5 (\%)} $\uparrow$ & \textbf{FactRec (\%)} $\uparrow$ & \textbf{Ref-F1 (\%)} $\uparrow$ & \textbf{Leak (\%)} $\downarrow$ & \textbf{False Ref.} $\downarrow$ & \textbf{Errors} $\downarrow$ & \textbf{Avg Tok} $\downarrow$ & \textbf{p50 / p95 (ms)} $\downarrow$ \\
-\midrule
-\multirow{2}{*}{\shortstack[l]{\texttt{vi\_rag\_6bucket\_gold}\\(36q / 5 docs / 33 ch.)}}
- & Baseline Legacy & 80.56 & \textbf{100.00} & 75.89 & 90.91 & \textbf{0.00} & \textbf{0} & 7 & \textbf{455.0} & \textbf{69.16} / \textbf{95.33} \\
- & \textbf{Homegrown v3.0} & \textbf{100.00} & \textbf{100.00} & \textbf{92.22} & \textbf{100.00} & \textbf{0.00} & \textbf{0} & \textbf{0} & 701.1 & 181.14 / 364.51 \\
-\midrule
-\multirow{2}{*}{\shortstack[l]{\texttt{vn\_sacms\_eval}\\(18q / 4 docs / 12 ch.)}}
- & Baseline Legacy & \textbf{100.00} & \textbf{100.00} & \textbf{100.00} & \textbf{100.00} & \textbf{0.00} & \textbf{0} & \textbf{0} & \textbf{153.1} & \textbf{60.60} / \textbf{71.59} \\
- & \textbf{Homegrown v3.0} & \textbf{100.00} & \textbf{100.00} & \textbf{100.00} & \textbf{100.00} & \textbf{0.00} & \textbf{0} & \textbf{0} & 156.7 & 154.56 / 250.46 \\
-\midrule
-\multirow{2}{*}{\shortstack[l]{\texttt{hotpotqa\_val} (EN)\\(60q / 60 docs / 240 ch.)}}
- & Baseline Legacy & 28.33 & 80.00 & 24.07 & N/A & \textbf{0.00} & 12 & 43 & \textbf{182.0} & \textbf{91.84} / \textbf{136.69} \\
- & \textbf{Homegrown v3.0} & \textbf{51.67}$^\dagger$ & \textbf{98.33} & \textbf{46.30} & N/A & \textbf{0.00} & \textbf{1} & \textbf{29} & 352.4 & 330.31 / 424.40 \\
-\midrule
-\multirow{3}{*}{\shortstack[l]{\textbf{Pooled All 3 Datasets}\\(114q / 69 docs / 285 ch.)}}
- & Baseline Legacy & 56.14 & 88.24 & 49.76 & 62.86 & \textbf{0.00} & 12 & 50 & \textbf{263.6} & \textbf{78.53} / \textbf{120.99} \\
- & \textbf{Homegrown v3.0} & \textbf{74.56} & \textbf{99.02} & \textbf{67.36} & \textbf{96.00} & \textbf{0.00} & \textbf{1} & \textbf{29} & 431.6 & 299.38 / 417.32 \\
- & $\Delta$ (v3.0 vs.\ Base) & \textbf{+18.42\,pp} & \textbf{+10.78\,pp} & \textbf{+17.60\,pp} & \textbf{+33.14\,pp} & 0.00\,pp & \textbf{$-11$} & \textbf{$-42.0\%$} & +168.0 & +220.85 / +296.33 \\
-\bottomrule
-\multicolumn{11}{l}{\footnotesize $^\dagger$ 31/60 = 51.67\% attains 91.2\% of the 34/60 = 56.67\% strict Zero-Hallucination oracle ceiling (21/60 items truncated to 4 paragraphs in \texttt{val\_qa\_benchmark.json}).}
-\end{tabular}
-\end{table*}
-
-\subsection{Preserved Stage-1 Single-Variable Ablation (v1.0, 2 Heads, GPU \& CPU-Only)}
-To preserve full historical comparability without conflating architectural stages, Table~\ref{tab:ablation_v1} reports our controlled \textbf{Stage-1 v1.0 single-variable ablation} (2 Heads, 463,433 parameters, \texttt{.research/ablation/*}) on \texttt{vi\_rag\_6bucket\_gold} ($n=36$) alongside v2.5 and v3.0 latency/accuracy progression, and Table~\ref{tab:stats_holm_v1} records its exact paired hypothesis tests vs.\ R0. All $p$-values in Table~\ref{tab:stats_holm_v1} belong strictly to Stage-1 v1.0 and are never applied to v3.0.
-
-\begin{table*}[t]
-\centering
-\caption{Preserved \textbf{Stage-1 Single-Variable Ablation (v1.0, 2 Heads, 463K params)} and CPU-only deployment on \texttt{vi\_rag\_6bucket\_gold} ($n=36$, \texttt{.research/ablation/*}), contrasted with Stage-2 v2.5 (4 Heads) and Stage-3 \textbf{Homegrown AI v3.0 (5 Heads + LRU Prewarm)}.}
-\label{tab:ablation_v1}
-\setlength{\tabcolsep}{3.6pt}
+\caption{Single-variable ablation (R0--R3) and real CPU-only deployment of the 100\% Homegrown \textsc{Struct-HOPE} Multi-Task system on the 36-query 6-bucket Vietnamese/bilingual RAG benchmark (no configuration reaches Holm-Bonferroni $p < 0.05$ on binary pass rate due to the 91.67\% baseline ceiling at $n=36$; see Table~\ref{tab:stats_holm}).}
+\label{tab:ablation}
+\setlength{\tabcolsep}{4.2pt}
 \begin{tabular}{lccccccccc}
 \toprule
-\textbf{Configuration} & \textbf{Pass (\%)} $\uparrow$ & \textbf{R@5 (\%)} $\uparrow$ & \textbf{NDCG@5 (\%)} $\uparrow$ & \textbf{FactRec (\%)} $\uparrow$ & \textbf{Leak (\%)} $\downarrow$ & \textbf{Ref-F1 (\%)} $\uparrow$ & \textbf{p50 (ms)} $\downarrow$ & \textbf{p95 (ms)} $\downarrow$ & \textbf{VRAM (MB)} $\downarrow$ \\
+\textbf{Method} & \textbf{Pass (\%)} $\uparrow$ & \textbf{R@5 (\%)} $\uparrow$ & \textbf{NDCG@5 (\%)} $\uparrow$ & \textbf{FactRec (\%)} $\uparrow$ & \textbf{Leak (\%)} $\downarrow$ & \textbf{Ref-F1 (\%)} $\uparrow$ & \textbf{p50 (ms)} $\downarrow$ & \textbf{p95 (ms)} $\downarrow$ & \textbf{VRAM (MB)} $\downarrow$ \\
 \midrule
-Stage-1 R0: Baseline (Hash + Regex, CPU) & 91.67 & \textbf{100.00} & 99.27 & 92.39 & 10.00 & \textbf{100.00} & \textbf{22.9} & \textbf{33.0} & \textbf{0.0} \\
-Stage-1 R1: +Struct-HOPE Encoder & 91.67 & \textbf{100.00} & \underline{99.32} & 93.06 & 10.00 & \textbf{100.00} & \underline{38.4} & \underline{59.3} & 101.9 \\
-Stage-1 R2: +Head-2 Structure Classifier & 91.67 & \textbf{100.00} & \underline{99.32} & \textbf{95.83} & 10.00 & \textbf{100.00} & 99.1 & 378.5 & 101.9 \\
-Stage-1 R3: +Head-3 v1.0 (Full v1.0, GPU) & \underline{97.22} & \textbf{100.00} & 98.09 & \underline{93.61} & \textbf{0.00} & \textbf{100.00} & 115.5 & 472.8 & 101.9 \\
-Stage-1 R3-CPU: Full v1.0 (CPU-only) & \underline{97.22} & \textbf{100.00} & 98.09 & \underline{93.61} & \textbf{0.00} & \textbf{100.00} & 170.0 & 784.2 & \textbf{0.0} \\
+R0: Baseline (Hash + Regex, CPU) & \underline{91.67} & \textbf{100.00} & \underline{99.27} & 92.39 & \underline{10.00} & \textbf{100.00} & \textbf{22.9} & \textbf{33.0} & \textbf{0.0} \\
+R1: +Struct-HOPE Homegrown Encoder & \underline{91.67} & \textbf{100.00} & \textbf{99.32} & 93.06 & \underline{10.00} & \textbf{100.00} & \underline{38.4} & \underline{59.3} & 101.9 \\
+R2: +Head-2 Structure Classifier & \underline{91.67} & \textbf{100.00} & \textbf{99.32} & \textbf{95.83} & \underline{10.00} & \textbf{100.00} & 99.1 & 378.5 & 101.9 \\
+R3: +Head-3 Rerank \& Refusal (Full, GPU) & \textbf{97.22} & \textbf{100.00} & 98.09 & \underline{93.61} & \textbf{0.00} & \textbf{100.00} & 115.5 & 472.8 & 101.9 \\
 \midrule
-Stage-2 v2.5: 4 Heads + Sent-Span & \textbf{100.00} & \textbf{100.00} & \textbf{100.00} & 92.22 & \textbf{0.00} & \textbf{100.00} & 244.4 & 488.5 & $\le 339.3^{\ddagger}$ \\
-\textbf{Stage-3 v3.0: 5 Heads + LRU Prewarm} & \textbf{100.00} & \textbf{100.00} & \textbf{100.00} & 92.22 & \textbf{0.00} & \textbf{100.00} & 181.1 & 364.5 & $\le 612.6^{\ddagger}$ \\
+R3-CPU: Full Homegrown (CPU-only) & \textbf{97.22} & \textbf{100.00} & 98.09 & \underline{93.61} & \textbf{0.00} & \textbf{100.00} & 170.0 & 784.2 & \textbf{0.0} \\
 \bottomrule
-\multicolumn{10}{l}{\footnotesize $^{\ddagger}$ Peak GPU VRAM measured during 3-seed training (v2.5: 339.3\,MB; v3.0: 612.62\,MB in \texttt{.research/heads\_train\_log.json}); standalone encoder inference uses 74.78\,MB.}
 \end{tabular}
 \end{table*}
 
 \begin{table}[t]
 \centering
-\caption{Paired statistical tests strictly for \textbf{Stage-1 v1.0} (R1--R3 vs.\ R0 on binary pass rate, $n=36$, \texttt{.research/ablation/stats\_holm.json}; never extrapolated to v2.5/v3.0).}
-\label{tab:stats_holm_v1}
-\setlength{\tabcolsep}{3.4pt}
+\caption{Paired statistical significance vs. R0 on binary pass rate ($n=36$; 3 comparisons with Holm-Bonferroni correction; honest reporting with zero stars).}
+\label{tab:stats_holm}
+\setlength{\tabcolsep}{3.5pt}
 \begin{tabular}{lcccccc}
 \toprule
-\textbf{Stage-1 Run} & $\Delta$ (pp) & \textbf{95\% CI} & \textbf{Perm.\ $p$} & \textbf{Holm $p$} & \textbf{McNemar $p$} & \textbf{Cohen's $d$} \\
+\textbf{Run} & $\Delta$ (pp) & \textbf{95\% CI} & \textbf{Perm. $p$} & \textbf{Holm $p$} & \textbf{McNemar $p$} & \textbf{Cohen's $d$} \\
 \midrule
-R1 (v1.0) & 0.00 & [0.00, 0.00] & 1.0000 & 1.0000 & 1.0000 & 0.0000 \\
-R2 (v1.0) & 0.00 & [0.00, 0.00] & 1.0000 & 1.0000 & 1.0000 & 0.0000 \\
-R3 (v1.0) & \textbf{+5.56} & [-5.56, 16.67] & 0.6373 & 1.0000 & 0.6171 & 0.1667 \\
+R1 & 0.00 & [0.00, 0.00] & 1.0000 & 1.0000 & 1.0000 & 0.0000 \\
+R2 & 0.00 & [0.00, 0.00] & 1.0000 & 1.0000 & 1.0000 & 0.0000 \\
+R3 & \textbf{+5.56} & \textbf{[-5.56, 16.67]} & \textbf{0.6373} & \textbf{1.0000} & \textbf{0.6171} & \textbf{0.1667} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\section{Honest Limitations and Future Work (v3.5 $\to$ v4.0)}
+\begin{table}[t]
+\centering
+\caption{Per-bucket pass rate (\%) on the 36-query benchmark ($n=6$ per bucket) and error breakdown.}
+\label{tab:bucket_breakdown}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Query Bucket ($n=6$ each)} & \textbf{R0} & \textbf{R1} & \textbf{R2} & \textbf{R3} \\
+\midrule
+\texttt{exact\_parent\_heading} & 100.0 & 100.0 & 100.0 & \textbf{100.0} \\
+\texttt{short\_substring\_query} & 100.0 & 100.0 & 100.0 & 83.3 \\
+\texttt{parenthetical\_bilingual} & 83.3 & 83.3 & 83.3 & \textbf{100.0} \\
+\texttt{bullet\_and\_single\_fact} & 100.0 & 100.0 & 100.0 & \textbf{100.0} \\
+\texttt{multidoc\_disambiguation} & 66.7 & 66.7 & 66.7 & \textbf{100.0} \\
+\texttt{hard\_out\_of\_scope} & 100.0 & 100.0 & 100.0 & \textbf{100.0} \\
+\midrule
+\textbf{Overall Pass Rate (36 queries)} & 91.7 & 91.7 & 91.7 & \textbf{97.2} \\
+\textbf{Total Failed Queries} & 3 & 3 & 3 & \textbf{1} \\
+\bottomrule
+\end{tabular}
+\end{table}
 
-\subsection{Honest Limitations and Trade-Offs}
+Key empirical findings from Tables~\ref{tab:ablation}--\ref{tab:bucket_breakdown}:
 \begin{enumerate}
-    \item \textbf{HotpotQA Context Truncation Ceiling (21/60 Items):} In \texttt{scripts/build\_struct\_hope\_corpus\_60m.py:217}, each HotpotQA benchmark entry retains only four paragraphs, fixing the strict Zero-Hallucination oracle ceiling at $34/60 = 56.67\%$. Keeping \texttt{val\_qa\_benchmark.json} unchanged preserves apples-to-apples Baseline comparability; v3.0 reaches $31/60 = 51.67\%$ (91.2\% of oracle) with 0/60 contamination.
-    \item \textbf{Remaining Latency Overhead vs.\ Lexical Baseline:} Although LRU prewarming slashes latency vs.\ v2.5 ($-26.6\%$ pooled p50, $-53.4\%$ pooled p95; $-44.1\%$/$-56.4\%$ on 60-file HotpotQA), running five neural heads still adds overhead over lexical Hash+BM25 (299.38 vs.\ 78.53\,ms pooled p50) plus one-time ingest prewarming (38.6\,s across 60 HotpotQA files).
-    \item \textbf{Unigram Token-F1 vs.\ Fact-Recall Trade-Off:} Pooled unigram \texttt{token\_f1} dips slightly ($0.1548 \to 0.1335$, $-0.0213$) because v3.0 returns richer grounded spans (431.6 vs.\ 263.6 avg tokens) in exchange for $+17.60$\,pp verbatim \texttt{required\_fact\_recall} ($49.76\% \to 67.36\%$) and $+18.42$\,pp pass rate.
-    \item \textbf{English vs.\ Vietnamese Span Gap and Extractive Scope:} On validation, Vietnamese reaches strong Head~3 Sent-Span Acc@1 ($96.86\% \pm 0.89\%$) and Head~5 AnswerSpan F1 ($85.99\% \pm 0.95\%$), whereas English lags ($61.51\%$ Sent-Span Acc@1; $36.98\%$ AnswerSpan F1) due to our 8K BPE vocabulary and multi-hop HotpotQA phrasing. Extractive Zero-LLM synthesis guarantees zero hallucination (\texttt{exact\_match} $=0.00\%$) but cannot perform abstractive paraphrasing.
-    \item \textbf{Pending Paired Significance Test on the 114-Query v3.0 Suite:} We strictly do not extrapolate Stage-1 v1.0 $p$-values (Table~\ref{tab:stats_holm_v1}) onto v3.0; running dedicated paired bootstrap/McNemar tests on \texttt{suite\_20261223\_202236\_558029} remains immediate follow-up work.
+    \item \textbf{High Baseline Ceiling and Complete Leakage Elimination in R3:} With upgraded direct extractive synthesis (preserving parent--child and same-document sibling passages) and uppercase technical acronym weighting in BM25 and local hashing, R0--R2 already achieve 100.00\% Recall@5 and 91.67\% pass rate (33/36), with all 3 remaining errors caused by cross-document leakage (10.00\% leakage rate). Adding Head~2 lifts Required Fact Recall to its peak of \textbf{95.83\%} (from 92.39\% in R0), while adding Head~3 in R3 eliminates \textbf{100\% of cross-document leakage} ($10.00\% \to \mathbf{0.00\%}$), raising both \texttt{multidoc\_disambiguation} ($66.7\% \to 100.0\%$) and \texttt{parenthetical\_bilingual} ($83.3\% \to 100.0\%$) to 6/6 and lifting overall pass rate to \textbf{97.22\% (35/36)}.
+    \item \textbf{Honest Interpretation of Statistical Power ($n=36$ vs. $n=450$):} Because the polished R0 baseline sits at a 91.67\% ceiling on $n=36$, the $+5.56$\,pp pass-rate increment of R3 ($b_{01}=3$ leakage fixes vs. $b_{10}=1$ over-pruned short query; McNemar $\chi^2=0.25, p=0.6171$; permutation $p=0.6373$; Holm-Bonferroni $p=1.0000$; Cohen's $d=0.1667$) is not statistically significant on binary pass rate alone. Rather, Head~3's primary empirically verified gains are (a) eliminating 100\% of cross-document leakage on the held-out RAG suite ($10.00\% \to 0.00\%$) and (b) achieving $97.17\% \pm 0.22\%$ Refusal F1 ($0.00\% \pm 0.00\%$ OOS-Hard FAR) across 3 seeds on the much larger $n=450$ doc-disjoint validation set.
+    \item \textbf{100.00\% Refusal Fidelity and Ultra-Light Hardware Footprint:} Across all runs, Refusal F1 stays 100.00\% (TP=6, FP=0, FN=0, TN=30, FRR=0.00\%). Full R3 runs in only \textbf{101.9\,MB} GPU VRAM (612.2\,MB RSS RAM, 586.4\,ms cold start, $p_{50}=115.5$\,ms, $p_{95}=472.8$\,ms) and achieves bit-identical \textbf{97.22\%} pass rate and \textbf{0.00\%} leakage in \textbf{CPU-only mode} (0.0\,MB VRAM, 569.5\,MB RSS RAM, $p_{50}=170.0$\,ms, $p_{95}=784.2$\,ms), enabling deployment on air-gapped servers without any GPU.
 \end{enumerate}
 
-\subsection{Future Work Roadmap (v3.5 $\to$ v4.0)}
-Building on v3.0's five-head core and \textsc{SA-CMS} domain/version metadata, our roadmap targets enterprise scale while preserving 100\% offline Zero-LLM sovereignty: (i) \textbf{HNSW domain-sharded indexing} for 1,000--10,000 files leveraging \texttt{domain\_tag}/\texttt{version\_tags}; (ii) \textbf{Head~6 (\texttt{CrossDocNLI})} for cross-document contradiction detection and version resolution; (iii) \textbf{offline Vietnamese OCR and table-aware cell QA} for scanned PDFs and complex tables; (iv) \textbf{plug-and-play domain adapter heads} per vertical; (v) a \textbf{Vietnamese-first \textsc{Struct-HOPE} v2 backbone} with an expanded 24K/32K BPE vocabulary; (vi) \textbf{safe continual learning with experience replay} against catastrophic forgetting; and (vii) \textbf{large-scale \texttt{UIT-ViQuAD 2.0} / \texttt{ViMQA} paired statistical benchmarking} alongside paired significance testing on our 114-query suite.
+\section{Honest Error Analysis and Limitations}
+Strict scientific transparency requires documenting four concrete limitations observed in our 100\% homegrown system (\texttt{.research/ablation/r3\_errors.jsonl}):
+\begin{enumerate}
+    \item \textbf{Single Remaining R3 Failure (\texttt{q09}):} R3 fails on only 1/36 queries: \texttt{q09} (\texttt{short\_substring\_query}, bare two-word query \emph{``thoại VoIP''}, \texttt{incomplete\_answer}, \texttt{fact\_recall=0.333}). While R0--R2 passed \texttt{q09}, Head~3's aggressive cross-passage pruning trimmed one sibling subsection containing the remaining two VoIP quality thresholds, illustrating a classic precision--recall trade-off between strict 0.00\% leakage pruning and broad multi-subsection recall on bare 2-word queries.
+    \item \textbf{Baseline Ceiling and Small Sample Size ($n=36$):} With R0 already achieving 91.67\% (33/36), binary pass-rate hypothesis testing on $n=36$ lacks statistical power (R3 vs. R0: $\Delta=+5.56$\,pp, McNemar $1/3$ $p=0.6171$, Holm $p=1.0$). Larger multi-hundred-query, harder multi-document Vietnamese PDF/OCR benchmarks are needed to separate R0--R3 with high statistical power.
+    \item \textbf{Head~2 \texttt{SECTION} Ambiguity and Tail Latency:} Across 3 seeds, Head~2 Val Macro-F1 averages $78.75\% \pm 0.45\%$, with \texttt{SECTION} remaining the hardest class ($0.6885$ F1 on \texttt{seed=123}) because unnumbered Vietnamese headings resemble short \texttt{BODY} lines. Meanwhile, tail p95 latency rises from 33.0\,ms (R0) to 472.8\,ms on GPU and 784.2\,ms on CPU due to on-the-fly passage encoding in Head~3; pre-caching chunk embeddings at ingest time will directly compress p95 latency.
+    \item \textbf{Extractive Prose vs. Generative Fluency:} Strict Zero-LLM extractive synthesis eliminates generative hallucination and preserves exact source citations, but cannot paraphrase or perform multi-passage abstractive synthesis (reflected by Token F1 $0.2466$ and Exact Match $0.00\%$).
+\end{enumerate}
 
 \section{Conclusion}
-We presented \textbf{Homegrown AI v3.0}, a strictly sovereign, 100\% homegrown Zero-LLM document Q\&A architecture with zero external pre-trained weights and zero LLM calls. Extending CMS/HOPE~\cite{behrouz2025nested} into from-scratch \textsc{Struct-HOPE} (15.16M parameters) and domain/version-tagged \textsc{SA-CMS}, training five lightweight multi-task heads (2,179,376 parameters, 8.34\,MB, including token-level Head~5 \texttt{AnswerSpanHead} at $73.72\%$ VI EM / $85.99\%$ VI F1 and $0.00\%$ 3-seed OOS-Hard FAR in Head~3 v3) within 612.62\,MB peak VRAM under a verified zero-leakage audit (0 overlaps across all 9 benchmark sources), and accelerating online inference via bounded LRU ingest prewarming, v3.0 achieves \textbf{74.56\%} pooled pass rate ($+18.42$\,pp), \textbf{99.02\%} Recall@5/MRR ($+10.78$\,pp), \textbf{67.36\%} required-fact recall ($+17.60$\,pp), \textbf{96.00\%} Refusal F1 ($+33.14$\,pp; 0 missed refusals), \textbf{0.00\%} leakage, \textbf{100.00\%} (36/36) on VI-RAG 6-Bucket Gold, and \textbf{51.67\%} (91.2\% of the Zero-Hallucination oracle ceiling) on 60-document HotpotQA, while slashing pooled p50/p95 latency by \textbf{$-26.6\%$/$-53.4\%$} versus v2.5.
+We demonstrated a strictly sovereign, \textbf{100\% homegrown Zero-LLM document Q\&A system} containing zero external pre-trained models, zero HuggingFace/third-party encoder dependencies, and zero LLM calls. By extracting de-biased FP32 representations from our own from-scratch 15.16M \textsc{Struct-HOPE} model fused with deterministic Vietnamese hashing and training two compact multi-task heads (463,433 parameters, 1.775\,MB) across 3 seeds in 82.54\,s on a 4\,GB GTX 1650 Ti, our full R3 pipeline reaches \textbf{97.22\%} pass rate (35/36, 100.00\% Recall@5, only 1 remaining incomplete-answer error \texttt{q09}), eliminates \textbf{100\% of cross-document leakage} ($10.00\% \to 0.00\%$), maintains 100.00\% Refusal F1 in 101.9\,MB GPU VRAM ($p_{50}=115.5$\,ms), and runs identically at 97.22\% accuracy and 0.00\% leakage on CPU-only hardware (0.0\,MB VRAM, $p_{50}=170.0$\,ms). Future work will relax Head~3 sibling retention on bare 2-word queries (\texttt{q09}), pre-cache chunk embeddings to reduce p95 latency, and evaluate on larger, harder Vietnamese PDF/OCR benchmarks.
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}

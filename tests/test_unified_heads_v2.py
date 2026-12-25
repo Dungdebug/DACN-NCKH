@@ -1,22 +1,17 @@
 """
-Focused Verification Suite for Homegrown AI v3.0 (`UnifiedZeroLLMHeads` v3 — 5 Trained Heads).
+Focused Verification Suite for Homegrown AI v2.0 (`UnifiedZeroLLMHeads` v2).
 
 Verifies:
-  1. Checkpoint integrity (< 10 MB, format_version == 3, version == "v3.0", 100% homegrown Zero-LLM provenance).
+  1. Checkpoint integrity (< 6 MB, format_version == 2, 100% homegrown Zero-LLM provenance).
   2. Strict zero-leakage audit recorded in checkpoint & `.research/heads_train_log.json` (`overlap_count == 0`).
-  3. Head 1 v3 (`ContrastiveProjectionHead`, 768-d hidden): improves EN gold vs distractor cosine separation
-     without degrading VI, and cleanly respects `USE_HEAD1_CONTRASTIVE=0/1`.
+  3. Head 1 (`ContrastiveProjectionHead`): improves EN gold vs distractor cosine separation without degrading VI,
+     and cleanly respects `USE_HEAD1_CONTRASTIVE=0/1`.
   4. Head 2 (`StructureClassifierHead`): operates on raw frozen embeddings and classifies structure cues.
-  5. Head 3 v3 (`SentenceRefusalHead`, 384->96): scores EN multi-hop gold > 0.50, discriminates exact
-     answer-bearing sentences vs same-paragraph background sentences, and rejects unseen short VI compound OOS
+  5. Head 3 v2 (`SentenceRefusalHead`): scores EN multi-hop gold > 0.50 and rejects unseen short VI compound OOS
      queries (`"triết học là gì"`, `"vật lý lượng tử là gì"`) below `refusal_threshold`.
-  6. Head 4 v3 (`DocRouterHead`, K=20 trained): `score_documents()` ranks the true gold doc #1 in a 10-doc test,
+  6. Head 4 (`DocRouterHead`): `score_documents()` ranks the true gold doc #1 in a 10-doc test,
      and respects `USE_HEAD4_DOC_ROUTER=0/1`.
-  7. Head 5 (`AnswerSpanHead`): `extract_answer_span()` returns an exact verbatim substring containing the
-     target answer on both an EN factoid sentence and a VI factoid sentence (`confidence > 0.25`, no word chopping),
-     and cleanly respects `USE_HEAD5_SPAN=0/1`.
-  8. Runtime `prewarm_passages()` caches vectors cleanly in bounded LRU cache without error.
-  9. Backward compatibility loading v1 (2 heads) and v2 (4 heads) checkpoints.
+  7. Backward compatibility loading v1 checkpoints (scalar temperature, 2 heads).
 """
 
 from __future__ import annotations
@@ -44,7 +39,6 @@ from src.unified_encoder.runtime import (
     UnifiedEncoderRuntime,
     is_head1_enabled,
     is_head4_enabled,
-    is_head5_enabled,
 )
 from webapp.neural_encoder import get_homegrown_encoder
 
@@ -56,7 +50,6 @@ def runtime() -> UnifiedEncoderRuntime:
     assert DEFAULT_CHECKPOINT_PATH.is_file(), f"Missing checkpoint: {DEFAULT_CHECKPOINT_PATH}"
     os.environ["USE_HEAD1_CONTRASTIVE"] = "1"
     os.environ["USE_HEAD4_DOC_ROUTER"] = "1"
-    os.environ["USE_HEAD5_SPAN"] = "1"
     rt = UnifiedEncoderRuntime.get_instance(checkpoint_path=DEFAULT_CHECKPOINT_PATH)
     assert rt is not None
     return rt
@@ -65,43 +58,29 @@ def runtime() -> UnifiedEncoderRuntime:
 def test_checkpoint_metadata_size_and_zero_leakage() -> None:
     assert DEFAULT_CHECKPOINT_PATH.is_file()
     size_mb = DEFAULT_CHECKPOINT_PATH.stat().st_size / (1024.0 * 1024.0)
-    assert size_mb < 10.0, f"Checkpoint too large: {size_mb:.2f} MB >= 10.0 MB"
+    assert size_mb < 6.0, f"Checkpoint too large: {size_mb:.2f} MB >= 6.0 MB"
 
     model, meta = UnifiedZeroLLMHeads.load_checkpoint(DEFAULT_CHECKPOINT_PATH, map_location="cpu")
-    assert meta["format_version"] == 3
+    assert meta["format_version"] == 2
     assert meta["has_contrastive_head"] is True
     assert meta["has_doc_router_head"] is True
-    assert meta["has_answer_span_head"] is True
     assert model.sentence_refusal_head.temperature.numel() == 2
-    assert model.config["contrastive_hidden_dim"] == 768
-    assert model.config["refusal_hidden_dim"] == 384
-    assert model.config["doc_router_hidden_dim"] == 256
 
     prov = meta["provenance"]
     assert prov["external_pretrained_models"] == []
     assert prov["zero_llm"] is True
     assert prov["homegrown_100pct"] is True
-    assert "answer_span_extractor" in prov["trained_heads"]
 
-    # Zero-leakage & v3.0 version tag recorded in checkpoint extra_meta
-    assert meta["extra_meta"].get("version") == "v3.0"
+    # Zero-leakage recorded in checkpoint extra_meta
     audit = meta["extra_meta"]["leakage_audit"]
     assert audit["overlap_count"] == 0
     assert audit["zero_leakage_verified"] is True
 
-    # Zero-leakage & v3.0 version tag recorded in training log
+    # Zero-leakage recorded in training log
     assert TRAIN_LOG_PATH.is_file(), f"Missing train log: {TRAIN_LOG_PATH}"
     log_data = json.loads(TRAIN_LOG_PATH.read_text(encoding="utf-8"))
-    assert log_data.get("version") == "v3.0"
-    assert log_data.get("format_version") == 3
     assert log_data["leakage_audit"]["overlap_count"] == 0
     assert log_data["leakage_audit"]["zero_leakage_verified"] is True
-    h3_log = log_data["metrics"]["head3_sentence_refusal"]
-    assert "sent_ans_acc1" in h3_log and "sent_ans_mrr" in h3_log
-    assert "vi_sent_ans_acc1" in h3_log and "en_sent_ans_acc1" in h3_log
-    h5_log = log_data["metrics"]["head5_answer_span"]
-    assert "val_em" in h5_log and "val_f1" in h5_log
-    assert "vi_f1" in h5_log and "en_f1" in h5_log
 
 
 def test_head1_contrastive_separation_and_env_toggle(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,51 +194,6 @@ def test_head3_v2_en_multihop_and_vi_oos_refusal(runtime: UnifiedEncoderRuntime)
         )
 
 
-def test_head3_v25_sentence_span_discrimination(runtime: UnifiedEncoderRuntime) -> None:
-    """Verify Head 3 v2.5 ranks exact answer-bearing sentences above same-paragraph background sentences."""
-    os.environ["USE_HEAD1_CONTRASTIVE"] = "1"
-
-    # Unseen English paragraph: answer-bearing sentence vs same-paragraph background sentences
-    en_q = "What dosage of intravenous labetalol is recommended as the initial bolus for acute hypertension?"
-    en_pos_sent = (
-        "For acute hypertension emergencies, clinicians administer an initial intravenous labetalol bolus of 20 mg over two minutes."
-    )
-    en_bg_sent_1 = (
-        "Acute hypertension management requires continuous arterial line monitoring in the intensive care unit."
-    )
-    en_bg_sent_2 = (
-        "This clinical guideline applies to hospitalized adult patients presenting with severe blood pressure elevation."
-    )
-    en_scores = runtime.score_query_texts(en_q, [en_pos_sent, en_bg_sent_1, en_bg_sent_2])
-    assert en_scores[0][1] > en_scores[1][1] and en_scores[0][1] > en_scores[2][1], (
-        f"EN answer sentence failed to outscore same-paragraph background sentences: {en_scores}"
-    )
-
-    # Unseen Vietnamese paragraph: answer-bearing sentence vs same-paragraph background sentences
-    vi_q = "Tốc độ truyền tải tối đa của giao thức mạng vệ tinh quỹ đạo thấp đạt bao nhiêu?"
-    vi_pos_sent = (
-        "Kết quả đo kiểm thực địa cho thấy tốc độ truyền tải tối đa của giao thức mạng vệ tinh quỹ đạo thấp đạt 450 Mbps với độ trễ 28 ms."
-    )
-    vi_bg_sent_1 = (
-        "Hệ thống mạng vệ tinh quỹ đạo thấp được thiết kế nhằm phủ sóng internet cho các khu vực hải đảo và vùng sâu."
-    )
-    vi_bg_sent_2 = (
-        "Nhóm kỹ sư triển khai thử nghiệm thiết bị thu phát vệ tinh trên tàu khảo sát trong suốt sáu tháng liên tục."
-    )
-    vi_scores = runtime.score_query_texts(vi_q, [vi_pos_sent, vi_bg_sent_1, vi_bg_sent_2])
-    assert vi_scores[0][1] > vi_scores[1][1] and vi_scores[0][1] > vi_scores[2][1], (
-        f"VI answer sentence failed to outscore same-paragraph background sentences: {vi_scores}"
-    )
-
-    # Re-verify unseen OOS compound refusal stays strictly below threshold
-    for oos_q in ("triết học là gì", "vật lý lượng tử là gì"):
-        oos_scores = runtime.score_query_texts(oos_q, [vi_pos_sent, vi_bg_sent_1, en_pos_sent])
-        max_ans = max(a for _r, a in oos_scores)
-        assert max_ans < runtime.refusal_threshold, (
-            f"OOS query {oos_q!r} falsely accepted on sentence candidates: max_ans={max_ans:.4f} >= th={runtime.refusal_threshold:.4f}"
-        )
-
-
 def test_head4_doc_router_ranks_gold_first_in_10_docs(
     runtime: UnifiedEncoderRuntime,
     monkeypatch: pytest.MonkeyPatch,
@@ -306,81 +240,12 @@ def test_head4_doc_router_ranks_gold_first_in_10_docs(
     assert is_head4_enabled() is False
 
 
-def _assert_whole_word_verbatim(span: str, text: str) -> None:
-    """Assert `span` is a non-empty verbatim substring of `text` and never chops a word mid-token."""
-    assert span, "Extracted span is empty"
-    idx = text.find(span)
-    assert idx >= 0, f"Extracted span {span!r} is NOT a verbatim substring of {text!r}"
-    if idx > 0 and span[0].isalnum():
-        assert not text[idx - 1].isalnum(), f"Left word boundary chopped: {span!r} inside {text!r}"
-    end = idx + len(span)
-    if end < len(text) and span[-1].isalnum():
-        assert not text[end].isalnum(), f"Right word boundary chopped: {span!r} inside {text!r}"
-
-
-def test_head5_answer_span_extraction_en_vi_and_toggle(
-    runtime: UnifiedEncoderRuntime,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("USE_HEAD1_CONTRASTIVE", "1")
-    monkeypatch.setenv("USE_HEAD5_SPAN", "1")
-    assert is_head5_enabled() is True
-
-    # Unseen EN factoid sentence
-    en_q = "What dosage of intravenous labetalol is recommended as the initial bolus?"
-    en_text = (
-        "For acute hypertension emergencies, clinicians administer an initial intravenous labetalol bolus of 20 mg over two minutes."
-    )
-    en_span, en_conf = runtime.extract_answer_span(en_q, en_text)
-    _assert_whole_word_verbatim(en_span, en_text)
-    assert en_conf > 0.25, f"EN span confidence too low: span={en_span!r}, conf={en_conf:.4f}"
-    assert "20 mg" in en_span or "20" in en_span, f"Expected '20 mg' in EN extracted span, got {en_span!r} (conf={en_conf:.4f})"
-
-    # Unseen VI factoid sentence
-    vi_q = "Tốc độ truyền tải tối đa của giao thức mạng vệ tinh quỹ đạo thấp đạt bao nhiêu?"
-    vi_text = (
-        "Kết quả kiểm thử thực địa ghi nhận tốc độ truyền tải tối đa của giao thức mạng vệ tinh quỹ đạo thấp đạt 450 Mbps."
-    )
-    vi_span, vi_conf = runtime.extract_answer_span(vi_q, vi_text)
-    _assert_whole_word_verbatim(vi_span, vi_text)
-    assert vi_conf > 0.25, f"VI span confidence too low: span={vi_span!r}, conf={vi_conf:.4f}"
-    assert "450" in vi_span, f"Expected '450 Mbps' in VI extracted span, got {vi_span!r} (conf={vi_conf:.4f})"
-
-    # Toggle off/on
-    monkeypatch.setenv("USE_HEAD5_SPAN", "0")
-    assert is_head5_enabled() is False
-    monkeypatch.setenv("USE_HEAD5_SPAN", "1")
-    assert is_head5_enabled() is True
-
-
-def test_runtime_prewarm_passages_lru_cache(runtime: UnifiedEncoderRuntime) -> None:
-    os.environ["USE_HEAD1_CONTRASTIVE"] = "1"
-    samples = [
-        "Prewarm test passage A: Structure-triggered continuum memory preserves long-range context.",
-        "Prewarm test passage B: Hệ thống phân cấp tài liệu hỗ trợ truy xuất đa tệp không dùng LLM.",
-        "Prewarm test passage A: Structure-triggered continuum memory preserves long-range context.",
-        "",
-    ]
-    n_added_1 = runtime.prewarm_passages(samples)
-    assert n_added_1 >= 0  # 2 if cold, 0 if already warmed
-    n_added_2 = runtime.prewarm_passages(samples)
-    assert n_added_2 == 0, f"Expected 0 uncached passages on second prewarm, got {n_added_2}"
-    assert runtime._MAX_CACHE_ENTRIES == 16384
-
-
 def test_backward_compat_v1_checkpoint_load(tmp_path: Path) -> None:
-    m = UnifiedZeroLLMHeads(
-        contrastive_hidden_dim=512,
-        refusal_hidden_dim=256,
-        refusal_bottleneck_dim=64,
-        doc_router_hidden_dim=192,
-    )
+    m = UnifiedZeroLLMHeads()
     v1_sd = {
         k: v
         for k, v in m.state_dict().items()
-        if not k.startswith("contrastive_head.")
-        and not k.startswith("doc_router_head.")
-        and not k.startswith("answer_span_head.")
+        if not k.startswith("contrastive_head.") and not k.startswith("doc_router_head.")
     }
     v1_sd["sentence_refusal_head.temperature"] = torch.tensor([1.25], dtype=torch.float32)
     v1_payload = {
@@ -406,7 +271,6 @@ def test_backward_compat_v1_checkpoint_load(tmp_path: Path) -> None:
     assert meta["format_version"] == 1
     assert meta["has_contrastive_head"] is False
     assert meta["has_doc_router_head"] is False
-    assert meta["has_answer_span_head"] is False
     assert loaded.sentence_refusal_head.temperature.shape == (2,)
     assert torch.allclose(loaded.sentence_refusal_head.temperature, torch.tensor([1.25, 1.25]))
     feats = extract_doc_router_features("a b", ["a b c"], ["a"], 2.0, 4.0)

@@ -3,8 +3,8 @@
   "paper": "Nested Learning: The Illusion of Deep Learning Architecture (arXiv:2512.24695v1)",
   "preset": "small_gpu",
   "data_policy": "100% REAL HuggingFace Datasets & Exact Paper Algorithmic Benchmarks (ZERO mock/synthetic text)",
-  "created_at": "2026-12-07 13:08:42",
-  "updated_at": "2026-12-07 13:55:03",
+  "created_at": "2026-12-24 09:29:53",
+  "updated_at": "2026-12-24 10:08:49",
   "environment": {
     "os": "Windows 11",
     "python": "3.15.2",
@@ -18,30 +18,37 @@
   "compute_split": {
     "cpu_physical_cores": 14,
     "cpu_logical_threads": 20,
+    "cpu_workers": 4,
+    "torch_num_threads": 7,
     "ram_total_gb": 15.71,
     "gpu_available": true,
+    "accelerator_device": "cuda:0",
     "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
     "vram_total_gb": 4.0,
+    "precision": "tf32",
+    "pin_memory": true,
+    "safe_vram_cap_mb": 2712.2,
+    "vram_memory_fraction": 0.75,
+    "hardware_tier": "gpu_low_vram",
     "workload_policy": {
       "cpu_tasks": [
-        "Async HF dataset streaming (TinyStories, FineWeb-Edu, WikiText-2, QASPER, BABILong, SQuAD, DBpedia-14)",
-        "BPE tokenization, sequence packing & pinned-memory DMA staging",
-        "Low-dimensional math benchmarks (Fig. 4 2D curvature, §4.3 16-dim orthogonal tasks)",
+        "Async HF/local dataset streaming (TinyStories, FineWeb-Edu, WikiText-2, QASPER, BABILong, SQuAD, DBpedia-14)",
+        "BPE tokenization, sequence packing & pinned-memory DMA staging (pin_memory)",
+        "Statistical evaluation & light math (95% bootstrap CI, paired permutation/t-tests, Fig. 4 & §4.3)",
         "Atomic JSON/Checkpoint/AI_HANDOFF_REPORT.md I/O"
       ],
       "gpu_tasks": [
-        "HOPE & Baseline LM real pre-training + WikiText-2 evaluation (with TF32 + non_blocking DMA)",
-        "SmolLM2-135M + Multi-level CMS online gradient adaptation (QASPER, SQuAD, BABILong)",
-        "SmolLM2-135M real DBpedia-14 embedding extraction & continual learning",
+        "HOPE, Hope-Attention, Transformer++, Titans, DeltaNet, Linear forward/backward training & evaluation",
+        "SmolLM2-135M + Multi-level CMS periodic online updates (QASPER, SQuAD, BABILong, DBpedia-14)",
         "Real-text 8-variant Table 6 Ablations, Table 5 Formal Languages, Table 4 MAD, Fig. 10-12",
-        "Live autoregressive inference from saved checkpoint (.pt)"
+        "Live autoregressive inference from saved checkpoint (.pt) + VRAM cleanup between stages"
       ]
     }
   },
   "pytest_status": {
-    "status": "passed",
-    "summary": "15/15 tests passed (Pre-training CPU/GPU Hardware Scanner, ComputeScheduler, 7 real HF datasets & all paper equations)",
-    "updated_at": "2026-12-07 13:55:03"
+    "status": "not_run",
+    "summary": "",
+    "updated_at": null
   },
   "stages": {
     "real_pretrain_table2": {
@@ -51,23 +58,23 @@
       "compute": "CPU (Stream/BPE/Pin) + GPU (Train/Eval)",
       "cli_flag": "real_pretrain",
       "status": "completed",
-      "started_at": "2026-12-07 13:09:03",
-      "finished_at": "2026-12-07 13:16:42",
-      "elapsed_seconds": 459.4,
+      "started_at": "2026-12-24 09:30:31",
+      "finished_at": "2026-12-24 09:34:00",
+      "elapsed_seconds": 209.18,
       "telemetry": {
         "assigned_compute": "CPU+GPU",
-        "wall_seconds": 459.4,
-        "cpu_percent": 5.7,
-        "ram_rss_mb": 1698.7,
-        "gpu_peak_vram_mb": 1276.3,
+        "wall_seconds": 209.17,
+        "cpu_percent": 7.8,
+        "ram_rss_mb": 1732.2,
+        "gpu_peak_vram_mb": 1393.7,
         "gpu_current_vram_mb": 17.1
       },
-      "summary": "HOPE Holdout PPL 51672.577->385.74 (Tr=492.719); WikiText-2=3456.148 (Tr=3360.437); 489.7 tok/s",
+      "summary": "HOPE Holdout PPL 51672.577->376.281 (Tr=492.719); WikiText-2=3405.804 (Tr=3360.437); 1006.5 tok/s",
       "metrics": {
-        "hope_holdout_ppl": 385.74,
-        "hope_wikitext2_ppl": 3456.148,
+        "hope_holdout_ppl": 376.281,
+        "hope_wikitext2_ppl": 3405.804,
         "tr_wikitext2_ppl": 3360.437,
-        "hope_tps": 489.7
+        "hope_tps": 1006.5
       },
       "checkpoint_path": "checkpoints/small_gpu/hope_lm_real_best.pt",
       "error": null
@@ -79,21 +86,21 @@
       "compute": "GPU (RTX 3050 Inference)",
       "cli_flag": "live_action",
       "status": "completed",
-      "started_at": "2026-12-07 13:16:42",
-      "finished_at": "2026-12-07 13:16:58",
-      "elapsed_seconds": 15.8,
+      "started_at": "2026-12-24 09:34:01",
+      "finished_at": "2026-12-24 09:34:08",
+      "elapsed_seconds": 6.99,
       "telemetry": {
         "assigned_compute": "GPU",
-        "wall_seconds": 15.8,
-        "cpu_percent": 8.2,
-        "ram_rss_mb": 1716.1,
+        "wall_seconds": 6.99,
+        "cpu_percent": 8.1,
+        "ram_rss_mb": 1710.0,
         "gpu_peak_vram_mb": 547.6,
         "gpu_current_vram_mb": 17.1
       },
-      "summary": "Reloaded ckpt step 160: WikiText-2 PPL=3724.698, Gen=6.7 tok/s",
+      "summary": "Reloaded ckpt step 160: WikiText-2 PPL=3632.168, Gen=15.5 tok/s",
       "metrics": {
-        "reloaded_wikitext2_ppl": 3724.698,
-        "gen_tps": 6.7
+        "reloaded_wikitext2_ppl": 3632.168,
+        "gen_tps": 15.5
       },
       "checkpoint_path": "checkpoints/small_gpu/hope_lm_real_best.pt",
       "error": null
@@ -105,29 +112,29 @@
       "compute": "CPU (Prep) + GPU (Eval)",
       "cli_flag": "real_context_ppl",
       "status": "completed",
-      "started_at": "2026-12-07 13:16:58",
-      "finished_at": "2026-12-07 13:17:01",
-      "elapsed_seconds": 2.87,
+      "started_at": "2026-12-24 09:34:08",
+      "finished_at": "2026-12-24 09:34:10",
+      "elapsed_seconds": 1.88,
       "telemetry": {
         "assigned_compute": "CPU+GPU",
-        "wall_seconds": 2.87,
-        "cpu_percent": 7.5,
-        "ram_rss_mb": 1745.1,
+        "wall_seconds": 1.88,
+        "cpu_percent": 9.7,
+        "ram_rss_mb": 1705.4,
         "gpu_peak_vram_mb": 1126.6,
         "gpu_current_vram_mb": 17.1
       },
-      "summary": "Real WikiText-2 Context PPL HOPE={'ctx=32': 3572.22, 'ctx=64': 3880.642, 'ctx=128': 4190.595, 'ctx=256': 84496.408}",
+      "summary": "Real WikiText-2 Context PPL HOPE={'ctx=32': 3611.838, 'ctx=64': 3818.676, 'ctx=128': 4168.715, 'ctx=256': 5203.791}",
       "metrics": {
         "hope": {
-          "ctx=32": 3572.22,
-          "ctx=64": 3880.642,
-          "ctx=128": 4190.595,
-          "ctx=256": 84496.408
+          "ctx=32": 3611.838,
+          "ctx=64": 3818.676,
+          "ctx=128": 4168.715,
+          "ctx=256": 5203.791
         },
         "transformer": {
           "ctx=32": 3240.295,
-          "ctx=64": 3682.221,
-          "ctx=128": 3629.246,
+          "ctx=64": 3682.22,
+          "ctx=128": 3629.247,
           "ctx=256": 2015.717
         }
       },
@@ -141,14 +148,14 @@
       "compute": "GPU (RTX 3050 Training)",
       "cli_flag": "hope_ablations",
       "status": "completed",
-      "started_at": "2026-12-07 13:17:01",
-      "finished_at": "2026-12-07 13:19:16",
-      "elapsed_seconds": 135.23,
+      "started_at": "2026-12-24 09:34:10",
+      "finished_at": "2026-12-24 09:35:58",
+      "elapsed_seconds": 108.58,
       "telemetry": {
         "assigned_compute": "GPU",
-        "wall_seconds": 135.23,
-        "cpu_percent": 7.3,
-        "ram_rss_mb": 1722.2,
+        "wall_seconds": 108.58,
+        "cpu_percent": 5.3,
+        "ram_rss_mb": 1737.0,
         "gpu_peak_vram_mb": 682.2,
         "gpu_current_vram_mb": 17.1
       },
@@ -167,21 +174,21 @@
       "compute": "CPU (Parquet Stream) + GPU (SmolLM2-135M + CMS)",
       "cli_flag": "real_qasper",
       "status": "completed",
-      "started_at": "2026-12-07 13:19:16",
-      "finished_at": "2026-12-07 13:29:41",
-      "elapsed_seconds": 624.62,
+      "started_at": "2026-12-24 09:35:58",
+      "finished_at": "2026-12-24 09:49:08",
+      "elapsed_seconds": 789.27,
       "telemetry": {
         "assigned_compute": "CPU+GPU",
-        "wall_seconds": 624.61,
-        "cpu_percent": 5.1,
-        "ram_rss_mb": 2260.8,
+        "wall_seconds": 789.27,
+        "cpu_percent": 4.1,
+        "ram_rss_mb": 2217.1,
         "gpu_peak_vram_mb": 2374.6,
         "gpu_current_vram_mb": 17.1
       },
-      "summary": "10 real QASPER CMS configs done; Best PPL=20.108 (L=2, F=256)",
+      "summary": "10 real QASPER CMS configs done; Best PPL=20.1082 (L=2, F=256)",
       "metrics": {
         "num_configs": 10,
-        "best_qasper_ppl": 20.108
+        "best_qasper_ppl": 20.1082
       },
       "checkpoint_path": null,
       "error": null
@@ -193,14 +200,14 @@
       "compute": "CPU (Async Stream) + GPU (SmolLM2-135M + CMS)",
       "cli_flag": "real_squad_babilong",
       "status": "completed",
-      "started_at": "2026-12-07 13:29:41",
-      "finished_at": "2026-12-07 13:37:14",
-      "elapsed_seconds": 453.01,
+      "started_at": "2026-12-24 09:49:08",
+      "finished_at": "2026-12-24 09:57:28",
+      "elapsed_seconds": 500.45,
       "telemetry": {
         "assigned_compute": "CPU+GPU",
-        "wall_seconds": 453.01,
-        "cpu_percent": 4.1,
-        "ram_rss_mb": 2236.9,
+        "wall_seconds": 500.45,
+        "cpu_percent": 3.8,
+        "ram_rss_mb": 1725.5,
         "gpu_peak_vram_mb": 1768.3,
         "gpu_current_vram_mb": 17.1
       },
@@ -227,14 +234,14 @@
       "compute": "CPU (Stream) + GPU (SmolLM2 Embed & CMS)",
       "cli_flag": "real_dbpedia",
       "status": "completed",
-      "started_at": "2026-12-07 13:37:14",
-      "finished_at": "2026-12-07 13:38:00",
-      "elapsed_seconds": 45.7,
+      "started_at": "2026-12-24 09:57:28",
+      "finished_at": "2026-12-24 09:58:39",
+      "elapsed_seconds": 70.13,
       "telemetry": {
         "assigned_compute": "CPU+GPU",
-        "wall_seconds": 45.7,
-        "cpu_percent": 4.9,
-        "ram_rss_mb": 1895.3,
+        "wall_seconds": 70.13,
+        "cpu_percent": 3.6,
+        "ram_rss_mb": 2185.0,
         "gpu_peak_vram_mb": 726.6,
         "gpu_current_vram_mb": 17.1
       },
@@ -255,22 +262,22 @@
       "compute": "CPU (Fig.4/§4.3) + GPU (Fig.11/Fig.12)",
       "cli_flag": "optimizers",
       "status": "completed",
-      "started_at": "2026-12-07 13:38:00",
-      "finished_at": "2026-12-07 13:38:21",
-      "elapsed_seconds": 21.86,
+      "started_at": "2026-12-24 09:58:39",
+      "finished_at": "2026-12-24 09:59:13",
+      "elapsed_seconds": 33.88,
       "telemetry": {
         "assigned_compute": "CPU+GPU Parallel",
-        "wall_seconds": 21.86,
-        "cpu_percent": 4.3,
-        "ram_rss_mb": 1927.7,
+        "wall_seconds": 33.88,
+        "cpu_percent": 4.1,
+        "ram_rss_mb": 1902.3,
         "gpu_peak_vram_mb": 736.3,
         "gpu_current_vram_mb": 17.1
       },
-      "summary": "CPU Fig4+§4.3 done; GPU Fig11 M3=0.0022; Real LM M3=139.984ms (5486.3 tok/s)",
+      "summary": "CPU Fig4+§4.3 done; GPU Fig11 M3=0.0022; Real LM M3=184.532ms (4161.9 tok/s)",
       "metrics": {
         "fig11_m3_test_loss": 0.0022,
-        "fig12_m3_ms": 139.984,
-        "fig12_m3_tps": 5486.3
+        "fig12_m3_ms": 184.532,
+        "fig12_m3_tps": 4161.9
       },
       "checkpoint_path": null,
       "error": null
@@ -282,22 +289,22 @@
       "compute": "GPU (RTX 3050 Training)",
       "cli_flag": "formal_lang",
       "status": "completed",
-      "started_at": "2026-12-07 13:38:21",
-      "finished_at": "2026-12-07 13:43:53",
-      "elapsed_seconds": 331.41,
+      "started_at": "2026-12-24 09:59:13",
+      "finished_at": "2026-12-24 10:06:00",
+      "elapsed_seconds": 406.73,
       "telemetry": {
         "assigned_compute": "GPU",
-        "wall_seconds": 331.41,
-        "cpu_percent": 4.2,
-        "ram_rss_mb": 1436.1,
-        "gpu_peak_vram_mb": 107.8,
+        "wall_seconds": 406.73,
+        "cpu_percent": 3.1,
+        "ram_rss_mb": 1887.0,
+        "gpu_peak_vram_mb": 128.2,
         "gpu_current_vram_mb": 17.1
       },
-      "summary": "6 formal languages x 5 models done; HOPE Parity Bin0=62.76% Bin1=58.28%",
+      "summary": "6 formal languages x 5 models done; HOPE Parity Bin0=65.23% Bin1=58.83%",
       "metrics": {
         "hope_parity": {
-          "Bin0": 62.76,
-          "Bin1": 58.28
+          "Bin0": 65.23,
+          "Bin1": 58.83
         }
       },
       "checkpoint_path": null,
@@ -310,15 +317,15 @@
       "compute": "GPU (RTX 3050 Training)",
       "cli_flag": "mad_table4",
       "status": "completed",
-      "started_at": "2026-12-07 13:43:53",
-      "finished_at": "2026-12-07 13:45:03",
-      "elapsed_seconds": 70.68,
+      "started_at": "2026-12-24 10:06:00",
+      "finished_at": "2026-12-24 10:08:49",
+      "elapsed_seconds": 168.96,
       "telemetry": {
         "assigned_compute": "GPU",
-        "wall_seconds": 70.68,
-        "cpu_percent": 5.9,
-        "ram_rss_mb": 1439.3,
-        "gpu_peak_vram_mb": 79.5,
+        "wall_seconds": 168.96,
+        "cpu_percent": 3.6,
+        "ram_rss_mb": 1890.2,
+        "gpu_peak_vram_mb": 86.6,
         "gpu_current_vram_mb": 17.1
       },
       "summary": "5 MAD algorithmic tasks x 4 models done; HOPE Mem=100.0%",
@@ -342,9 +349,9 @@
       "is_finished": true,
       "size_mb": 165.65,
       "metrics": {
-        "holdout_ppl": 385.74,
-        "wikitext2_ppl": 3456.148,
-        "tok_per_sec": 506.2
+        "holdout_ppl": 376.281,
+        "wikitext2_ppl": 3405.804,
+        "tok_per_sec": 1043.5
       },
       "config": {
         "vocab_size": 49152,
@@ -357,7 +364,7 @@
         "cms_lowest_freq_chunk": 64,
         "tokenizer": "HuggingFaceTB/SmolLM2-135M"
       },
-      "saved_at": "2026-12-07 13:13:10"
+      "saved_at": "2026-12-24 09:32:34"
     },
     "hope_lm_real_best": {
       "path": "checkpoints/small_gpu/hope_lm_real_best.pt",
@@ -366,8 +373,8 @@
       "is_finished": true,
       "size_mb": 165.65,
       "metrics": {
-        "best_holdout_ppl": 385.74,
-        "wikitext2_ppl": 3456.148
+        "best_holdout_ppl": 376.281,
+        "wikitext2_ppl": 3405.804
       },
       "config": {
         "vocab_size": 49152,
@@ -380,7 +387,7 @@
         "cms_lowest_freq_chunk": 64,
         "tokenizer": "HuggingFaceTB/SmolLM2-135M"
       },
-      "saved_at": "2026-12-07 13:13:10"
+      "saved_at": "2026-12-24 09:32:34"
     },
     "transformer_real_best": {
       "path": "checkpoints/small_gpu/transformer_real_best.pt",
@@ -403,7 +410,7 @@
         "cms_lowest_freq_chunk": 64,
         "tokenizer": "HuggingFaceTB/SmolLM2-135M"
       },
-      "saved_at": "2026-12-07 13:13:25"
+      "saved_at": "2026-12-24 09:32:43"
     }
   },
   "completed_work_log": [
@@ -435,8 +442,8 @@
   ],
   "session_history": [
     {
-      "timestamp": "2026-12-07 13:45:03",
-      "note": "100% REAL CPU+GPU run (`--preset small_gpu --experiment all --fresh=True`) in 2181.37s — Progress: 10/10 (100.0%)."
+      "timestamp": "2026-12-24 10:08:49",
+      "note": "100% REAL CPU+GPU run (`--preset small_gpu --experiment all --fresh=True`) in 2336.16s — Progress: 10/10 (100.0%)."
     }
   ]
 }

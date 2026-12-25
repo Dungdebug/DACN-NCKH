@@ -6,9 +6,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Struct-HOPE DocChat — Hỏi Đáp Tài Liệu Nested Learning</title>
   <meta name="description"
-    content="Struct-HOPE DocChat — Hệ thống hỏi đáp tài liệu tiếng Việt &amp; song ngữ 100% Zero-LLM Offline tự huấn luyện (PDF, DOCX, Markdown, TXT), ứng dụng kiến trúc Nested Learning Struct-HOPE 15.16M và 5 Unified Multi-Task Heads v3.0 (Head 1 Contrastive, Head 2 Structure, Head 3 Rerank/Refusal, Head 4 DocRouter, Head 5 AnswerSpan) với xác minh bằng chứng nghiêm ngặt." />
+    content="Struct-HOPE DocChat — Hệ thống hỏi đáp tài liệu tiếng Việt &amp; song ngữ 100% Zero-LLM Offline tự huấn luyện (PDF, DOCX, Markdown, TXT), ứng dụng kiến trúc Nested Learning Struct-HOPE 15.16M và 4 Unified Multi-Task Heads (Head 1 Contrastive, Head 2 Structure, Head 3 Rerank/Refusal, Head 4 DocRouter) với xác minh bằng chứng nghiêm ngặt." />
   <meta name="keywords"
-    content="Struct-HOPE, Nested Learning, Zero-LLM RAG, Document Q&A, hỏi đáp tài liệu offline, Homegrown AI v3.0, Vietnamese RAG, trích dẫn bằng chứng, PDF DOCX chatbot" />
+    content="Struct-HOPE, Nested Learning, Zero-LLM RAG, Document Q&A, hỏi đáp tài liệu offline, Homegrown AI v2.0, Vietnamese RAG, trích dẫn bằng chứng, PDF DOCX chatbot" />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="/" />
   <meta property="og:type" content="website" />
@@ -29,10 +29,10 @@
       "applicationCategory": "EducationalApplication",
       "operatingSystem": "Web, Linux, Windows",
       "inLanguage": ["vi", "en"],
-      "description": "100% homegrown Zero-LLM offline Vietnamese and bilingual Document Q&A system powered by from-scratch Struct-HOPE (Nested Learning) and 5 trained Unified Multi-Task Heads v3.0 (Head 1 Contrastive Projection, Head 2 Structure, Head 3 Rerank/Refusal, Head 4 Coarse-to-Fine DocRouter, Head 5 AnswerSpan) with strict evidence verification.",
+      "description": "100% homegrown Zero-LLM offline Vietnamese and bilingual Document Q&A system powered by from-scratch Struct-HOPE (Nested Learning) and 4 trained Unified Multi-Task Heads (Head 1 Contrastive Projection, Head 2 Structure, Head 3 Rerank/Refusal, Head 4 Coarse-to-Fine DocRouter) with strict evidence verification.",
       "featureList": [
         "100% Offline Zero-LLM Document Q&A (PDF, DOCX, DOC, Markdown, TXT, JSON, CSV)",
-        "100% Homegrown Struct-HOPE + 5 Unified Multi-Task Heads v3.0 (Contrastive + Structure + Rerank/Refusal + DocRouter + AnswerSpan)",
+        "100% Homegrown Struct-HOPE + 4 Unified Multi-Task Heads (Contrastive + Structure + Rerank/Refusal + DocRouter)",
         "Strict Evidence Verification and Out-of-Scope Refusal",
         "Multi-Document Isolation and Citation Provenance"
       ],
@@ -46,7 +46,6 @@
   <link rel="icon" type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2'%3E%3Cpolygon points='12 2 2 7 12 12 22 7 12 2'/%3E%3Cpolyline points='2 17 12 22 22 17'/%3E%3Cpolyline points='2 12 12 17 22 12'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/styles.css?v=28" />
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 
 <body>
@@ -160,7 +159,7 @@
 
       <div class="auth-divider"><span>hoặc</span></div>
 
-      <button id="googleLoginBtn" type="button" class="auth-google-btn">
+      <button style="display:none!important" id="googleLoginBtn" type="button" class="auth-google-btn">
         <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
           <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
           <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.04 21.19 7.21 24 12 24Z" />
@@ -907,7 +906,7 @@
               <details class="rag-accordion">
                 <summary class="rag-accordion-summary">
                   <span class="rag-acc-title">Thông số kỹ thuật 2 cấu hình &amp; Danh sách tài liệu đã dùng</span>
-                  <span class="rag-acc-hint">Xem chi tiết Embed Backend, Retrieval Engine, 5 Heads (H1–H5) và tập tài liệu chung</span>
+                  <span class="rag-acc-hint">Xem chi tiết Embed Backend, Retrieval Engine, Head 2/3 và tập tài liệu chung</span>
                 </summary>
                 <div class="rag-accordion-body">
                   <div id="ragConfigsBox" class="rag-configs-grid"></div>

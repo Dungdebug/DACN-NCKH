@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import math
 import os
+import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -56,6 +58,44 @@ class TrainConfig:
     vram_memory_fraction: float = 0.75
     milestone_tokens: Tuple[int, ...] = (20_000_000,)
     resume: bool = False
+    cpu_threads: int = 0
+    step_cooldown_ms: float = 0.0
+    max_gpu_temp_c: float = 0.0
+    low_priority: bool = False
+
+
+def _query_gpu_temp_c() -> Optional[float]:
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        ).decode("utf-8", errors="ignore").strip().splitlines()
+        if out:
+            return float(out[0].strip())
+    except Exception:
+        return None
+    return None
+
+
+def _apply_thermal_and_cpu_limits(train_cfg: TrainConfig) -> None:
+    if train_cfg.cpu_threads and train_cfg.cpu_threads > 0:
+        n_thr = max(1, int(train_cfg.cpu_threads))
+        os.environ["OMP_NUM_THREADS"] = str(n_thr)
+        os.environ["MKL_NUM_THREADS"] = str(n_thr)
+        try:
+            torch.set_num_threads(n_thr)
+        except Exception:
+            pass
+    if train_cfg.low_priority and sys.platform == "win32":
+        try:
+            import ctypes
+
+            handle = ctypes.windll.kernel32.GetCurrentProcess()
+            # BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+            ctypes.windll.kernel32.SetPriorityClass(handle, 0x00004000)
+        except Exception:
+            pass
 
 
 class MemmapStreamCursor:
@@ -141,6 +181,8 @@ def run_training(
     device = torch.device("cuda:0" if use_cuda else "cpu")
     use_amp = bool(use_cuda)
 
+    _apply_thermal_and_cpu_limits(train_cfg)
+
     if use_cuda and 0.1 <= float(train_cfg.vram_memory_fraction) <= 1.0:
         try:
             torch.cuda.set_per_process_memory_fraction(float(train_cfg.vram_memory_fraction), device=0)
@@ -190,8 +232,9 @@ def run_training(
     nan_rollbacks = 0
     saved_milestones: set = set()
 
-    if train_cfg.resume and latest_ckpt.exists() and not smoke_test_only:
-        ckpt = torch.load(str(latest_ckpt), map_location=device, weights_only=False)
+    resume_ckpt = latest_ckpt if latest_ckpt.exists() else (best_ckpt if best_ckpt.exists() else None)
+    if train_cfg.resume and resume_ckpt is not None and not smoke_test_only:
+        ckpt = torch.load(str(resume_ckpt), map_location=device, weights_only=False)
         model.load_state_dict(ckpt["model_state_dict"])
         optimizer.load_state_dict(ckpt["optimizer_state_dict"])
         if use_amp and ckpt.get("scaler_state_dict"):
@@ -382,6 +425,28 @@ def run_training(
                 latest_ckpt,
             )
             last_save_t = now_t
+
+        # Thermal-safe pacing: duty-cycle cooldown + closed-loop GPU temperature cap
+        if train_cfg.step_cooldown_ms > 0.0:
+            if use_cuda:
+                torch.cuda.synchronize(device)
+            time.sleep(float(train_cfg.step_cooldown_ms) / 1000.0)
+
+        if use_cuda and train_cfg.max_gpu_temp_c > 0.0 and (step % 20 == 0):
+            temp_c = _query_gpu_temp_c()
+            if temp_c is not None and temp_c >= train_cfg.max_gpu_temp_c:
+                cool_target = max(50.0, train_cfg.max_gpu_temp_c - 6.0)
+                print(
+                    f"[Thermal Guard] GPU={temp_c:.1f}C >= {train_cfg.max_gpu_temp_c:.1f}C at step {step}; "
+                    f"pausing until <= {cool_target:.1f}C...",
+                    flush=True,
+                )
+                waited_s = 0.0
+                while temp_c is not None and temp_c > cool_target and waited_s < 180.0:
+                    time.sleep(3.0)
+                    waited_s += 3.0
+                    temp_c = _query_gpu_temp_c()
+                print(f"[Thermal Guard] Resuming at GPU={temp_c}C after {waited_s:.0f}s cooldown.", flush=True)
 
     elapsed_sec = time.perf_counter() - t_run0
     peak_vram_mb = (torch.cuda.max_memory_allocated(device) / (1024.0 * 1024.0)) if use_cuda else 0.0

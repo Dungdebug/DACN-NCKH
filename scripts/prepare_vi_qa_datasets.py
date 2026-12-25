@@ -17,6 +17,7 @@ Outputs written to `data/external_vi_qa/` (ready for all 3 training stages + RAG
 from __future__ import annotations
 
 import argparse
+import os
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -125,7 +126,11 @@ def load_benchmark_exclusions(repo_root: Path = ROOT) -> Dict[str, Set[str]]:
 
 
 def _load_hf_split(repo_id: str, config: Optional[str], split: str) -> List[Dict[str, Any]]:
-    """Loads a HuggingFace dataset split via `datasets.load_dataset`."""
+    """Use a local Parquet mirror if configured, otherwise use Hugging Face."""
+    if os.getenv("VI_QA_PARQUET_DIR"):
+        import pyarrow.parquet as pq
+        path = Path(os.environ["VI_QA_PARQUET_DIR"]) / f"{repo_id.split('/')[-1]}-{split}.parquet"
+        return pq.read_table(path).to_pylist()
     try:
         from datasets import load_dataset
     except ImportError as exc:
@@ -181,8 +186,8 @@ def normalize_vimqa_row(row: Dict[str, Any], split: str, idx: int) -> Optional[D
 
     paragraphs: List[Dict[str, Any]] = []
     for t, sents in zip(titles, sents_groups):
-        cleaned_sents = [_nfc(s) for s in (sents or []) if _nfc(s)]
-        if t and cleaned_sents:
+        cleaned_sents = [_nfc(s) for s in (sents or []) ]
+        if t and any(cleaned_sents):
             paragraphs.append({"title": t, "sentences": cleaned_sents, "text": " ".join(cleaned_sents)})
     if not paragraphs:
         return None
@@ -409,7 +414,7 @@ def _build_head3_pairs_from_vimqa(
             p = para_by_title.get(sf["title"])
             if p and 0 <= sf["sent_id"] < len(p["sentences"]):
                 s = p["sentences"][sf["sent_id"]]
-                if s not in support_sents:
+                if s and s not in support_sents:
                     support_sents.append(s)
 
         doc_id = f"vimqa_{split}_{hashlib.md5(r['id'].encode('utf-8')).hexdigest()[:8]}"
@@ -524,11 +529,11 @@ def prepare_vi_qa_datasets(
     exclusions = load_benchmark_exclusions(ROOT)
     blocked = 0
 
-    print(f"[1/4] Downloading {UIT_VIQUAD_REPO} (train + validation) from HuggingFace...")
+    print(f"[1/4] Loading {UIT_VIQUAD_REPO} (train + validation) from HuggingFace...")
     vq_train_raw = _load_hf_split(UIT_VIQUAD_REPO, "default", "train")
     vq_val_raw = _load_hf_split(UIT_VIQUAD_REPO, "default", "validation")
 
-    print(f"[2/4] Downloading {VIMQA_REPO} (default: train + validation) from HuggingFace...")
+    print(f"[2/4] Loading {VIMQA_REPO} (default: train + validation) from HuggingFace...")
     vm_train_raw = _load_hf_split(VIMQA_REPO, "default", "train")
     vm_val_raw = _load_hf_split(VIMQA_REPO, "default", "validation")
 

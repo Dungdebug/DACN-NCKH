@@ -38,7 +38,7 @@ def _get_head3_runtime() -> Any:
 
 
 STANDARD_REFUSAL_MESSAGE = (
-    "Không tìm thấy nội dung đủ căn cứ để trả lời câu hỏi này trong các tài liệu hiện đang hoạt động."
+    "Không đủ bằng chứng để trả lời câu hỏi này trong các tài liệu hiện đang hoạt động."
 )
 
 _STOPWORDS = frozenset({
@@ -360,12 +360,7 @@ class EvidenceVerifier:
         subj_set = set(subj_tokens) if subj_tokens else q_content_set
         subj_bigrams = _bigrams(subj_tokens) if len(subj_tokens) >= 2 else q_bigrams
 
-        is_entity_choice_en = (not q_diac) and bool(re.match(r"^\s*(?:which|who)\b", q_norm))
-        is_numeric_q = any(
-            cue in q_norm
-            for cue in _NUMERIC_QUERY_CUES
-            if not (is_entity_choice_en and cue == "ratio")
-        )
+        is_numeric_q = any(cue in q_norm for cue in _NUMERIC_QUERY_CUES)
         is_def_q = any(cue in q_norm for cue in _DEFINITION_QUERY_CUES)
 
         raw_pairs: List[Tuple[EvidenceAssessment, Dict[str, Any], Tuple[Any, float]]] = []
@@ -625,37 +620,6 @@ class EvidenceVerifier:
                             if cand_sc > best_mh_score:
                                 best_mh_score = cand_sc
                                 best_mh_pair = (i, j)
-            if best_mh_pair is None and not q_diac:
-                # 2nd-hop title-bridge pair inside same doc (e.g. Hop 1 matches query bigram & names Hop 2's section title)
-                for idxs in by_doc_idx.values():
-                    if len(idxs) < 2:
-                        continue
-                    for i in idxs:
-                        ass_i, f_i, _ = raw_pairs[i]
-                        if ass_i.bigram_coverage <= 0.0 or ass_i.keyword_coverage < 0.20 or ass_i.evidence_score < 0.38:
-                            continue
-                        txt_i_norm = _strip_accents(f"{f_i['section']} {f_i['text']}".lower())
-                        for j in idxs:
-                            if j == i:
-                                continue
-                            ass_j, f_j, _ = raw_pairs[j]
-                            if ass_j.evidence_score <= 0.05:
-                                continue
-                            sec_j = re.sub(r"^\d+(?:\.\d+)*\.?\s*", "", f_j["section"] or "").strip()
-                            sec_j_norm = _strip_accents(sec_j.lower())
-                            if len(sec_j_norm) >= 5 and sec_j_norm in txt_i_norm:
-                                if is_numeric_q and not (pair_meta[i]["has_num"] or pair_meta[j]["has_num"]):
-                                    continue
-                                best_mh_pair = (i, j)
-                                best_mh_score = (
-                                    len(pair_meta[i]["matched_set"] | pair_meta[j]["matched_set"]) / len(q_content_set),
-                                    ass_i.evidence_score + ass_j.evidence_score,
-                                )
-                                break
-                        if best_mh_pair is not None:
-                            break
-                    if best_mh_pair is not None:
-                        break
             if best_mh_pair is not None:
                 for idx_p in best_mh_pair:
                     ass = raw_pairs[idx_p][0]
@@ -664,7 +628,6 @@ class EvidenceVerifier:
                     ass.reason = f"{ass.reason} [Multi-hop 2-chunk complement union={best_mh_score[0]:.2f}]"
 
         # Optional trained Head 3 (Sentence Relevance & Calibrated Refusal Gate) integration
-        h3_by_idx: Dict[int, Tuple[float, float]] = {}
         if not section_scoped and not overview_mode:
             head3_rt = _get_head3_runtime()
             if head3_rt is not None:
@@ -692,6 +655,7 @@ class EvidenceVerifier:
                     if len(h3_scores) == len(cand_indices):
                         rel_thr = float(getattr(head3_rt, "relevance_threshold", 0.45))
                         ans_thr = float(getattr(head3_rt, "refusal_threshold", 0.50))
+                        h3_by_idx: Dict[int, Tuple[float, float]] = {}
                         lex_ev_by_idx: Dict[int, float] = {}
 
                         for idx_p, (rel_p, ans_p) in zip(cand_indices, h3_scores):
@@ -763,12 +727,6 @@ class EvidenceVerifier:
                             best_idx, best_ass, (best_rel, best_ans) = direct_cands[0]
                             best_doc = best_ass.doc_id
                             best_lex_ev = lex_ev_by_idx.get(best_idx, best_ass.evidence_score)
-                            best_doc_direct_cnt = sum(1 for _, a, _ in direct_cands if a.doc_id == best_doc)
-                            off_doc_margin = (
-                                0.04
-                                if (best_doc_direct_cnt >= 2 or best_ass.evidence_score >= 0.70)
-                                else 0.08
-                            )
                             if best_doc and (best_rel >= rel_thr or best_ass.evidence_score >= 0.55 or best_lex_ev >= 0.55):
                                 rank1_idx = cand_indices[0]
                                 for idx_p in cand_indices:
@@ -790,81 +748,12 @@ class EvidenceVerifier:
                                             rel_p < rel_thr * 0.85
                                             or ans_p < ans_thr * 0.75
                                             or rel_p < best_rel - 0.16
-                                            or (best_ass.evidence_score - ass.evidence_score >= off_doc_margin)
+                                            or (best_ass.evidence_score - ass.evidence_score >= 0.08)
                                         ):
                                             ass.label = "weak"
                                             ass.reason = f"Head3 cross-doc prune (rel={rel_p:.2f}, ans={ans_p:.2f})."
                                     elif ass.label == "direct_answer" and rel_p < rel_thr * 0.55 and ans_p < ans_thr * 0.50 and lex_ev_by_idx.get(idx_p, 0.0) < 0.62:
                                         ass.label = "supporting"
-
-        # 2nd-hop same-doc bridge recovery (ONLY for non-accented EN long multi-hop queries AFTER winning doc has >=1 direct_answer)
-        if not section_scoped and not overview_mode and not q_diac and len(q_content_set) >= 6:
-            direct_by_score = [
-                (idx_p, ass, f)
-                for idx_p, (ass, f, _) in enumerate(raw_pairs)
-                if ass.label == "direct_answer" and ass.doc_id
-            ]
-            if direct_by_score:
-                direct_by_score.sort(key=lambda x: (x[1].evidence_score, x[1].retrieval_score), reverse=True)
-                win_doc = direct_by_score[0][1].doc_id
-                win_max_ev = direct_by_score[0][1].evidence_score
-                win_directs = [item for item in direct_by_score if item[1].doc_id == win_doc]
-                direct_text_raw = "\n".join(f"{it[2]['section']} {it[2]['text']}" for it in win_directs)
-                direct_text_norm = _strip_accents(direct_text_raw.lower())
-                direct_body_toks = set(_content_tokens(direct_text_raw))
-                _cap_skip = frozenset({
-                    "the", "this", "that", "these", "those", "there", "here", "when", "where",
-                    "while", "which", "who", "what", "after", "before", "during", "since",
-                    "however", "although", "also", "both", "each", "some", "many", "most",
-                    "first", "second", "third", "one", "two", "three", "from", "with", "into",
-                    "about", "under", "over", "between", "among", "through", "until", "because",
-                })
-                bridge_phrases: Set[str] = set()
-                bridge_proper_toks: Set[str] = set()
-                for m_cap in re.finditer(r"\b[A-Z][A-Za-z0-9\-]{1,}(?:\s+[A-Z][A-Za-z0-9\-]{1,}){0,3}\b", direct_text_raw):
-                    ph = m_cap.group(0).strip()
-                    ph_l = ph.lower()
-                    words = [w for w in re.findall(r"[a-z0-9]+", ph_l) if w not in _cap_skip and w not in _STOPWORDS]
-                    if len(words) >= 2 and len(ph_l) >= 6:
-                        bridge_phrases.add(ph_l)
-                    for w in words:
-                        if len(w) >= 4:
-                            bridge_proper_toks.add(w)
-
-                for idx_p, (ass, f, _) in enumerate(raw_pairs):
-                    if ass.doc_id != win_doc or ass.label not in ("weak", "irrelevant") or ass.evidence_score <= 0.05:
-                        continue
-                    rel_p, ans_p = h3_by_idx.get(idx_p, (0.0, 0.0))
-                    h3_bridge = rel_p >= 0.40 or ans_p >= 0.40
-                    cand_sec = re.sub(r"^\d+(?:\.\d+)*\.?\s*", "", f["section"] or "").strip()
-                    cand_sec_norm = _strip_accents(cand_sec.lower())
-                    cand_sec_toks = {t for t in _content_tokens(cand_sec) if len(t) >= 3 and not t.isdigit()}
-                    cand_combo_norm = _strip_accents(f"{cand_sec} {f['text']}".lower())
-                    entity_bridge = (
-                        (len(cand_sec_norm) >= 4 and cand_sec_norm in direct_text_norm)
-                        or (
-                            len(cand_sec_toks) >= 2
-                            and len(cand_sec_toks & direct_body_toks) / len(cand_sec_toks) >= 0.65
-                        )
-                        or bool(cand_sec_toks & bridge_proper_toks)
-                        or any(bp in cand_combo_norm for bp in bridge_phrases)
-                    )
-                    num_bridge = bool(
-                        is_numeric_q
-                        and pair_meta[idx_p]["has_num"]
-                        and ass.keyword_coverage >= 0.20
-                    )
-                    kw_bridge = ass.keyword_coverage >= 0.25 and ass.evidence_score >= 0.28
-                    if h3_bridge or entity_bridge or num_bridge or kw_bridge:
-                        ass.label = "supporting"
-                        cap_ev = max(0.28, win_max_ev - 0.03)
-                        boosted = max(
-                            ass.evidence_score,
-                            0.42 if (entity_bridge or num_bridge) else 0.36,
-                            0.50 * rel_p + 0.50 * ans_p if h3_bridge else 0.0,
-                        )
-                        ass.evidence_score = min(cap_ev, boosted)
-                        ass.reason = f"{ass.reason} [2nd-hop same-doc bridge recovery]"
 
         # Run cross-passage contradiction check strictly within direct_docs (metadata-only, never demotes direct_answer)
         initial_direct_docs = {a.doc_id for a, _, _ in raw_pairs if a.label == "direct_answer" and a.doc_id}
@@ -917,10 +806,9 @@ class EvidenceVerifier:
                 seen_cids.add(ass.chunk_id)
 
         if not section_scoped:
-            sup_limit = 3 if (not q_diac and len(q_content_set) >= 6) else 2
             added_sup = 0
             for ass, pair in supporting_pairs:
-                if added_sup >= sup_limit:
+                if added_sup >= 2:
                     break
                 if ass.chunk_id not in seen_cids and (overview_mode or ass.doc_id in direct_docs):
                     selected.append(pair)

@@ -26,7 +26,7 @@ Chạy script chuẩn hóa sẽ tạo đầy đủ các tệp sau (hiện **đã
 | `vimqa_train.jsonl` / `vimqa_val.jsonl` | 7,946 / 1,003 | Dữ liệu ViMQA đã chuẩn hóa Unicode NFC |
 | `vi_qa_pretrain_streams_train.jsonl` / `_val.jsonl` | 27,184 / 3,656 | Luồng cấu trúc `[DOC] [H2] ... [PARA] ... [/DOC] [Q] ... [A] ...` cho **Stage 1 Pretraining** |
 | `vi_qa_sft_train.jsonl` | 36,400 | Tập mẫu QA + Refusal tiếng Việt cho **Stage 2 SFT** |
-| `vi_qa_head3_train.jsonl` / `_val.jsonl` | 14,173 / 2,853 | Cặp `(query, candidate, rel_label, ans_label)` cho **Stage 3 Head 3 (Rerank + Refusal Gate)** |
+| `vi_qa_head3_train.jsonl` / `_val.jsonl` | 71,277 / 9,463 | Cặp `(query, candidate, rel_label, ans_label)` cho **Stage 3 Head 3 (Rerank + Refusal Gate)** |
 | `vi_qa_dashboard_val_sample.jsonl` | 40 | Tập mẫu validation có thể tải thẳng lên Dashboard đối chiếu RAG |
 | `manifest.json` | — | Báo cáo thống kê, số lượng mẫu và kiểm toán chống rò rỉ |
 

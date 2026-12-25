@@ -101,18 +101,6 @@ class DocRouterEpisode:
     candidates: List[DocRouterCandidate]
 
 
-@dataclass
-class SpanSample:
-    query: str
-    context: str
-    answer_text: str
-    char_start: int
-    char_end: int
-    doc_id: str
-    split: str
-    lang: str = "vi"  # "vi" or "en"
-
-
 def _nfc(text: str) -> str:
     s = unicodedata.normalize("NFC", text or "")
     s = re.sub(r"[ \t\u00a0]+", " ", s)
@@ -1156,387 +1144,6 @@ def _build_synthetic_doc(
     return struct_samples, blocks, pairs
 
 
-def _build_synthetic_sentence_pairs(
-    spec: Dict[str, Any],
-    split: str,
-) -> List[PairSample]:
-    """
-    Build Vietnamese sentence-level answer-span pairs (`vi_sent_pos_ans` with rel=1,ans=1
-    vs `vi_sent_neg_same_para` with rel=1,ans=0) for one doc-disjoint synthetic document.
-    All negatives are same-paragraph background sentences mentioning the same system/topic
-    without answering the targeted question predicate.
-    """
-    doc_id = spec["doc_id"]
-    title = spec["title"]
-    tech = spec["tech"]
-    en_term = spec["en_term"]
-    metric_name = spec["metric_name"]
-    metric_val = spec["metric_val"]
-    feat_a = spec["feature_a"]
-    det_a = spec["detail_a"]
-    feat_b = spec["feature_b"]
-    det_b = spec["detail_b"]
-
-    m_a = re.match(r"^(.*?)\s*\(([^)]+)\)$", feat_a)
-    fa_vi = m_a.group(1).strip() if m_a else feat_a
-    m_b = re.match(r"^(.*?)\s*\(([^)]+)\)$", feat_b)
-    fb_vi = m_b.group(1).strip() if m_b else feat_b
-
-    body1 = f"{title} được thiết kế dựa trên {tech} nhằm nâng cao độ tin cậy vận hành thực tế."
-    body2 = f"Kết quả kiểm thử ghi nhận {metric_name} của {title.lower()} đạt {metric_val}."
-    body3 = f"Chức năng {feat_a}: {det_a}"
-    body4 = f"Chức năng {feat_b}: {det_b}"
-    body5 = f"Chương trình thử nghiệm {title.lower()} diễn ra liên tục trong 90 ngày tại môi trường thực tế."
-    body6 = f"Phần mềm giám sát của {title.lower()} thu thập nhật ký hoạt động giúp kỹ sư đánh giá hiệu năng."
-    body7 = f"100% dữ liệu trao đổi trong {title.lower()} đều được kiểm tra tính toàn vẹn trước khi lưu trữ."
-    body8 = f"Mục tiêu dài hạn của nhóm phát triển {title.lower()} là mở rộng quy mô vận hành thực tế."
-    intro_a = f"Trong {title.lower()}, mô-đun {fa_vi.lower()} đóng vai trò quan trọng trong kiến trúc tổng thể."
-    intro_b = f"Thành phần {fb_vi.lower()} được tích hợp trực tiếp vào quy trình vận hành của {title.lower()}."
-    intro_en = f"Tài liệu này trình bày tổng quan phạm vi ứng dụng thực tế của {en_term}."
-    tech_en_sent = f"Công nghệ lõi ({en_term}): Áp dụng {tech} cho toàn bộ luồng xử lý chính."
-
-    def _mk(q: str, c: str, rel: int, ans: int, ptype: str) -> PairSample:
-        qn, cn = _nfc(q), _nfc(c)
-        return PairSample(
-            query=qn,
-            candidate=cn,
-            rel_label=rel,
-            ans_label=ans,
-            lex_features=extract_pair_lexical_features(qn, cn),
-            doc_id=doc_id,
-            split=split,
-            pair_type=ptype,
-            lang="vi",
-        )
-
-    groups: List[Tuple[str, List[str], List[str]]] = [
-        (
-            f"Công nghệ lõi nào được sử dụng để thiết kế {title.lower()}?",
-            [body1],
-            [body5, body8],
-        ),
-        (
-            f"Giá trị đo đạc của {metric_name} trong {title.lower()} đạt mức nào?",
-            [body2],
-            [body6, body5],
-        ),
-        (
-            f"Cơ chế và thông số vận hành của tính năng {fa_vi} là gì?",
-            [body3, det_a] if (split == "train" and len(det_a) >= 20) else [body3],
-            [intro_a, body7],
-        ),
-        (
-            f"Tính năng {fb_vi} trong {title.lower()} thực hiện xử lý cụ thể ra sao?",
-            [body4, det_b] if (split == "train" and len(det_b) >= 20) else [body4],
-            [intro_b, body8],
-        ),
-        (
-            f"Giải pháp kỹ thuật chính của {en_term} là gì?",
-            [tech_en_sent],
-            [intro_en, body6],
-        ),
-        (
-            f"Thời gian thử nghiệm thực tế của {title.lower()} kéo dài bao lâu?",
-            [body5],
-            [body1, body6],
-        ),
-    ]
-
-    out: List[PairSample] = []
-    for q, pos_list, neg_list in groups:
-        for ps in pos_list:
-            out.append(_mk(q, ps, 1, 1, "vi_sent_pos_ans"))
-        for ns in neg_list:
-            out.append(_mk(q, ns, 1, 0, "vi_sent_neg_same_para"))
-    return out
-
-
-def _window_around_span(
-    text: str,
-    char_start: int,
-    char_end: int,
-    max_chars: int = 480,
-) -> Tuple[str, int, int]:
-    """Slice a word-boundary window of at most `max_chars` around `[char_start, char_end)`."""
-    if len(text) <= max_chars:
-        return text, char_start, char_end
-    span_len = char_end - char_start
-    if span_len >= max_chars:
-        return text[char_start:char_end], 0, span_len
-    pad_total = max_chars - span_len
-    left = max(0, char_start - pad_total // 2)
-    right = min(len(text), left + max_chars)
-    left = max(0, right - max_chars)
-    # Snap left/right inward to whitespace boundaries without clipping the answer span
-    if left > 0:
-        sp_pos = text.find(" ", left, char_start)
-        if sp_pos != -1 and sp_pos + 1 <= char_start:
-            left = sp_pos + 1
-    if right < len(text):
-        sp_pos = text.rfind(" ", char_end, right)
-        if sp_pos != -1 and sp_pos >= char_end:
-            right = sp_pos
-    sub = text[left:right]
-    return sub, char_start - left, char_end - left
-
-
-def _make_span_sample(
-    query: str,
-    context: str,
-    answer: str,
-    doc_id: str,
-    split: str,
-    lang: str,
-    *,
-    excl: Optional[Dict[str, Any]] = None,
-    max_chars: int = 480,
-) -> Optional[SpanSample]:
-    """Build a validated verbatim `SpanSample` with exact `(char_start, char_end)` and zero benchmark overlap."""
-    q = _nfc(query)
-    ctx = _nfc(context)
-    ans = _nfc(answer).strip()
-    if len(q) < 6 or len(ctx) < 12 or len(ans) < 1 or len(ans) > 140:
-        return None
-    if excl is not None:
-        if _norm_key(q) in excl["questions"]:
-            return None
-        pref, h = _passage_fingerprint(ctx)
-        if pref and (pref in excl["passage_prefixes"] or h in excl["passage_hashes"]):
-            return None
-
-    m = re.search(re.escape(ans), ctx, flags=re.IGNORECASE)
-    if not m:
-        return None
-    cs, ce = m.start(), m.end()
-    ctx_w, cs_w, ce_w = _window_around_span(ctx, cs, ce, max_chars=max_chars)
-    if excl is not None and ctx_w != ctx:
-        pref_w, h_w = _passage_fingerprint(ctx_w)
-        if pref_w and (pref_w in excl["passage_prefixes"] or h_w in excl["passage_hashes"]):
-            return None
-    verbatim = ctx_w[cs_w:ce_w]
-    if not verbatim.strip() or len(ctx_w) > 500:
-        return None
-    return SpanSample(
-        query=q,
-        context=ctx_w,
-        answer_text=verbatim,
-        char_start=int(cs_w),
-        char_end=int(ce_w),
-        doc_id=doc_id,
-        split=split,
-        lang=lang,
-    )
-
-
-def _build_synthetic_span_samples(
-    spec: Dict[str, Any],
-    split: str,
-    rng: random.Random,
-    *,
-    excl: Dict[str, Any],
-) -> List[SpanSample]:
-    """Build Vietnamese factual sub-span extraction samples from one doc-disjoint synthetic doc."""
-    doc_id = spec["doc_id"]
-    title = spec["title"]
-    tech = spec["tech"]
-    en_term = spec["en_term"]
-    metric_name = spec["metric_name"]
-    metric_val = spec["metric_val"]
-    feat_a = spec["feature_a"]
-    det_a = spec["detail_a"]
-    feat_b = spec["feature_b"]
-    det_b = spec["detail_b"]
-
-    m_a = re.match(r"^(.*?)\s*\(([^)]+)\)$", feat_a)
-    fa_vi = m_a.group(1).strip() if m_a else feat_a
-    fa_en = m_a.group(2).strip() if m_a else ""
-    m_b = re.match(r"^(.*?)\s*\(([^)]+)\)$", feat_b)
-    fb_vi = m_b.group(1).strip() if m_b else feat_b
-    fb_en = m_b.group(2).strip() if m_b else ""
-
-    s1 = f"{title} được thiết kế dựa trên {tech} nhằm nâng cao độ tin cậy vận hành thực tế."
-    s2 = f"Kết quả kiểm thử ghi nhận {metric_name} của {title.lower()} đạt {metric_val}."
-    s3 = f"Chức năng {feat_a}: {det_a}"
-    s4 = f"Chức năng {feat_b}: {det_b}"
-    s5 = f"Chương trình thử nghiệm {title.lower()} diễn ra liên tục trong 90 ngày tại môi trường thực tế."
-    s6 = f"100% dữ liệu trao đổi trong {title.lower()} đều được kiểm tra tính toàn vẹn trước khi lưu trữ."
-    s7 = f"Thuật ngữ tiếng Anh tương ứng của {title.lower()} là {en_term}, sử dụng nền tảng {tech}."
-
-    # Mix single-sentence and 2-sentence contexts so Head 5 generalizes to both lengths
-    specs_qa: List[Tuple[str, str, str]] = [
-        (
-            f"{metric_name.capitalize()} của {title.lower()} đạt giá trị bao nhiêu?",
-            s2 if rng.random() < 0.5 else f"{s1} {s2}",
-            metric_val,
-        ),
-        (
-            f"{title} được thiết kế dựa trên công nghệ lõi nào?",
-            s1 if rng.random() < 0.5 else f"{s5} {s1}",
-            tech,
-        ),
-        (
-            f"Thuật ngữ tiếng Anh của {title.lower()} là gì?",
-            s7 if rng.random() < 0.5 else f"{s2} {s7}",
-            en_term,
-        ),
-        (
-            f"Chương trình thử nghiệm thực tế của {title.lower()} diễn ra trong bao lâu?",
-            s5 if rng.random() < 0.5 else f"{s1} {s5}",
-            "90 ngày",
-        ),
-        (
-            f"Tỷ lệ dữ liệu trao đổi trong {title.lower()} được kiểm tra tính toàn vẹn là bao nhiêu?",
-            s6 if rng.random() < 0.5 else f"{s5} {s6}",
-            "100%",
-        ),
-        (
-            f"Chức năng {fa_vi} trong {title.lower()} thực hiện nhiệm vụ gì?",
-            s3,
-            det_a.rstrip("."),
-        ),
-        (
-            f"Chức năng {fb_vi} của {title.lower()} hoạt động như thế nào?",
-            s4,
-            det_b.rstrip("."),
-        ),
-    ]
-    if fa_en:
-        specs_qa.append(
-            (
-                f"Tên tiếng Anh của tính năng {fa_vi} là gì?",
-                s3,
-                fa_en,
-            )
-        )
-    if fb_en:
-        specs_qa.append(
-            (
-                f"Tên tiếng Anh của tính năng {fb_vi} là gì?",
-                s4,
-                fb_en,
-            )
-        )
-
-    out: List[SpanSample] = []
-    for q, ctx, ans in specs_qa:
-        item = _make_span_sample(q, ctx, ans, doc_id, split, "vi", excl=excl)
-        if item is not None:
-            out.append(item)
-    return out
-
-
-_VI_MEASUREMENT_RE = re.compile(
-    r"\b(\d+(?:[.,]\d+)?\s*(?:%|Mbps|Gbps|Kbps|MB|GB|TB|ms|s|Hz|kHz|MHz|GHz|mmHg|mg|km|m|kg|triệu|tỷ|nghìn|ngàn|ngày|tháng|năm|giờ|phút|giây|chiều|lớp|tầng|mẫu|tài liệu|câu hỏi|token|tokens|params|M|K))\b",
-    re.IGNORECASE,
-)
-_VI_YEAR_RE = re.compile(r"\b((?:năm|quý\s+[1-4]/|tháng\s+\d{1,2}/)?(?:19|20)\d{2})\b", re.IGNORECASE)
-
-
-def _extract_vi_real_doc_span_samples(
-    doc_id: str,
-    split: str,
-    blocks: List[Tuple[str, str]],
-    *,
-    excl: Dict[str, Any],
-    rng: random.Random,
-    max_samples: int = 45,
-) -> List[SpanSample]:
-    """Extract verbatim Vietnamese factual sub-span samples from real workspace documents."""
-    if not blocks:
-        return []
-
-    out: List[SpanSample] = []
-    seen_q: Set[str] = set()
-    block_order = list(range(len(blocks)))
-    rng.shuffle(block_order)
-
-    for bidx in block_order:
-        if len(out) >= max_samples:
-            break
-        sec, blk = blocks[bidx]
-        sec_clean = re.sub(
-            r"^(?:CHƯƠNG|PHẦN|CHAPTER|MỤC)?\s*[\d.IVX]+\s*[:.-]?\s*",
-            "",
-            _nfc(sec),
-            flags=re.IGNORECASE,
-        ).strip()
-        blk_c = _nfc(blk)
-        if len(blk_c) < 25:
-            continue
-
-        sents = [s.strip() for s in _SENT_SPLIT_RE.split(blk_c) if 20 <= len(s.strip()) <= 420]
-        if not sents:
-            continue
-
-        for si, sent in enumerate(sents):
-            if len(out) >= max_samples:
-                break
-            # Context: single sentence or 2-sentence window <= 480 chars
-            ctx = sent
-            if si + 1 < len(sents) and len(sent) + 1 + len(sents[si + 1]) <= 460 and rng.random() < 0.45:
-                ctx = f"{sent} {sents[si + 1]}"
-            elif si > 0 and len(sents[si - 1]) + 1 + len(sent) <= 460 and rng.random() < 0.45:
-                ctx = f"{sents[si - 1]} {sent}"
-
-            # 1. Numeric / unit / percentage measurement span
-            mm = _VI_MEASUREMENT_RE.search(sent)
-            if mm and 3 <= len(sec_clean) <= 65:
-                ans = mm.group(1).strip()
-                q = f"Giá trị định lượng cụ thể được ghi nhận trong {sec_clean} là bao nhiêu?"
-                qk = _norm_key(q)
-                if qk not in seen_q:
-                    sp_item = _make_span_sample(q, ctx, ans, doc_id, split, "vi", excl=excl)
-                    if sp_item is not None:
-                        seen_q.add(qk)
-                        out.append(sp_item)
-                        continue
-
-            # 2. Parenthetical bilingual term / acronym span
-            pm = _PAREN_TERM_RE.search(sent)
-            if pm:
-                left_t, right_t = pm.group(1).strip(), pm.group(2).strip()
-                if 2 <= len(right_t) <= 35 and not right_t.isdigit() and 1 <= len(left_t.split()) <= 6:
-                    q = f"Ký hiệu hoặc thuật ngữ tiếng Anh của {left_t} là gì?"
-                    qk = _norm_key(q)
-                    if qk not in seen_q:
-                        sp_item = _make_span_sample(q, ctx, right_t, doc_id, split, "vi", excl=excl)
-                        if sp_item is not None:
-                            seen_q.add(qk)
-                            out.append(sp_item)
-                            continue
-
-            # 3. Colon-separated concise specification / short definition span
-            bm = re.match(r"^(?:[-•*]\s*)?([^:]{4,50}):\s+(.{6,95})$", sent)
-            if bm:
-                label = bm.group(1).strip()
-                val = bm.group(2).strip().rstrip(".;")
-                if 1 <= len(label.split()) <= 7 and 3 <= len(val) <= 90 and not label.lower().startswith(
-                    ("http", "hình", "bảng", "figure", "table")
-                ):
-                    q = f"Thông tin cụ thể của {label} là gì?"
-                    qk = _norm_key(q)
-                    if qk not in seen_q:
-                        sp_item = _make_span_sample(q, ctx, val, doc_id, split, "vi", excl=excl)
-                        if sp_item is not None:
-                            seen_q.add(qk)
-                            out.append(sp_item)
-                            continue
-
-            # 4. Year / date fact span
-            ym = _VI_YEAR_RE.search(sent)
-            if ym and 3 <= len(sec_clean) <= 65:
-                ans = ym.group(1).strip()
-                q = f"Mốc thời gian nào được đề cập trong phần {sec_clean}?"
-                qk = _norm_key(q)
-                if qk not in seen_q:
-                    sp_item = _make_span_sample(q, ctx, ans, doc_id, split, "vi", excl=excl)
-                    if sp_item is not None:
-                        seen_q.add(qk)
-                        out.append(sp_item)
-
-    return out
-
-
 # ---------------------------------------------------------------------------
 # Head 3: Real-document extractive pair generator + strictly disjoint OOS pools
 # ---------------------------------------------------------------------------
@@ -1855,153 +1462,6 @@ def _extract_real_doc_pairs(
     return pairs
 
 
-def _extract_vi_sentence_pairs(
-    doc_id: str,
-    split: str,
-    blocks: List[Tuple[str, str]],
-    *,
-    excl: Dict[str, Any],
-    max_groups: int = 35,
-) -> List[PairSample]:
-    """
-    Extract Vietnamese sentence-level answer-span pairs (`vi_sent_pos_ans` rel=1,ans=1
-    vs `vi_sent_neg_same_para` rel=1,ans=0) by splitting multi-sentence positive passages
-    and same-section sibling sentences from real workspace documents.
-    Strictly skips any sentence colliding with benchmark passage fingerprints.
-    """
-    if not blocks:
-        return []
-
-    def _is_clean_sent(s: str) -> bool:
-        if len(s) < 20 or len(s) > 450:
-            return False
-        pref, h = _passage_fingerprint(s)
-        if pref and (pref in excl["passage_prefixes"] or h in excl["passage_hashes"]):
-            return False
-        return True
-
-    def _mk(q: str, c: str, rel: int, ans: int, ptype: str) -> PairSample:
-        qn, cn = _nfc(q), _nfc(c)
-        return PairSample(
-            query=qn,
-            candidate=cn,
-            rel_label=rel,
-            ans_label=ans,
-            lex_features=extract_pair_lexical_features(qn, cn),
-            doc_id=doc_id,
-            split=split,
-            pair_type=ptype,
-            lang="vi",
-        )
-
-    # Collect multi-sentence passages: (section_title, [s1, s2, ...])
-    passages: List[Tuple[str, List[str]]] = []
-    by_sec: Dict[str, List[str]] = defaultdict(list)
-    seen_block: Set[str] = set()
-    for sec, blk in blocks:
-        sec_c = _nfc(sec)
-        blk_c = _nfc(blk)
-        if len(blk_c) < 25:
-            continue
-        bk = normalize_vi_ascii(blk_c)[:140]
-        if bk in seen_block:
-            continue
-        seen_block.add(bk)
-        sents = [s.strip() for s in _SENT_SPLIT_RE.split(blk_c) if _is_clean_sent(s.strip())]
-        if len(sents) >= 2:
-            passages.append((sec_c, sents[:8]))
-        elif len(sents) == 1:
-            by_sec[sec_c].append(sents[0])
-
-    for sec_c, s_list in by_sec.items():
-        if len(s_list) >= 2:
-            passages.append((sec_c, s_list[:8]))
-
-    out: List[PairSample] = []
-    seen_q: Set[str] = set()
-    n_groups = 0
-
-    for sec_c, sents in passages:
-        if n_groups >= max_groups:
-            break
-        sec_clean = re.sub(
-            r"^(?:CHƯƠNG|PHẦN|CHAPTER|MỤC)?\s*[\d.IVX]+\s*[:.-]?\s*",
-            "",
-            sec_c,
-            flags=re.IGNORECASE,
-        ).strip()
-        sent_norms = [_norm_key(s) for s in sents]
-        sent_toks = [_content_token_set(s) for s in sents]
-
-        group_added = False
-        for i, s_pos in enumerate(sents):
-            if n_groups >= max_groups or group_added:
-                break
-            q_cand = ""
-            key_terms: Set[str] = set()
-            require_no_num = False
-
-            # Cue 1: Parenthetical bilingual term localized in s_pos
-            pm = _PAREN_TERM_RE.search(s_pos)
-            if pm:
-                left_t, right_t = pm.group(1).strip(), pm.group(2).strip()
-                if 2 <= len(right_t) <= 30 and not right_t.isdigit():
-                    q_cand = f"Thuật ngữ {left_t} ({right_t}) được mô tả như thế nào?"
-                    key_terms = _content_token_set(right_t)
-                    if not key_terms:
-                        key_terms = _content_token_set(left_t)
-
-            # Cue 2: Colon bullet/term label localized in s_pos
-            if not q_cand:
-                bm = re.match(r"^(?:[-•*]\s*)?([^:]{4,55}):\s+(.{15,})", s_pos)
-                if bm:
-                    label = bm.group(1).strip()
-                    if 1 <= len(label.split()) <= 7 and not label.lower().startswith(("http", "hình", "bảng", "figure", "table")):
-                        q_cand = f"Nội dung cụ thể của mục {label} là gì?"
-                        key_terms = _content_token_set(label)
-
-            # Cue 3: Numeric / metric fact localized in s_pos (sibling has no numeric fact)
-            if not q_cand and _NUM_FACT_RE.search(s_pos):
-                if 4 <= len(sec_clean) <= 65:
-                    q_cand = f"Số liệu định lượng cụ thể về {sec_clean} là gì?"
-                    require_no_num = True
-
-            if not q_cand:
-                continue
-            qn = _norm_key(q_cand)
-            if len(qn) < 6 or qn in seen_q or qn in excl["questions"]:
-                continue
-
-            # Select sibling non-answer sentences from the SAME passage
-            negs: List[str] = []
-            for j, s_neg in enumerate(sents):
-                if j == i:
-                    continue
-                if sent_norms[j] == sent_norms[i]:
-                    continue
-                if require_no_num and _NUM_FACT_RE.search(s_neg):
-                    continue
-                if key_terms:
-                    ov_k = len(key_terms & sent_toks[j]) / max(len(key_terms), 1)
-                    if ov_k >= 0.5:
-                        continue
-                negs.append(s_neg)
-                if len(negs) >= 2:
-                    break
-
-            if not negs:
-                continue
-
-            seen_q.add(qn)
-            out.append(_mk(q_cand, s_pos, 1, 1, "vi_sent_pos_ans"))
-            for ns in negs:
-                out.append(_mk(q_cand, ns, 1, 0, "vi_sent_neg_same_para"))
-            n_groups += 1
-            group_added = True
-
-    return out
-
-
 # ---------------------------------------------------------------------------
 # Unified public dataset builder API
 # ---------------------------------------------------------------------------
@@ -2253,7 +1713,6 @@ def audit_zero_leakage(
     oos_queries: Sequence[str],
     doc_ids: Sequence[str],
     titles: Sequence[str],
-    spans: Sequence[SpanSample] = (),
     sft_filter_stats: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Any]:
     """Programmatically verify ZERO overlap against all 4 benchmark files and assert overlap == 0."""
@@ -2308,9 +1767,6 @@ def audit_zero_leakage(
                 hn = _norm_key(hd)
                 if len(hn) >= 3 and hn in excl["titles"]:
                     t_overlaps += 1
-    for sp_item in spans:
-        _check_q(sp_item.query)
-        _check_p(sp_item.context)
 
     total_overlap = q_overlaps + d_overlaps + t_overlaps + p_overlaps
     report = {
@@ -2431,7 +1887,6 @@ def _load_sft_en_corpus(
     empty_out = {
         "pairs_by_split": {"train": [], "val": []},
         "contrastive_by_split": {"train": [], "val": []},
-        "spans_by_split": {"train": [], "val": []},
         "docs_by_split": {"train": [], "val": []},
         "doc_ids_by_split": {"train": set(), "val": set()},
         "titles_by_split": {"train": set(), "val": set()},
@@ -2599,7 +2054,6 @@ def _load_sft_en_corpus(
 
     pairs_by_split: Dict[str, List[PairSample]] = {"train": [], "val": []}
     contrastive_by_split: Dict[str, List[ContrastiveSample]] = {"train": [], "val": []}
-    spans_by_split: Dict[str, List[SpanSample]] = {"train": [], "val": []}
 
     for sp in ("train", "val"):
         sp_docs = docs_by_split[sp]
@@ -2719,169 +2173,6 @@ def _load_sft_en_corpus(
                         lang="en",
                     )
                 )
-
-                # 5. Sentence-level answer-span pairs (Head 3 v2.5):
-                #    exact answer-bearing sentence (rel=1, ans=1) vs same-paragraph
-                #    non-answer background sentences (rel=1, ans=0) + same-doc distractor sent (0, 0).
-                ans_norm = _norm_key(d["answer"])
-                if ans_norm not in ("yes", "no") and len(ans_norm) >= 2:
-                    q_toks = _content_token_set(q)
-
-                    def _sent_not_in_bench(txt: str) -> bool:
-                        pref, h = _passage_fingerprint(txt)
-                        return not (pref and (pref in excl["passage_prefixes"] or h in excl["passage_hashes"]))
-
-                    best_cand_tuple = None
-                    best_sort_key = (-1, -1, 0)
-                    for pi in d["ans_idxs"][:2]:
-                        h2_p, para_p = secs[pi]
-                        sents_p = [
-                            s.strip()
-                            for s in _SENT_SPLIT_RE.split(para_p.strip())
-                            if len(s.strip()) >= 20 and _sent_not_in_bench(s.strip())
-                        ]
-                        ans_sents = [s for s in sents_p if ans_norm in _norm_key(s)]
-                        non_ans_sents = [s for s in sents_p if ans_norm not in _norm_key(s)]
-                        if not ans_sents or not non_ans_sents:
-                            continue
-                        # Rank answer sentences by query content-token overlap (tie-broken by earliest position)
-                        ranked_ans = sorted(
-                            enumerate(ans_sents),
-                            key=lambda item: (len(q_toks & _content_token_set(item[1])), -item[0]),
-                            reverse=True,
-                        )
-                        top_ans_sent = ranked_ans[0][1]
-                        ans_ov = len(q_toks & _content_token_set(top_ans_sent))
-                        para_ov = len(q_toks & _content_token_set(f"{h2_p} {para_p}"))
-                        if ans_ov == 0 and para_ov < 2:
-                            continue
-                        skey = (ans_ov, para_ov, -pi)
-                        if skey > best_sort_key:
-                            best_sort_key = skey
-                            best_cand_tuple = (h2_p, top_ans_sent, non_ans_sents)
-
-                    if best_cand_tuple is not None:
-                        h2_p, ans_sent, non_ans_sents = best_cand_tuple
-                        # Always emit bare ans_sent (matches synthesizer.py sentence scoring)
-                        pairs_by_split[sp].append(
-                            PairSample(
-                                query=q,
-                                candidate=ans_sent,
-                                rel_label=1,
-                                ans_label=1,
-                                lex_features=extract_pair_lexical_features(q, ans_sent),
-                                doc_id=did,
-                                split=sp,
-                                pair_type="en_sent_pos_ans",
-                                lang="en",
-                            )
-                        )
-                        # In Train, also emit heading-prefixed `f"{h2}: {ans_sent}"` for pronoun co-reference robustness;
-                        # keep Val strictly bare-vs-bare so Val sent_ans_acc1/MRR has zero title-prefix shortcut.
-                        if sp == "train" and h2_p:
-                            titled_ans = _nfc(f"{h2_p}: {ans_sent}")
-                            if titled_ans != ans_sent and _sent_not_in_bench(titled_ans):
-                                pairs_by_split[sp].append(
-                                    PairSample(
-                                        query=q,
-                                        candidate=titled_ans,
-                                        rel_label=1,
-                                        ans_label=1,
-                                        lex_features=extract_pair_lexical_features(q, titled_ans),
-                                        doc_id=did,
-                                        split=sp,
-                                        pair_type="en_sent_pos_ans",
-                                        lang="en",
-                                    )
-                                )
-                        # 1-2 same-paragraph non-answer hard negatives (rel=1, ans=0), prioritizing hardest overlap first
-                        ranked_non_ans = sorted(
-                            enumerate(non_ans_sents),
-                            key=lambda item: (len(q_toks & _content_token_set(item[1])), -item[0]),
-                            reverse=True,
-                        )
-                        for _idx_na, na_sent in ranked_non_ans[:2]:
-                            pairs_by_split[sp].append(
-                                PairSample(
-                                    query=q,
-                                    candidate=na_sent,
-                                    rel_label=1,
-                                    ans_label=0,
-                                    lex_features=extract_pair_lexical_features(q, na_sent),
-                                    doc_id=did,
-                                    split=sp,
-                                    pair_type="en_sent_neg_same_para",
-                                    lang="en",
-                                )
-                            )
-                        # 1 same-doc distractor-section sentence (rel=0, ans=0)
-                        for ni in d["neg_idxs"][:2]:
-                            dist_sents = [
-                                s.strip()
-                                for s in _SENT_SPLIT_RE.split(secs[ni][1].strip())
-                                if len(s.strip()) >= 20 and _sent_not_in_bench(s.strip())
-                            ]
-                            if dist_sents:
-                                dist_s = dist_sents[0]
-                                pairs_by_split[sp].append(
-                                    PairSample(
-                                        query=q,
-                                        candidate=dist_s,
-                                        rel_label=0,
-                                        ans_label=0,
-                                        lex_features=extract_pair_lexical_features(q, dist_s),
-                                        doc_id=did,
-                                        split=sp,
-                                        pair_type="en_sent_neg_same_doc",
-                                        lang="en",
-                                    )
-                                )
-                                break
-
-                # 6. Head 5 (v3.0) Extractive Sub-Span Sample from exact verbatim answer substring
-                ans_raw = d["answer"].strip()
-                if ans_norm not in ("yes", "no") and 2 <= len(ans_raw) <= 120:
-                    q_toks_sp = _content_token_set(q)
-                    best_span_ctx: Optional[str] = None
-                    best_span_key = (-1, -1)
-                    ans_pat = re.compile(re.escape(ans_raw), flags=re.IGNORECASE)
-                    for pi in d["ans_idxs"][:2]:
-                        _h2_p, para_p = secs[pi]
-                        sents_p = [
-                            s.strip()
-                            for s in _SENT_SPLIT_RE.split(para_p.strip())
-                            if len(s.strip()) >= 12
-                        ]
-                        for s_idx, s_txt in enumerate(sents_p):
-                            if not ans_pat.search(s_txt):
-                                continue
-                            s_ov = len(q_toks_sp & _content_token_set(s_txt))
-                            # Mix single-sentence and 2-sentence context (<= 480 chars) around answer sentence
-                            ctx_cand = s_txt
-                            if rng.random() < 0.50:
-                                if s_idx + 1 < len(sents_p) and len(s_txt) + 1 + len(sents_p[s_idx + 1]) <= 470:
-                                    ctx_cand = f"{s_txt} {sents_p[s_idx + 1]}"
-                                elif s_idx > 0 and len(sents_p[s_idx - 1]) + 1 + len(s_txt) <= 470:
-                                    ctx_cand = f"{sents_p[s_idx - 1]} {s_txt}"
-                            key_s = (s_ov, -pi)
-                            if key_s > best_span_key:
-                                best_span_key = key_s
-                                best_span_ctx = ctx_cand
-                        if best_span_ctx is None and ans_pat.search(para_p):
-                            best_span_ctx = para_p
-                    if best_span_ctx is not None:
-                        sp_sample = _make_span_sample(
-                            q,
-                            best_span_ctx,
-                            ans_raw,
-                            did,
-                            sp,
-                            "en",
-                            excl=excl,
-                            max_chars=480,
-                        )
-                        if sp_sample is not None:
-                            spans_by_split[sp].append(sp_sample)
             else:
                 # EN REFUSAL sample: query vs unrelated document paragraph(s)
                 for h2, para in secs[:2]:
@@ -2903,7 +2194,6 @@ def _load_sft_en_corpus(
     return {
         "pairs_by_split": pairs_by_split,
         "contrastive_by_split": contrastive_by_split,
-        "spans_by_split": spans_by_split,
         "docs_by_split": docs_by_split,
         "doc_ids_by_split": doc_ids_by_split,
         "titles_by_split": titles_by_split,
@@ -3004,24 +2294,21 @@ def build_datasets(
     include_sft_en: bool = True,
     sft_max_qa_docs: int = 2200,
     sft_max_refusal_docs: int = 550,
-    doc_router_k: int = 20,
+    doc_router_k: int = 10,
 ) -> Dict[str, Any]:
     """
-    Build doc-disjoint Train & Val datasets for ALL 5 Homegrown AI v3.0 Heads:
-      - Head 1 v3 (`contrastive_train`, `contrastive_val`)
-      - Head 2    (`structure_train`, `structure_val`)
-      - Head 3 v3 (`pairs_train`, `pairs_val`)
-      - Head 4 v3 (`doc_router_train`, `doc_router_val` — K=20 harder episodes)
-      - Head 5    (`spans_train`, `spans_val` — extractive sub-span pointer)
-    with strict programmatic zero-leakage verification against all 4 benchmark files + 5 corpus MDs.
+    Build doc-disjoint Train & Val datasets for ALL 4 Homegrown AI v2.0 Heads:
+      - Head 1 (`contrastive_train`, `contrastive_val`)
+      - Head 2 (`structure_train`, `structure_val`)
+      - Head 3 v2 (`pairs_train`, `pairs_val`)
+      - Head 4 (`doc_router_train`, `doc_router_val`)
+    with strict programmatic zero-leakage verification against all 4 benchmark files.
     """
     rng = random.Random(seed)
     excl = load_benchmark_exclusion_index(repo_root)
 
     struct_by_split: Dict[str, List[StructureSample]] = {"train": [], "val": []}
     pairs_by_split: Dict[str, List[PairSample]] = {"train": [], "val": []}
-    vi_sent_pairs_by_split: Dict[str, List[PairSample]] = {"train": [], "val": []}
-    spans_by_split: Dict[str, List[SpanSample]] = {"train": [], "val": []}
     passages_by_split: Dict[str, List[Tuple[str, str]]] = {"train": [], "val": []}
     doc_ids_by_split: Dict[str, Set[str]] = {"train": set(), "val": set()}
     vi_doc_catalog_by_split: Dict[str, Dict[str, Tuple[List[str], List[str]]]] = {"train": {}, "val": {}}
@@ -3067,25 +2354,6 @@ def build_datasets(
             max_positives=90 if len(blocks) > 40 else 20,
         )
         pairs_by_split[split].extend(doc_pairs)
-        vi_sent_pairs_by_split[split].extend(
-            _extract_vi_sentence_pairs(
-                doc_id,
-                split,
-                blocks,
-                excl=excl,
-                max_groups=35 if len(blocks) > 40 else 15,
-            )
-        )
-        spans_by_split[split].extend(
-            _extract_vi_real_doc_span_samples(
-                doc_id,
-                split,
-                blocks,
-                excl=excl,
-                rng=rng,
-                max_samples=45 if len(blocks) > 40 else 20,
-            )
-        )
 
     # 2. Doc-disjoint Vietnamese/bilingual synthetic structured documents
     for spec in _SYNTHETIC_TRAIN_DOMAINS:
@@ -3093,8 +2361,6 @@ def build_datasets(
         s_items, blocks, syn_pairs = _build_synthetic_doc(spec, "train", rng)
         struct_by_split["train"].extend(s_items)
         pairs_by_split["train"].extend(syn_pairs)
-        vi_sent_pairs_by_split["train"].extend(_build_synthetic_sentence_pairs(spec, "train"))
-        spans_by_split["train"].extend(_build_synthetic_span_samples(spec, "train", rng, excl=excl))
         txts_doc = []
         hds_doc = []
         for sec, blk in blocks:
@@ -3111,8 +2377,6 @@ def build_datasets(
         s_items, blocks, syn_pairs = _build_synthetic_doc(spec, "val", rng)
         struct_by_split["val"].extend(s_items)
         pairs_by_split["val"].extend(syn_pairs)
-        vi_sent_pairs_by_split["val"].extend(_build_synthetic_sentence_pairs(spec, "val"))
-        spans_by_split["val"].extend(_build_synthetic_span_samples(spec, "val", rng, excl=excl))
         txts_doc = []
         hds_doc = []
         for sec, blk in blocks:
@@ -3124,12 +2388,31 @@ def build_datasets(
         if txts_doc:
             vi_doc_catalog_by_split["val"][spec["doc_id"]] = (txts_doc, hds_doc)
 
-    # 3. Optional external Vietnamese QA datasets
+    # 3. Optional external Vietnamese QA datasets (filtered against benchmark exclusion index)
     vi_qa_counts = {"train": 0, "val": 0}
     if include_vi_qa:
         ext_dir = Path(vi_qa_dir) if vi_qa_dir is not None else (repo_root / "data" / "external_vi_qa")
-        ext_train = _load_external_vi_qa_pairs(ext_dir, "train", max_pairs=vi_qa_max_train_pairs, rng=rng)
-        ext_val = _load_external_vi_qa_pairs(ext_dir, "val", max_pairs=vi_qa_max_val_pairs, rng=rng)
+
+        def _filter_ext_pairs(items: List[PairSample]) -> List[PairSample]:
+            kept: List[PairSample] = []
+            for p in items:
+                qn = _norm_key(p.query)
+                if qn and qn in excl["questions"]:
+                    continue
+                if _norm_key(p.doc_id) in excl["doc_ids"]:
+                    continue
+                pref, h = _passage_fingerprint(p.candidate)
+                if pref and (pref in excl["passage_prefixes"] or h in excl["passage_hashes"]):
+                    continue
+                kept.append(p)
+            return kept
+
+        ext_train = _filter_ext_pairs(
+            _load_external_vi_qa_pairs(ext_dir, "train", max_pairs=vi_qa_max_train_pairs, rng=rng)
+        )
+        ext_val = _filter_ext_pairs(
+            _load_external_vi_qa_pairs(ext_dir, "val", max_pairs=vi_qa_max_val_pairs, rng=rng)
+        )
         pairs_by_split["train"].extend(ext_train)
         pairs_by_split["val"].extend(ext_val)
         for p in ext_train:
@@ -3188,9 +2471,6 @@ def build_datasets(
             max_chunks_per_doc=8,
         )
         doc_router_by_split[sp].extend(vi_eps)
-        # Append VI sentence-level answer-span pairs AFTER Head 1 / Head 4 construction
-        # so Head 1 & Head 4 datasets stay 100% untouched from v2.0.
-        pairs_by_split[sp].extend(vi_sent_pairs_by_split[sp])
 
     # 4. Leak-free EN corpus parsed from `data/struct_hope_bin/sft_train.jsonl`
     sft_filter_stats: Dict[str, int] = {}
@@ -3207,7 +2487,6 @@ def build_datasets(
         for sp in ("train", "val"):
             pairs_by_split[sp].extend(sft_en["pairs_by_split"][sp])
             contrastive_by_split[sp].extend(sft_en["contrastive_by_split"][sp])
-            spans_by_split[sp].extend(sft_en["spans_by_split"][sp])
             doc_ids_by_split[sp].update(sft_en["doc_ids_by_split"][sp])
             all_titles_checked.update(sft_en["titles_by_split"][sp])
 
@@ -3253,30 +2532,27 @@ def build_datasets(
     val_struct_norm = {normalize_vi_ascii(s.text) for s in struct_by_split["val"]}
     struct_by_split["train"] = _dedup_struct(struct_by_split["train"], val_struct_norm)
 
-    # Deduplicate cross-split exact normalized queries across Head 1, Head 3, Head 4, Head 5
+    # Deduplicate cross-split exact normalized queries across Head 1, Head 3, Head 4
     val_q_norm = (
         {_norm_key(p.query) for p in pairs_by_split["val"]}
         | {_norm_key(c.query) for c in contrastive_by_split["val"]}
         | {_norm_key(ep.query) for ep in doc_router_by_split["val"]}
-        | {_norm_key(sp_item.query) for sp_item in spans_by_split["val"]}
     )
     pairs_by_split["train"] = [p for p in pairs_by_split["train"] if _norm_key(p.query) not in val_q_norm]
     contrastive_by_split["train"] = [c for c in contrastive_by_split["train"] if _norm_key(c.query) not in val_q_norm]
     doc_router_by_split["train"] = [ep for ep in doc_router_by_split["train"] if _norm_key(ep.query) not in val_q_norm]
-    spans_by_split["train"] = [sp_item for sp_item in spans_by_split["train"] if _norm_key(sp_item.query) not in val_q_norm]
 
     oos_by_split = {
         "train": [_nfc(q) for q in OOS_QUERIES_TRAIN],
         "val": [_nfc(q) for q in OOS_QUERIES_VAL],
     }
 
-    # Strict programmatic Zero-Leakage Audit against ALL 4 benchmark files + 5 corpus MDs
+    # Strict programmatic Zero-Leakage Audit against ALL 4 benchmark files
     leakage_audit = audit_zero_leakage(
         excl=excl,
         pairs=pairs_by_split["train"] + pairs_by_split["val"],
         contrastive=contrastive_by_split["train"] + contrastive_by_split["val"],
         episodes=doc_router_by_split["train"] + doc_router_by_split["val"],
-        spans=spans_by_split["train"] + spans_by_split["val"],
         oos_queries=oos_by_split["train"] + oos_by_split["val"],
         doc_ids=sorted(doc_ids_by_split["train"] | doc_ids_by_split["val"]),
         titles=sorted(all_titles_checked),
@@ -3292,8 +2568,6 @@ def build_datasets(
         "pairs_val": pairs_by_split["val"],
         "doc_router_train": doc_router_by_split["train"],
         "doc_router_val": doc_router_by_split["val"],
-        "spans_train": spans_by_split["train"],
-        "spans_val": spans_by_split["val"],
         "passages_by_split": passages_by_split,
         "oos_queries_by_split": oos_by_split,
         "doc_ids_by_split": {

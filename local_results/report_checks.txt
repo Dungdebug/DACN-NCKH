@@ -1,0 +1,7 @@
+71 20
+Hình 3.3 là gì? True True 1
+Bảng 2.1 True True 1
+Nội dung mục 3.2.4 True True 1
+Chương 2 gồm những mục nào? True True 12
+Hình 3.99 là gì? True True 0
+Mục 2.10 nói về gì? True True 5

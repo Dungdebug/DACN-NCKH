@@ -1,0 +1,6 @@
+PASS mau.docx Doanh thu năm 2024 là bao nhiêu? - Doanh thu năm 2024 đạt 500 tỷ đồng. [1]
+PASS mau.docx Doanh thu năm 2025 là bao nhiêu? Chưa đủ bằng chứng cho 2025 trong các đoạn đã truy xuất.
+PASS mau.docx Lợi nhuận năm 2024 là bao nhiêu? - Lợi nhuận năm 2024 đạt 100 tỷ đồng. [1]
+PASS mau.pdf Doanh thu năm 2024 là bao nhiêu? - Doanh thu nam 2024 dat 820 ty dong. [1]
+PASS mau.pdf Doanh thu năm 2025 là bao nhiêu? Chưa đủ bằng chứng cho 2025 trong các đoạn đã truy xuất.
+PASS mau.pdf Lợi nhuận năm 2024 là bao nhiêu? Không đủ bằng chứng để trả lời câu hỏi này trong các tài liệu hiện đang hoạt độn

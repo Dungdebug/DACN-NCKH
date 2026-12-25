@@ -1,0 +1,66 @@
+{
+  "bpe_compression": {
+    "vocab_size": 8192,
+    "english": {
+      "words": 23,
+      "tokens": 63,
+      "tokens_per_word": 2.739,
+      "chars_per_token": 3.508
+    },
+    "vietnamese": {
+      "words": 43,
+      "tokens": 79,
+      "tokens_per_word": 1.837,
+      "chars_per_token": 2.456
+    },
+    "vi_compression_warning": false
+  },
+  "baseline_hope": {
+    "arch": "baseline_hope",
+    "smoke_test_only": true,
+    "smoke_passed": true,
+    "params": {
+      "total": 15162672,
+      "trainable": 15162672,
+      "frozen": 0
+    },
+    "device": "cuda:0",
+    "steps_completed": 100,
+    "tokens_seen": 819200,
+    "initial_loss_avg10": 8.70146,
+    "final_loss_avg10": 6.68613,
+    "best_val_loss": 7.28298,
+    "best_val_ppl": 1455.318,
+    "peak_vram_mb": 2275.26,
+    "max_vram_limit_mb": 2712.2,
+    "avg_tok_per_sec": 38508.0,
+    "est_hours_60m_tokens": 0.43,
+    "nan_rollbacks": 0,
+    "elapsed_sec": 21.27,
+    "log_jsonl": "C:\\Users\\ACER\\Downloads\\Cai-tien-chatgpt\\NCKH-DACN-Report\\NCKH-DACN\\results\\baseline_hope_smoke_log.jsonl"
+  },
+  "struct_hope": {
+    "arch": "struct_hope",
+    "smoke_test_only": true,
+    "smoke_passed": true,
+    "params": {
+      "total": 15163494,
+      "trainable": 14868582,
+      "frozen": 294912
+    },
+    "device": "cuda:0",
+    "steps_completed": 100,
+    "tokens_seen": 819200,
+    "initial_loss_avg10": 8.70433,
+    "final_loss_avg10": 6.69446,
+    "best_val_loss": 7.27906,
+    "best_val_ppl": 1449.625,
+    "peak_vram_mb": 2355.98,
+    "max_vram_limit_mb": 2712.2,
+    "avg_tok_per_sec": 29724.1,
+    "est_hours_60m_tokens": 0.56,
+    "nan_rollbacks": 0,
+    "elapsed_sec": 27.56,
+    "log_jsonl": "C:\\Users\\ACER\\Downloads\\Cai-tien-chatgpt\\NCKH-DACN-Report\\NCKH-DACN\\results\\struct_hope_smoke_log.jsonl"
+  }
+}
