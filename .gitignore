@@ -46,3 +46,15 @@ webapp/uploads/
 # Large regenerated HuggingFace VI-QA JSONL caches (rebuild via scripts/prepare_vi_qa_datasets.py)
 data/external_vi_qa/*.jsonl
 !data/external_vi_qa/vi_qa_dashboard_val_sample.jsonl
+
+# Local generated SFT caches, smoke logs, diagram drafts & scratch research runs
+data/struct_hope_bin/sft_*.jsonl
+data/struct_hope_bin/sft_*.meta.json
+results/struct_hope_sft_smoke_log.jsonl
+.archify/
+.research/fair50_*/
+.research/audit_splits/
+.research/audit_zero_llm.json
+.research/ledger.jsonl
+.research/r0_*
+.research/r1_*
