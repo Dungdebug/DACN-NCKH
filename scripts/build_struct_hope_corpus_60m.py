@@ -353,7 +353,19 @@ def build_corpus_to_target(
     force_rebuild: bool = False,
     include_vi_qa: bool = True,
     vi_qa_dir: Optional[Path] = None,
+    vi_ratio: float = 0.12,
+    out_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
+    global DATA_DIR, TOK_PATH, TRAIN_BIN, VAL_BIN, VAL_QA_JSON, STATE_PATH, LEAKAGE_AUDIT_PATH
+    if out_dir is not None:
+        DATA_DIR = Path(out_dir)
+        TOK_PATH = DATA_DIR / "bpe_8k_struct.json"
+        TRAIN_BIN = DATA_DIR / "train_uint16.bin"
+        VAL_BIN = DATA_DIR / "val_uint16.bin"
+        VAL_QA_JSON = DATA_DIR / "val_qa_benchmark.json"
+        STATE_PATH = DATA_DIR / "corpus_build_state.json"
+        LEAKAGE_AUDIT_PATH = DATA_DIR / "leakage_audit.json"
+    vi_ratio = max(0.05, min(0.90, float(vi_ratio)))
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     blocked_total = 0
     ext_vi_dir = Path(vi_qa_dir) if vi_qa_dir is not None else (ROOT / "data" / "external_vi_qa")
@@ -362,11 +374,13 @@ def build_corpus_to_target(
         val_streams, _ = _build_heldout_val_suite()
         exclusions = build_val_test_exclusion_registry()
 
-        print("[Init] Seeding balanced EN+VI real Train batch for BPE Tokenizer training...")
+        n_seed_vi = max(6, int(round(24 * vi_ratio)))
+        n_seed_en = max(6, 24 - n_seed_vi)
+        print(f"[Init] Seeding EN({n_seed_en})/VI({n_seed_vi}) real Train batch (target vi_ratio={vi_ratio:.2f}) for BPE Tokenizer...")
         seed_streams: List[str] = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
-            futs = [ex.submit(fetch_wiki_random_batch, exclusions, "en", 20) for _ in range(12)]
-            futs.extend(ex.submit(fetch_wiki_random_batch, exclusions, "vi", 20) for _ in range(12))
+            futs = [ex.submit(fetch_wiki_random_batch, exclusions, "en", 20) for _ in range(n_seed_en)]
+            futs.extend(ex.submit(fetch_wiki_random_batch, exclusions, "vi", 20) for _ in range(n_seed_vi))
             for f in futs:
                 pairs, blk = f.result()
                 blocked_total += blk
@@ -449,11 +463,22 @@ def build_corpus_to_target(
         if qa_ratio >= 0.28 and current_tokens < target_tokens:
             en_streams: List[str] = []
             vi_streams: List[str] = []
+            cur_vi_share = state["vi_tokens"] / max(1, state["en_tokens"] + state["vi_tokens"])
+            # Dynamically balance EN/VI workers toward target `vi_ratio` (e.g., 0.50 for 50% VI / 50% EN)
+            if cur_vi_share < vi_ratio - 0.02:
+                n_vi_workers = 4 if vi_ratio >= 0.40 else 2
+                n_en_workers = 6 - n_vi_workers
+            elif cur_vi_share > vi_ratio + 0.02:
+                n_vi_workers = 0
+                n_en_workers = 5
+            else:
+                n_vi_workers = max(1, int(round(6 * vi_ratio))) if vi_ratio >= 0.25 else (1 if rounds % 2 == 0 else 0)
+                n_en_workers = max(1, 6 - n_vi_workers)
             with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
-                en_futs = [ex.submit(fetch_wiki_random_batch, exclusions, "en", 20) for _ in range(5)]
-                vi_fut = ex.submit(fetch_wiki_random_batch, exclusions, "vi", 20) if (rounds % 2 == 0) else None
+                en_futs = [ex.submit(fetch_wiki_random_batch, exclusions, "en", 20) for _ in range(n_en_workers)]
+                vi_futs = [ex.submit(fetch_wiki_random_batch, exclusions, "vi", 20) for _ in range(n_vi_workers)]
                 oa_fut = None
-                if rounds % 4 == 0:
+                if rounds % 4 == 0 and cur_vi_share >= vi_ratio - 0.05:
                     q_dom = _OPENALEX_DOMAINS[state["openalex_round"] % len(_OPENALEX_DOMAINS)]
                     state["openalex_round"] += 1
                     oa_fut = ex.submit(_fetch_openalex_streams, q_dom, exclusions, 20)
@@ -466,8 +491,8 @@ def build_corpus_to_target(
                     s_list, blk = oa_fut.result()
                     en_streams.extend(s_list)
                     state["leakage_blocked_count"] += blk
-                if vi_fut is not None:
-                    pairs, blk = vi_fut.result()
+                for vf in vi_futs:
+                    pairs, blk = vf.result()
                     vi_streams.extend(s for _, s in pairs)
                     state["leakage_blocked_count"] += blk
 
@@ -514,6 +539,8 @@ def main() -> int:
     parser.add_argument("--force_rebuild", action="store_true")
     parser.add_argument("--no_vi_qa", action="store_true", help="Skip local UIT-ViQuAD2.0 + ViMQA streams")
     parser.add_argument("--vi_qa_dir", type=str, default=str(ROOT / "data" / "external_vi_qa"))
+    parser.add_argument("--vi_ratio", type=float, default=0.12, help="Target Vietnamese token ratio (e.g. 0.50 for 50/50 EN-VI)")
+    parser.add_argument("--out_dir", type=str, default="", help="Optional isolated output directory (default: data/struct_hope_bin)")
     args = parser.parse_args()
     res = build_corpus_to_target(
         args.target_tokens,
@@ -522,6 +549,8 @@ def main() -> int:
         args.force_rebuild,
         include_vi_qa=not args.no_vi_qa,
         vi_qa_dir=Path(args.vi_qa_dir),
+        vi_ratio=args.vi_ratio,
+        out_dir=Path(args.out_dir) if args.out_dir else None,
     )
     print(json.dumps(res, indent=2))
     return 0

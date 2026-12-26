@@ -38,17 +38,21 @@ from src.unified_encoder.dataset_builder import (
     ContrastiveSample,
     DocRouterEpisode,
     PairSample,
+    PolaritySample,
     SpanSample,
     StructureSample,
     build_datasets,
     mine_oos_hard_negatives,
 )
 from src.unified_encoder.model import (
+    NUM_POLARITY_LABELS,
     NUM_STRUCTURE_LABELS,
+    POLARITY_LABELS,
     STRUCTURE_LABELS,
     UnifiedZeroLLMHeads,
     decode_answer_span_from_logits,
     extract_doc_router_features,
+    extract_polarity_features,
     normalize_vi_ascii,
     set_deterministic_seed,
 )
@@ -561,7 +565,17 @@ def train_head1_contrastive(
             )
 
         # Balanced bilingual selection score prioritizing MRR@5 + cosine margin on BOTH VI and EN
-        score = 0.40 * vi_m["mrr_at_5"] + 0.40 * en_m["mrr_at_5"] + 0.10 * vi_m["margin"] + 0.10 * en_m["margin"]
+        # while explicitly penalizing any regression below raw frozen EN/VI MRR@5.
+        en_drop_pen = 2.5 * max(0.0, float(raw_en_metrics["mrr_at_5"]) - float(en_m["mrr_at_5"]))
+        vi_drop_pen = 2.5 * max(0.0, float(raw_vi_metrics["mrr_at_5"]) - float(vi_m["mrr_at_5"]))
+        score = (
+            0.40 * vi_m["mrr_at_5"]
+            + 0.40 * en_m["mrr_at_5"]
+            + 0.10 * vi_m["margin"]
+            + 0.10 * en_m["margin"]
+            - en_drop_pen
+            - vi_drop_pen
+        )
         if score > best_score + 1e-4:
             best_score = score
             best_epoch = epoch
@@ -1765,6 +1779,243 @@ def train_head5_answer_span(
     }
 
 
+# ---------------------------------------------------------------------------
+# Head 6: Polarity / Yes-No & Entailment Head (NO / YES / NEUTRAL)
+# ---------------------------------------------------------------------------
+
+
+def _eval_polarity_split(
+    probs_np: np.ndarray,
+    labels_np: np.ndarray,
+    langs: Sequence[str],
+    threshold: float = 0.55,
+) -> Dict[str, Any]:
+    if len(labels_np) == 0:
+        return {
+            "count": 0,
+            "accuracy": 0.0,
+            "macro_f1": 0.0,
+            "binary_acc": 0.0,
+            "binary_precision_at_th": 0.0,
+            "binary_coverage_at_th": 0.0,
+            "vi_binary_acc": 0.0,
+            "en_binary_acc": 0.0,
+        }
+    preds = np.argmax(probs_np, axis=1)
+    mc = compute_multiclass_metrics(labels_np, preds, POLARITY_LABELS)
+
+    def _bin_stats(mask: np.ndarray) -> Tuple[float, float, float]:
+        idx = np.where(mask & (labels_np < 2))[0]
+        if len(idx) == 0:
+            return 0.0, 0.0, 0.0
+        y_b = labels_np[idx]
+        p_no = probs_np[idx, 0]
+        p_yes = probs_np[idx, 1]
+        p_neu = probs_np[idx, 2]
+        pred_b = (p_yes >= p_no).astype(np.int64)
+        raw_acc = float(np.mean(pred_b == y_b))
+        conf_b = np.maximum(p_no, p_yes)
+        decided = (conf_b >= threshold) & (p_neu < conf_b)
+        cov = float(np.mean(decided))
+        prec = float(np.mean(pred_b[decided] == y_b[decided])) if np.any(decided) else 0.0
+        return round(raw_acc, 4), round(prec, 4), round(cov, 4)
+
+    all_mask = np.ones(len(labels_np), dtype=bool)
+    vi_mask = np.asarray([lg == "vi" for lg in langs], dtype=bool)
+    en_mask = np.asarray([lg == "en" for lg in langs], dtype=bool)
+
+    bin_acc, bin_prec, bin_cov = _bin_stats(all_mask)
+    vi_acc, vi_prec, vi_cov = _bin_stats(vi_mask)
+    en_acc, en_prec, en_cov = _bin_stats(en_mask)
+
+    return {
+        "count": int(len(labels_np)),
+        "accuracy": mc["accuracy"],
+        "macro_f1": mc["macro_f1"],
+        "weighted_f1": mc["weighted_f1"],
+        "per_class": mc["per_class"],
+        "binary_acc": bin_acc,
+        "binary_precision_at_th": bin_prec,
+        "binary_coverage_at_th": bin_cov,
+        "vi_binary_acc": vi_acc,
+        "vi_binary_prec": vi_prec,
+        "vi_binary_cov": vi_cov,
+        "en_binary_acc": en_acc,
+        "en_binary_prec": en_prec,
+        "en_binary_cov": en_cov,
+    }
+
+
+def train_head6_polarity(
+    model: UnifiedZeroLLMHeads,
+    train_samples: Sequence[PolaritySample],
+    val_samples: Sequence[PolaritySample],
+    emb_table: RawEmbeddingTable,
+    head1_vecs: np.ndarray,
+    *,
+    device: torch.device,
+    epochs: int = 35,
+    batch_size: int = 64,
+    lr: float = 1e-3,
+    weight_decay: float = 0.05,
+    patience: int = 9,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    head = model.polarity_head.to(device)
+    if not train_samples or not val_samples:
+        return {
+            "best_epoch": 0,
+            "train_samples": len(train_samples),
+            "val_samples": len(val_samples),
+            "macro_f1": 0.0,
+            "accuracy": 0.0,
+            "binary_acc": 0.0,
+            "en_binary_acc": 0.0,
+            "vi_binary_acc": 0.0,
+            "temperature": 1.0,
+            "polarity_threshold": 0.55,
+        }
+
+    vi_tr = [s for s in train_samples if s.lang == "vi"]
+    en_tr = [s for s in train_samples if s.lang == "en"]
+    vi_mult = max(1, min(3, int(round(len(en_tr) / max(len(vi_tr), 1))))) if (vi_tr and en_tr) else 1
+    en_mult = max(1, min(3, int(round(len(vi_tr) / max(len(en_tr), 1))))) if (vi_tr and en_tr) else 1
+    bal_train: List[PolaritySample] = (vi_tr * vi_mult) + (en_tr * en_mult)
+    rng_np = np.random.default_rng(seed)
+    bal_train = [bal_train[int(i)] for i in rng_np.permutation(len(bal_train))]
+
+    def _featurize(items: Sequence[PolaritySample]) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[str]]:
+        u = head1_vecs[emb_table.indices([s.query for s in items])]
+        v = head1_vecs[emb_table.indices([s.evidence for s in items])]
+        cos_arr = np.sum(u * v, axis=1)
+        feats = np.asarray(
+            [extract_polarity_features(s.query, s.evidence, float(cos_arr[i])) for i, s in enumerate(items)],
+            dtype=np.float32,
+        )
+        y = np.asarray([int(s.label) for s in items], dtype=np.int64)
+        langs = [s.lang for s in items]
+        return u.astype(np.float32), v.astype(np.float32), feats, y, langs
+
+    tr_u, tr_v, tr_f, tr_y, _ = _featurize(bal_train)
+    va_u, va_v, va_f, va_y, va_langs = _featurize(val_samples)
+
+    counts = np.bincount(tr_y, minlength=NUM_POLARITY_LABELS).astype(np.float32)
+    cls_w = np.clip(len(tr_y) / np.maximum(counts * NUM_POLARITY_LABELS, 1.0), 0.6, 2.0)
+    cls_w_t = torch.tensor(cls_w, dtype=torch.float32, device=device)
+
+    train_ds = TensorDataset(
+        torch.from_numpy(tr_u),
+        torch.from_numpy(tr_v),
+        torch.from_numpy(tr_f),
+        torch.from_numpy(tr_y),
+    )
+    g = torch.Generator()
+    g.manual_seed(seed)
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, generator=g)
+
+    va_u_t = torch.from_numpy(va_u).to(device)
+    va_v_t = torch.from_numpy(va_v).to(device)
+    va_f_t = torch.from_numpy(va_f).to(device)
+    va_y_t = torch.from_numpy(va_y).to(device)
+
+    train_params = [p for n, p in head.named_parameters() if n != "temperature"]
+    optimizer = torch.optim.AdamW(train_params, lr=lr, weight_decay=weight_decay)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-5)
+
+    best_score = -1.0
+    best_epoch = 0
+    best_state: Dict[str, torch.Tensor] = {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}
+    no_improve = 0
+    final_train_loss = 0.0
+
+    for epoch in range(1, epochs + 1):
+        head.train()
+        total_loss = 0.0
+        n_b = 0
+        for bu, bv, bf, by in train_loader:
+            bu, bv, bf, by = bu.to(device), bv.to(device), bf.to(device), by.to(device)
+            optimizer.zero_grad(set_to_none=True)
+            logits = head(bu, bv, bf, apply_temperature=False)
+            loss = F.cross_entropy(logits, by, weight=cls_w_t, label_smoothing=0.03)
+            if not torch.isfinite(loss):
+                raise RuntimeError(f"Non-finite Head 6 loss at epoch {epoch}: {loss.item()}")
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(train_params, max_norm=1.0)
+            optimizer.step()
+            total_loss += float(loss.item())
+            n_b += 1
+        scheduler.step()
+
+        head.eval()
+        with torch.inference_mode():
+            va_probs = torch.softmax(head(va_u_t, va_v_t, va_f_t, apply_temperature=False), dim=-1).cpu().numpy()
+        m_ep = _eval_polarity_split(va_probs, va_y, va_langs, threshold=0.55)
+        sel = 0.45 * m_ep["macro_f1"] + 0.30 * m_ep["en_binary_acc"] + 0.25 * m_ep["vi_binary_acc"]
+        if sel > best_score + 1e-4:
+            best_score = sel
+            best_epoch = epoch
+            best_state = {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}
+            final_train_loss = total_loss / max(n_b, 1)
+            no_improve = 0
+        else:
+            no_improve += 1
+            if no_improve >= patience:
+                break
+
+    head.load_state_dict(best_state)
+    head.eval()
+
+    # Temperature calibration on validation split via L-BFGS (use no_grad + clone so tensor works in autograd)
+    with torch.no_grad():
+        raw_val_logits = head(va_u_t, va_v_t, va_f_t, apply_temperature=False).detach().clone()
+        nll_before = float(F.cross_entropy(raw_val_logits, va_y_t).item())
+
+    head.temperature.data.fill_(1.0)
+    head.temperature.requires_grad_(True)
+    opt_cal = torch.optim.LBFGS([head.temperature], lr=0.2, max_iter=50)
+
+    def _closure() -> torch.Tensor:
+        opt_cal.zero_grad()
+        loss_c = F.cross_entropy(raw_val_logits / head.effective_temperature(), va_y_t)
+        loss_c.backward()
+        return loss_c
+
+    opt_cal.step(_closure)
+    head.temperature.requires_grad_(False)
+    for p in head.parameters():
+        p.requires_grad_(False)
+
+    with torch.inference_mode():
+        cal_logits = raw_val_logits / head.effective_temperature()
+        nll_after = float(F.cross_entropy(cal_logits, va_y_t).item())
+        cal_probs = torch.softmax(cal_logits, dim=-1).cpu().numpy()
+
+    # Select calibrated confidence threshold prioritizing high binary precision (>= 0.72) while keeping coverage
+    best_th = 0.60
+    best_th_obj = -1.0
+    for th in np.linspace(0.55, 0.85, 13):
+        m_th = _eval_polarity_split(cal_probs, va_y, va_langs, threshold=float(th))
+        obj = 0.75 * m_th["binary_precision_at_th"] + 0.25 * m_th["binary_coverage_at_th"]
+        if m_th["binary_coverage_at_th"] >= 0.35 and obj > best_th_obj:
+            best_th_obj = obj
+            best_th = float(round(float(th), 3))
+
+    model.polarity_threshold = best_th
+    final_m = _eval_polarity_split(cal_probs, va_y, va_langs, threshold=best_th)
+    return {
+        "best_epoch": best_epoch,
+        "train_samples": len(train_samples),
+        "train_samples_balanced": len(bal_train),
+        "val_samples": len(val_samples),
+        "final_train_loss": round(final_train_loss, 4),
+        "temperature": round(float(head.effective_temperature().item()), 4),
+        "val_nll_before_cal": round(nll_before, 4),
+        "val_nll_after_cal": round(nll_after, 4),
+        "polarity_threshold": best_th,
+        **final_m,
+    }
+
+
 def _aggregate_seed_metrics(runs: Sequence[Dict[str, Any]], keys: Sequence[str]) -> Dict[str, Dict[str, float]]:
     out: Dict[str, Dict[str, float]] = {}
     for k in keys:
@@ -1797,6 +2048,18 @@ def main() -> None:
     ap.add_argument("--vi-qa-dir", type=str, default="data/external_vi_qa")
     ap.add_argument("--ckpt-path", type=str, default="checkpoints/unified_zero_llm/heads.pt")
     ap.add_argument("--log-path", type=str, default=".research/heads_train_log.json")
+    ap.add_argument(
+        "--init-h1-h5-from",
+        type=str,
+        default="",
+        help="Optional v3 checkpoint path to freeze proven H1-H5 weights and train Head 6 (3 seeds) incrementally.",
+    )
+    ap.add_argument(
+        "--base-log-path",
+        type=str,
+        default="",
+        help="Optional v3 train log JSON to carry forward verified H1-H5 multi-seed metrics when using --init-h1-h5-from.",
+    )
     args = ap.parse_args()
 
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
@@ -1811,7 +2074,7 @@ def main() -> None:
         torch.cuda.reset_peak_memory_stats(device)
 
     print(
-        f"[Homegrown-AI-v3.0] Device={device} | Seeds={seeds} | max_length={args.max_length} | "
+        f"[Homegrown-AI-v4.0] Device={device} | Seeds={seeds} | max_length={args.max_length} | "
         f"doc_router_k={args.doc_router_k}"
     )
 
@@ -1843,6 +2106,8 @@ def main() -> None:
     ep_val: List[DocRouterEpisode] = ds["doc_router_val"]
     sp_train: List[SpanSample] = ds["spans_train"]
     sp_val: List[SpanSample] = ds["spans_val"]
+    pol_train: List[PolaritySample] = ds["polarity_train"]
+    pol_val: List[PolaritySample] = ds["polarity_val"]
 
     print(
         f"[Dataset] Zero-Leakage VERIFIED (overlap=0, sources={leakage_audit['benchmark_index']['sources_scanned_count']}) | "
@@ -1850,8 +2115,154 @@ def main() -> None:
         f"Head2 train={len(s_train)} val={len(s_val)} | "
         f"Head3 base train={len(p_train_base)} val={len(p_val_base)} | "
         f"Head4(K={args.doc_router_k}) ep train={len(ep_train)} val={len(ep_val)} | "
-        f"Head5 span train={len(sp_train)} val={len(sp_val)} ({time.perf_counter()-t_ds:.2f}s)"
+        f"Head5 span train={len(sp_train)} val={len(sp_val)} | "
+        f"Head6 polarity train={len(pol_train)} val={len(pol_val)} ({time.perf_counter()-t_ds:.2f}s)"
     )
+
+    # Fast incremental path: preserve proven H1-H5 weights and train Dual-Branch Head 6 across all seeds
+    if args.init_h1_h5_from:
+        base_ckpt_p = Path(args.init_h1_h5_from)
+        if not base_ckpt_p.is_absolute():
+            base_ckpt_p = REPO_ROOT / base_ckpt_p
+        base_model, base_meta = UnifiedZeroLLMHeads.load_checkpoint(base_ckpt_p, map_location=device)
+        base_model.eval()
+        for p in base_model.parameters():
+            p.requires_grad_(False)
+
+        t_enc = time.perf_counter()
+        encoder = get_homegrown_encoder(device=str(device))
+        encoder.ensure_loaded()
+        enc_info = encoder.info()
+        pol_texts = [t for s in (pol_train + pol_val) for t in (s.query, s.evidence)]
+        emb_table = RawEmbeddingTable.build(
+            encoder, pol_texts, batch_size=args.embed_batch_size, max_length=args.max_length
+        )
+        embed_sec = time.perf_counter() - t_enc
+        head1_vecs = emb_table.project_all_head1(base_model, device=device)
+
+        h6_runs: List[Dict[str, Any]] = []
+        best_h6_score = -1.0
+        best_h6_seed = seeds[0]
+        best_h6_state: Dict[str, torch.Tensor] = {}
+        best_h6_th = 0.60
+        best_h6_m: Dict[str, Any] = {}
+        h6_sec_total = 0.0
+
+        for seed in seeds:
+            set_deterministic_seed(seed)
+            base_model.polarity_head = UnifiedZeroLLMHeads().polarity_head.to(device)
+            t_h6 = time.perf_counter()
+            m6 = train_head6_polarity(
+                base_model,
+                pol_train,
+                pol_val,
+                emb_table,
+                head1_vecs,
+                device=device,
+                epochs=min(args.epochs, 40),
+                batch_size=64,
+                seed=seed,
+            )
+            h6_sec_total += time.perf_counter() - t_h6
+            h6_runs.append({"seed": seed, **m6})
+            sc6 = 0.45 * float(m6["macro_f1"]) + 0.35 * float(m6["en_binary_acc"]) + 0.20 * float(m6["vi_binary_acc"])
+            print(
+                f"[Inc-Head6 Seed {seed}] MacroF1={m6['macro_f1']} Acc={m6['accuracy']} "
+                f"BinAcc={m6['binary_acc']} (EN={m6['en_binary_acc']}, VI={m6['vi_binary_acc']}) "
+                f"Prec@th={m6['binary_precision_at_th']} Cov@th={m6['binary_coverage_at_th']} "
+                f"th={m6['polarity_threshold']} T={m6['temperature']}"
+            )
+            if sc6 > best_h6_score:
+                best_h6_score = sc6
+                best_h6_seed = seed
+                best_h6_state = {k: v.detach().cpu().clone() for k, v in base_model.polarity_head.state_dict().items()}
+                best_h6_th = float(base_model.polarity_threshold)
+                best_h6_m = m6
+
+        base_model.polarity_head.load_state_dict(best_h6_state)
+        base_model.polarity_threshold = best_h6_th
+        base_model.has_polarity_head = True
+        base_model.provenance["trained_heads"] = list(UnifiedZeroLLMHeads().provenance["trained_heads"])
+        base_model.eval()
+
+        head6_summary = _aggregate_seed_metrics(
+            h6_runs,
+            ["accuracy", "macro_f1", "binary_acc", "en_binary_acc", "vi_binary_acc", "binary_precision_at_th", "binary_coverage_at_th", "temperature", "polarity_threshold"],
+        )
+
+        base_log: Dict[str, Any] = {}
+        if args.base_log_path:
+            blp = Path(args.base_log_path)
+            if not blp.is_absolute():
+                blp = REPO_ROOT / blp
+            if blp.is_file():
+                base_log = json.loads(blp.read_text(encoding="utf-8"))
+
+        ckpt_path = REPO_ROOT / args.ckpt_path
+        total_params = sum(p.numel() for p in base_model.parameters())
+        extra_meta = dict(base_meta.get("extra_meta") or {})
+        extra_meta.update(
+            {
+                "format_version": 4,
+                "version": "v4.0",
+                "head6_selected_seed": best_h6_seed,
+                "head6_encoding": f"Head-1 projected (u, v) + extract_polarity_features(12-d) -> DualBranch PolarityHead(NO/YES/NEUTRAL)",
+                "total_head_params": total_params,
+                "leakage_audit": leakage_audit,
+            }
+        )
+        merged_metrics = dict(base_meta.get("metrics") or {})
+        merged_metrics["head6_polarity"] = best_h6_m
+        ms_sum = dict(merged_metrics.get("multi_seed_summary") or {})
+        ms_sum["head6_polarity"] = head6_summary
+        merged_metrics["multi_seed_summary"] = ms_sum
+        base_model.save_checkpoint(ckpt_path, metrics=merged_metrics, extra_meta=extra_meta)
+        ckpt_mb = ckpt_path.stat().st_size / (1024.0 * 1024.0)
+
+        reloaded, reload_meta = UnifiedZeroLLMHeads.load_checkpoint(ckpt_path, map_location=device)
+        assert reload_meta["format_version"] == 4 and reload_meta["has_polarity_head"] is True
+        with torch.inference_mode():
+            u_chk = torch.from_numpy(head1_vecs[:16]).to(device)
+            pol12 = torch.rand((16, 12), device=device)
+            assert torch.allclose(
+                base_model.score_polarity(u_chk, u_chk, pol12),
+                reloaded.score_polarity(u_chk, u_chk, pol12),
+                atol=1e-6,
+            )
+
+        log_payload = dict(base_log) if base_log else {}
+        log_payload["format_version"] = 4
+        log_payload["version"] = "v4.0"
+        log_payload["provenance"] = base_model.provenance
+        log_payload["leakage_audit"] = leakage_audit
+        log_payload["checkpoint"] = {
+            "path": str(args.ckpt_path),
+            "format_version": 4,
+            "size_mb": round(ckpt_mb, 3),
+            "total_params": total_params,
+            "selected_seed": int(base_log.get("checkpoint", {}).get("selected_seed", best_h6_seed)),
+            "head6_selected_seed": best_h6_seed,
+            "reload_verified": True,
+        }
+        ds_block = dict(log_payload.get("dataset") or {})
+        ds_block["head6_polarity_train"] = len(pol_train)
+        ds_block["head6_polarity_val"] = len(pol_val)
+        log_payload["dataset"] = ds_block
+        m_block = dict(log_payload.get("metrics") or {})
+        m_block["head6_polarity"] = best_h6_m
+        m_sum = dict(m_block.get("multi_seed_summary") or {})
+        m_sum["head6_polarity"] = head6_summary
+        m_block["multi_seed_summary"] = m_sum
+        m_block["head6_per_seed"] = h6_runs
+        log_payload["metrics"] = m_block
+        log_path = REPO_ROOT / args.log_path
+        log_path.write_text(json.dumps(log_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(
+            f"[DONE-INC] Saved {args.ckpt_path} ({ckpt_mb:.2f} MB, v4.0, H6 seed={best_h6_seed}) | "
+            f"Embed={embed_sec:.1f}s | H6={h6_sec_total:.1f}s"
+        )
+        print(f"[3-Seed Summary Head6] {json.dumps(head6_summary)}")
+        return
 
     # 2. Load frozen 100% homegrown Struct-HOPE + local_hash encoder & cache embeddings + token states ONCE
     t_enc = time.perf_counter()
@@ -1876,6 +2287,8 @@ def main() -> None:
             all_texts.extend(cand.texts)
     for sp_item in sp_train + sp_val:
         all_texts.append(sp_item.query)
+    for pol_item in pol_train + pol_val:
+        all_texts.extend((pol_item.query, pol_item.evidence))
 
     emb_table = RawEmbeddingTable.build(
         encoder, all_texts, batch_size=args.embed_batch_size, max_length=args.max_length
@@ -1910,13 +2323,13 @@ def main() -> None:
     best_seed: int = seeds[0]
     best_composite: float = -1.0
     best_metrics_pack: Dict[str, Any] = {}
-    timings = {"head1": 0.0, "head2": 0.0, "head3": 0.0, "head4": 0.0, "head5": 0.0}
+    timings = {"head1": 0.0, "head2": 0.0, "head3": 0.0, "head4": 0.0, "head5": 0.0, "head6": 0.0}
 
     for seed in seeds:
         set_deterministic_seed(seed)
         model = UnifiedZeroLLMHeads().to(device)
 
-        # Stage A: Train & freeze Head 1 v3 (Contrastive Projection 384 -> 768 -> 384)
+        # Stage A: Train & freeze Head 1 v4 (Contrastive Projection 384 -> 768 -> 384, EN+VI balanced)
         t_h1 = time.perf_counter()
         head1_m = train_head1_contrastive(
             model,
@@ -1924,7 +2337,7 @@ def main() -> None:
             c_val,
             emb_table,
             device=device,
-            epochs=min(args.epochs, 18),
+            epochs=min(args.epochs, 24),
             batch_size=max(args.batch_size, 128),
             seed=seed,
         )
@@ -2026,24 +2439,42 @@ def main() -> None:
         h5_sec = time.perf_counter() - t_h5
         timings["head5"] += h5_sec
 
+        # Stage F: Train Head 6 v4 (Polarity / Yes-No & Entailment Head, 1548 -> 256 -> 64 -> 3)
+        t_h6 = time.perf_counter()
+        head6_m = train_head6_polarity(
+            model,
+            pol_train,
+            pol_val,
+            emb_table,
+            head1_vecs,
+            device=device,
+            epochs=min(args.epochs, 35),
+            batch_size=64,
+            seed=seed,
+        )
+        h6_sec = time.perf_counter() - t_h6
+        timings["head6"] += h6_sec
+
         composite = (
-            0.20 * (0.5 * head1_m["vi_mrr_at_5"] + 0.5 * head1_m["en_mrr_at_5"])
-            + 0.15 * float(head2_m["macro_f1"])
-            + 0.25 * (
+            0.18 * (0.5 * head1_m["vi_mrr_at_5"] + 0.5 * head1_m["en_mrr_at_5"])
+            + 0.12 * float(head2_m["macro_f1"])
+            + 0.22 * (
                 0.35 * float(head3_m["relevance_f1"])
                 + 0.45 * float(head3_m["refusal_f1"])
                 + 0.20 * float(head3_m["sent_ans_acc1"])
             )
-            + 0.20 * (0.5 * float(head4_m["vi_top1_acc"]) + 0.5 * float(head4_m["en_top1_acc"]))
-            + 0.20 * (0.5 * float(head5_m["vi_f1"]) + 0.5 * float(head5_m["en_f1"]))
+            + 0.18 * (0.5 * float(head4_m["vi_top1_acc"]) + 0.5 * float(head4_m["en_top1_acc"]))
+            + 0.16 * (0.5 * float(head5_m["vi_f1"]) + 0.5 * float(head5_m["en_f1"]))
+            + 0.14 * (0.5 * float(head6_m["macro_f1"]) + 0.5 * float(head6_m["binary_acc"]))
         )
         print(
             f"[Seed {seed}] "
-            f"H1v3(VI MRR5={head1_m['vi_mrr_at_5']}, EN pos={head1_m['en_pos_cos']}/neg={head1_m['en_wrong_doc_cos']}/MRR5={head1_m['en_mrr_at_5']}) | "
+            f"H1v4(ep={head1_m['best_epoch']} VI MRR5={head1_m['vi_mrr_at_5']}, EN MRR5={head1_m['en_mrr_at_5']}) | "
             f"H2(MacroF1={head2_m['macro_f1']}) | "
-            f"H3v3(RelF1={head3_m['relevance_f1']}, RefF1={head3_m['refusal_f1']}, FAR={head3_m['far']}, FRR={head3_m['frr']}, OOS_FAR={head3_m.get('oos_hard_far')}, SentAcc1={head3_m['sent_ans_acc1']}[VI={head3_m['vi_sent_ans_acc1']},EN={head3_m['en_sent_ans_acc1']}]/MRR={head3_m['sent_ans_mrr']}, T=[{head3_m['temperature_rel']},{head3_m['temperature_ans']}], th={head3_m['refusal_threshold']}) | "
-            f"H4v3(K={args.doc_router_k} VI Top1={head4_m['vi_top1_acc']}/MRR={head4_m['vi_mrr']}, EN Top1={head4_m['en_top1_acc']}/Top3={head4_m['en_top3_recall']}/MRR={head4_m['en_mrr']}) | "
-            f"H5(EM={head5_m['val_em']}/F1={head5_m['val_f1']} [VI EM={head5_m['vi_em']}/F1={head5_m['vi_f1']}, EN EM={head5_m['en_em']}/F1={head5_m['en_f1']}], T={head5_m['temperature']}) | "
+            f"H3v3(RelF1={head3_m['relevance_f1']}, RefF1={head3_m['refusal_f1']}, OOS_FAR={head3_m.get('oos_hard_far')}, SentAcc1={head3_m['sent_ans_acc1']}) | "
+            f"H4v3(VI Top1={head4_m['vi_top1_acc']}, EN Top1={head4_m['en_top1_acc']}) | "
+            f"H5(EM={head5_m['val_em']}/F1={head5_m['val_f1']} [VI={head5_m['vi_f1']}, EN={head5_m['en_f1']}]) | "
+            f"H6v4(MacroF1={head6_m['macro_f1']}, BinAcc={head6_m['binary_acc']} [EN={head6_m['en_binary_acc']}, VI={head6_m['vi_binary_acc']}], th={head6_m['polarity_threshold']}, T={head6_m['temperature']}) | "
             f"comp={composite:.4f}"
         )
 
@@ -2057,12 +2488,14 @@ def main() -> None:
                     "head3": round(h3_sec, 2),
                     "head4": round(h4_sec, 2),
                     "head5": round(h5_sec, 2),
+                    "head6": round(h6_sec, 2),
                 },
                 "head1_contrastive": head1_m,
                 "head2_structure": head2_m,
                 "head3_sentence_refusal": head3_m,
                 "head4_doc_router": head4_m,
                 "head5_answer_span": head5_m,
+                "head6_polarity": head6_m,
             }
         )
         if composite > best_composite:
@@ -2075,6 +2508,7 @@ def main() -> None:
                 "head3_sentence_refusal": head3_m,
                 "head4_doc_router": head4_m,
                 "head5_answer_span": head5_m,
+                "head6_polarity": head6_m,
             }
 
     assert best_model is not None
@@ -2118,13 +2552,17 @@ def main() -> None:
         [r["head5_answer_span"] for r in per_seed_results],
         ["val_em", "val_f1", "vi_em", "vi_f1", "en_em", "en_f1", "temperature"],
     )
+    head6_summary = _aggregate_seed_metrics(
+        [r["head6_polarity"] for r in per_seed_results],
+        ["accuracy", "macro_f1", "binary_acc", "en_binary_acc", "vi_binary_acc", "binary_precision_at_th", "binary_coverage_at_th", "temperature", "polarity_threshold"],
+    )
 
-    # 4. Save best checkpoint (`format_version: 3`) & verify exact roundtrip reload across ALL 5 heads
+    # 4. Save best checkpoint (`format_version: 4`) & verify exact roundtrip reload across ALL 6 heads
     ckpt_path = REPO_ROOT / args.ckpt_path
     total_params = sum(p.numel() for p in best_model.parameters())
     extra_meta = {
-        "format_version": 3,
-        "version": "v3.0",
+        "format_version": 4,
+        "version": "v4.0",
         "seeds": seeds,
         "selected_seed": best_seed,
         "dataset_seed": args.dataset_seed,
@@ -2136,6 +2574,7 @@ def main() -> None:
         "head3_encoding": f"Head-1 projected encode_queries / encode_passages (max_length={args.max_length})",
         "head4_encoding": f"Head-1 projected (u, d_max, d_mean) + extract_doc_router_features(6-d), K={args.doc_router_k}",
         "head5_encoding": f"encode_token_hidden_states(max_length={args.max_length}, L2-norm per token) + Head-1 query_vec",
+        "head6_encoding": f"Head-1 projected (u, v) + extract_polarity_features(12-d) -> PolarityHead(NO/YES/NEUTRAL)",
         "total_head_params": total_params,
         "leakage_audit": leakage_audit,
     }
@@ -2150,16 +2589,18 @@ def main() -> None:
                 "head3_sentence_refusal": head3_summary,
                 "head4_doc_router": head4_summary,
                 "head5_answer_span": head5_summary,
+                "head6_polarity": head6_summary,
             },
         },
         extra_meta=extra_meta,
     )
     ckpt_mb = ckpt_path.stat().st_size / (1024.0 * 1024.0)
 
-    # Roundtrip reload verification across all 5 heads
+    # Roundtrip reload verification across all 6 heads
     reloaded, reload_meta = UnifiedZeroLLMHeads.load_checkpoint(ckpt_path, map_location=device)
-    assert reload_meta["format_version"] == 3
+    assert reload_meta["format_version"] == 4
     assert reload_meta["has_answer_span_head"] is True
+    assert reload_meta["has_polarity_head"] is True
     best_model.eval()
     with torch.inference_mode():
         x_chk = torch.from_numpy(h2_val_emb[:16]).to(device)
@@ -2177,6 +2618,9 @@ def main() -> None:
         m_tok = torch.from_numpy(tok_table.mask_u8[:16]).to(device=device, dtype=torch.float32)
         s1_a, e1_a = best_model.predict_answer_span(h_tok, m_tok, z1)
         s2_a, e2_a = reloaded.predict_answer_span(h_tok, m_tok, z2)
+        pol12 = torch.rand((16, 12), device=device)
+        p1 = best_model.score_polarity(z1, z1, pol12)
+        p2 = reloaded.score_polarity(z2, z2, pol12)
         if not (
             torch.allclose(z1, z2, atol=1e-6)
             and torch.allclose(c1, c2, atol=1e-6)
@@ -2184,6 +2628,7 @@ def main() -> None:
             and torch.allclose(d1, d2, atol=1e-6)
             and torch.allclose(s1_a, s2_a, atol=1e-6)
             and torch.allclose(e1_a, e2_a, atol=1e-6)
+            and torch.allclose(p1, p2, atol=1e-6)
         ):
             raise RuntimeError("Checkpoint reload verification failed!")
 
@@ -2195,8 +2640,8 @@ def main() -> None:
     wall_sec = round(time.perf_counter() - t0, 2)
 
     log_payload: Dict[str, Any] = {
-        "format_version": 3,
-        "version": "v3.0",
+        "format_version": 4,
+        "version": "v4.0",
         "provenance": best_model.provenance,
         "leakage_audit": leakage_audit,
         "hardware": {
@@ -2211,7 +2656,7 @@ def main() -> None:
         "backbone_info": enc_info,
         "checkpoint": {
             "path": str(args.ckpt_path),
-            "format_version": 3,
+            "format_version": 4,
             "size_mb": round(ckpt_mb, 3),
             "total_params": total_params,
             "selected_seed": best_seed,
@@ -2246,6 +2691,8 @@ def main() -> None:
             "head4_episodes_val": len(ep_val),
             "head5_spans_train": len(sp_train),
             "head5_spans_val": len(sp_val),
+            "head6_polarity_train": len(pol_train),
+            "head6_polarity_val": len(pol_val),
         },
         "metrics": {
             "selected_seed": best_seed,
@@ -2257,6 +2704,7 @@ def main() -> None:
                 "head3_sentence_refusal": head3_summary,
                 "head4_doc_router": head4_summary,
                 "head5_answer_span": head5_summary,
+                "head6_polarity": head6_summary,
             },
             "per_seed": per_seed_results,
         },
@@ -2266,7 +2714,7 @@ def main() -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text(json.dumps(log_payload, indent=2, ensure_ascii=False), encoding="utf-8")
     print(
-        f"[DONE] Saved {args.ckpt_path} ({ckpt_mb:.2f} MB, v3.0, seed={best_seed}) & {args.log_path} | "
+        f"[DONE] Saved {args.ckpt_path} ({ckpt_mb:.2f} MB, v4.0, seed={best_seed}) & {args.log_path} | "
         f"Peak VRAM={peak_vram_mb} MB | Total={wall_sec}s"
     )
     print(f"[3-Seed Summary Head1] {json.dumps(head1_summary)}")
@@ -2274,6 +2722,7 @@ def main() -> None:
     print(f"[3-Seed Summary Head3] {json.dumps(head3_summary)}")
     print(f"[3-Seed Summary Head4] {json.dumps(head4_summary)}")
     print(f"[3-Seed Summary Head5] {json.dumps(head5_summary)}")
+    print(f"[3-Seed Summary Head6] {json.dumps(head6_summary)}")
 
 
 if __name__ == "__main__":

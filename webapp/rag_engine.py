@@ -2849,12 +2849,14 @@ class DocumentRAGEngine:
         h1_active = False
         h4_active = False
         h5_active = False
+        h6_active = False
         try:
             from src.unified_encoder.runtime import UnifiedEncoderRuntime
 
             h1_active = UnifiedEncoderRuntime.is_head1_enabled()
             h4_active = UnifiedEncoderRuntime.is_head4_enabled()
             h5_active = UnifiedEncoderRuntime.is_head5_enabled()
+            h6_active = UnifiedEncoderRuntime.is_head6_enabled()
         except Exception:
             pass
         doc_router_top1 = None
@@ -2887,8 +2889,11 @@ class DocumentRAGEngine:
             "head1_contrastive_active": h1_active,
             "head4_doc_router_active": h4_active,
             "head5_answer_span_active": h5_active,
+            "head6_polarity_active": h6_active,
             "extracted_span": str(synth_tel.get("extracted_span") or ""),
             "span_confidence": float(synth_tel.get("span_confidence") or 0.0),
+            "polarity_label": str(synth_tel.get("polarity_label") or ""),
+            "polarity_confidence": float(synth_tel.get("polarity_confidence") or 0.0),
             "domain_tag": top_doc_domain,
             "version_tags": top_doc_versions,
             "doc_router_top1_prob": doc_router_top1,

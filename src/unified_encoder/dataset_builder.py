@@ -113,6 +113,16 @@ class SpanSample:
     lang: str = "vi"  # "vi" or "en"
 
 
+@dataclass
+class PolaritySample:
+    query: str
+    evidence: str
+    label: int  # 0=NO, 1=YES, 2=NEUTRAL
+    doc_id: str
+    split: str
+    lang: str = "en"  # "vi" or "en"
+
+
 def _nfc(text: str) -> str:
     s = unicodedata.normalize("NFC", text or "")
     s = re.sub(r"[ \t\u00a0]+", " ", s)
@@ -2254,6 +2264,7 @@ def audit_zero_leakage(
     doc_ids: Sequence[str],
     titles: Sequence[str],
     spans: Sequence[SpanSample] = (),
+    polarity: Sequence[PolaritySample] = (),
     sft_filter_stats: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Any]:
     """Programmatically verify ZERO overlap against all 4 benchmark files and assert overlap == 0."""
@@ -2311,6 +2322,9 @@ def audit_zero_leakage(
     for sp_item in spans:
         _check_q(sp_item.query)
         _check_p(sp_item.context)
+    for pol_item in polarity:
+        _check_q(pol_item.query)
+        _check_p(pol_item.evidence)
 
     total_overlap = q_overlaps + d_overlaps + t_overlaps + p_overlaps
     report = {
@@ -2432,6 +2446,7 @@ def _load_sft_en_corpus(
         "pairs_by_split": {"train": [], "val": []},
         "contrastive_by_split": {"train": [], "val": []},
         "spans_by_split": {"train": [], "val": []},
+        "polarity_by_split": {"train": [], "val": []},
         "docs_by_split": {"train": [], "val": []},
         "doc_ids_by_split": {"train": set(), "val": set()},
         "titles_by_split": {"train": set(), "val": set()},
@@ -2555,6 +2570,12 @@ def _load_sft_en_corpus(
     rng.shuffle(refusal_candidates)
     qa_selected = qa_candidates[:max_qa_docs]
     refusal_selected = refusal_candidates[:max_refusal_docs]
+    # Preserve extra Yes/No QA docs solely for Head 6 polarity (without altering Head 1-5's qa_selected distribution)
+    selected_ids = {c["doc_id"] for c in qa_selected}
+    extra_yesno_qa = [
+        c for c in qa_candidates
+        if c["doc_id"] not in selected_ids and _norm_key(c["answer"]) in ("yes", "no")
+    ]
 
     # Group strictly by normalized [H1] title so identical H1 docs stay in the exact same split
     h1_groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -2600,6 +2621,7 @@ def _load_sft_en_corpus(
     pairs_by_split: Dict[str, List[PairSample]] = {"train": [], "val": []}
     contrastive_by_split: Dict[str, List[ContrastiveSample]] = {"train": [], "val": []}
     spans_by_split: Dict[str, List[SpanSample]] = {"train": [], "val": []}
+    polarity_by_split: Dict[str, List[PolaritySample]] = {"train": [], "val": []}
 
     for sp in ("train", "val"):
         sp_docs = docs_by_split[sp]
@@ -2838,6 +2860,71 @@ def _load_sft_en_corpus(
                                 )
                                 break
 
+                # 7. Head 6 (v4.0) Polarity (Yes/No & Entailment) Samples from real multi-hop Yes/No QA
+                if ans_norm in ("yes", "no"):
+                    sup_indices: List[int] = []
+                    for si_u in list(d["ans_idxs"]) + list(d["hop_idxs"]):
+                        if si_u not in sup_indices:
+                            sup_indices.append(si_u)
+                    ev_blocks: List[str] = []
+                    for si_u in sup_indices[:3]:
+                        h2_u, para_u = secs[si_u]
+                        ev_blocks.append(f"{h2_u}: {para_u[:340]}")
+                    ev_joined = "\n".join(ev_blocks).strip()
+                    if len(ev_joined) >= 40 and _row_overlaps_benchmark(
+                        question=q, titles=[], doc_id=did, passages=[ev_joined], excl=excl
+                    ) is None:
+                        pol_lbl = 1 if ans_norm == "yes" else 0
+                        polarity_by_split[sp].append(
+                            PolaritySample(
+                                query=q,
+                                evidence=ev_joined,
+                                label=pol_lbl,
+                                doc_id=did,
+                                split=sp,
+                                lang="en",
+                            )
+                        )
+                        # Paired NEUTRAL (insufficient/wrong-doc) example for calibrated abstention
+                        neu_ev = ""
+                        if d["neg_idxs"]:
+                            h2_n, para_n = secs[d["neg_idxs"][0]]
+                            neu_ev = f"{h2_n}: {para_n[:360]}"
+                        else:
+                            neu_ev = _pick_cross_doc_neg()[:400]
+                        if len(neu_ev) >= 40 and _row_overlaps_benchmark(
+                            question=q, titles=[], doc_id=did, passages=[neu_ev], excl=excl
+                        ) is None:
+                            polarity_by_split[sp].append(
+                                PolaritySample(
+                                    query=q,
+                                    evidence=neu_ev,
+                                    label=2,
+                                    doc_id=did,
+                                    split=sp,
+                                    lang="en",
+                                )
+                            )
+                        # Partial-evidence NEUTRAL example: only 1 of the 2 comparison entities + distractor
+                        # Teaches Head 6 NEVER to guess YES/NO when one entity is missing from retrieved chunks!
+                        if len(sup_indices) >= 2 and d["neg_idxs"]:
+                            h2_one, para_one = secs[sup_indices[0]]
+                            h2_d, para_d = secs[d["neg_idxs"][0]]
+                            partial_ev = f"{h2_one}: {para_one[:320]}\n{h2_d}: {para_d[:260]}"
+                            if _row_overlaps_benchmark(
+                                question=q, titles=[], doc_id=did, passages=[partial_ev], excl=excl
+                            ) is None:
+                                polarity_by_split[sp].append(
+                                    PolaritySample(
+                                        query=q,
+                                        evidence=partial_ev,
+                                        label=2,
+                                        doc_id=did,
+                                        split=sp,
+                                        lang="en",
+                                    )
+                                )
+
                 # 6. Head 5 (v3.0) Extractive Sub-Span Sample from exact verbatim answer substring
                 ans_raw = d["answer"].strip()
                 if ans_norm not in ("yes", "no") and 2 <= len(ans_raw) <= 120:
@@ -2900,15 +2987,197 @@ def _load_sft_en_corpus(
                         )
                     )
 
+    # Also harvest extra Yes/No QA docs strictly for Head 6 polarity with watertight bidirectional H1/H2 disjointness
+    train_h1_titles: Set[str] = {x["h1_norm"] for x in docs_by_split["train"]}
+    train_h2_titles: Set[str] = {
+        _norm_key(h2) for x in docs_by_split["train"] for h2, _ in x["sections"]
+    } | train_h1_titles
+    extra_yes_pool = [c for c in extra_yesno_qa if _norm_key(c["answer"]) == "yes"]
+    extra_no_pool = [c for c in extra_yesno_qa if _norm_key(c["answer"]) == "no"]
+    for cls_pool in (extra_yes_pool, extra_no_pool):
+        n_val_cls = max(1, int(round(len(cls_pool) * val_ratio))) if len(cls_pool) >= 6 else 0
+        val_added_cls = 0
+        for d in cls_pool:
+            item_h2s = {_norm_key(h2) for h2, _ in d["sections"]} | {d["h1_norm"]}
+            hits_val = bool(item_h2s & val_h2_titles)
+            hits_train = bool(item_h2s & train_h2_titles)
+            if hits_val and hits_train:
+                filter_stats["dropped_cross_split_h2_leak"] += 1
+                continue
+            if hits_val:
+                sp = "val"
+                val_h1_set.add(d["h1_norm"])
+                val_h2_titles.update(item_h2s)
+            elif hits_train:
+                sp = "train"
+                train_h2_titles.update(item_h2s)
+            elif val_added_cls < n_val_cls:
+                sp = "val"
+                val_added_cls += 1
+                val_h1_set.add(d["h1_norm"])
+                val_h2_titles.update(item_h2s)
+            else:
+                sp = "train"
+                train_h2_titles.update(item_h2s)
+            q = d["question"]
+            did = d["doc_id"]
+            secs = d["sections"]
+            ans_norm = _norm_key(d["answer"])
+            sup_indices: List[int] = []
+            for si_u in list(d["ans_idxs"]) + list(d["hop_idxs"]):
+                if si_u not in sup_indices:
+                    sup_indices.append(si_u)
+            ev_blocks = [f"{secs[si_u][0]}: {secs[si_u][1][:340]}" for si_u in sup_indices[:3]]
+            ev_joined = "\n".join(ev_blocks).strip()
+            if len(ev_joined) < 40:
+                continue
+            if _row_overlaps_benchmark(question=q, titles=[], doc_id=did, passages=[ev_joined], excl=excl) is not None:
+                continue
+            doc_ids_by_split[sp].add(did)
+            titles_by_split[sp].add(d["h1"])
+            polarity_by_split[sp].append(
+                PolaritySample(q, ev_joined, 1 if ans_norm == "yes" else 0, did, sp, "en")
+            )
+            if d["neg_idxs"]:
+                h2_n, para_n = secs[d["neg_idxs"][0]]
+                neu_ev = f"{h2_n}: {para_n[:360]}"
+                if len(neu_ev) >= 40 and _row_overlaps_benchmark(question=q, titles=[], doc_id=did, passages=[neu_ev], excl=excl) is None:
+                    polarity_by_split[sp].append(PolaritySample(q, neu_ev, 2, did, sp, "en"))
+                if len(sup_indices) >= 2:
+                    h2_one, para_one = secs[sup_indices[0]]
+                    partial_ev = f"{h2_one}: {para_one[:320]}\n{h2_n}: {para_n[:260]}"
+                    if _row_overlaps_benchmark(question=q, titles=[], doc_id=did, passages=[partial_ev], excl=excl) is None:
+                        polarity_by_split[sp].append(PolaritySample(q, partial_ev, 2, did, sp, "en"))
+
     return {
         "pairs_by_split": pairs_by_split,
         "contrastive_by_split": contrastive_by_split,
         "spans_by_split": spans_by_split,
+        "polarity_by_split": polarity_by_split,
         "docs_by_split": docs_by_split,
         "doc_ids_by_split": doc_ids_by_split,
         "titles_by_split": titles_by_split,
         "filter_stats": filter_stats,
     }
+
+
+_VI_FACT_CLAUSE_RE = re.compile(
+    r"^([A-ZÀ-Ỹ0-9][^,.;:\n]{3,55}?)\s+(là|gồm|bao gồm|sử dụng|hỗ trợ|đạt|cho phép|quy định|tích hợp|chạy)\s+([^.;!\n]{8,110})",
+)
+_VI_NEG_CLAUSE_RE = re.compile(
+    r"^([A-ZÀ-Ỹ0-9][^,.;:\n]{3,55}?)\s+(không|chưa|không được|không sử dụng|không hỗ trợ|không cần|cấm)\s+([^.;!\n]{8,100})",
+)
+
+
+def _build_vi_polarity_samples(
+    passages_by_split: Dict[str, List[Tuple[str, str]]],
+    excl: Dict[str, Any],
+    rng: random.Random,
+    *,
+    max_per_split: Dict[str, int] = None,
+) -> Dict[str, List[PolaritySample]]:
+    """
+    Construct grounded, zero-leakage Vietnamese Yes/No/Neutral polarity samples strictly from
+    each split's own non-benchmark Vietnamese passages (`passages_by_split`).
+    """
+    if max_per_split is None:
+        max_per_split = {"train": 240, "val": 72}
+    out: Dict[str, List[PolaritySample]] = {"train": [], "val": []}
+
+    for sp in ("train", "val"):
+        pool = list(passages_by_split.get(sp) or [])
+        if not pool:
+            continue
+        rng.shuffle(pool)
+        yes_items: List[PolaritySample] = []
+        no_items: List[PolaritySample] = []
+        neu_items: List[PolaritySample] = []
+        seen_q: Set[str] = set()
+        per_class_cap = max(12, max_per_split.get(sp, 60) // 3)
+
+        # Collect factual clauses and explicit negation clauses from split's own passages
+        pos_clauses: List[Tuple[str, str, str, str, str]] = []
+        for did, para in pool:
+            sents = [s.strip() for s in _SENT_SPLIT_RE.split(para) if 25 <= len(s.strip()) <= 280]
+            for sent in sents:
+                m_neg = _VI_NEG_CLAUSE_RE.match(sent)
+                if m_neg and len(no_items) < per_class_cap:
+                    subj, _neg_w, pred = m_neg.group(1).strip(), m_neg.group(2).strip(), m_neg.group(3).strip()
+                    q_no = _nfc(f"{subj} có {pred} không?")
+                    qn = _norm_key(q_no)
+                    if qn not in seen_q and _row_overlaps_benchmark(
+                        question=q_no, titles=[], doc_id=did, passages=[sent], excl=excl
+                    ) is None:
+                        seen_q.add(qn)
+                        no_items.append(PolaritySample(q_no, sent, 0, did, sp, "vi"))
+                    continue
+
+                m_pos = _VI_FACT_CLAUSE_RE.match(sent)
+                if m_pos:
+                    subj, verb, pred = m_pos.group(1).strip(), m_pos.group(2).strip(), m_pos.group(3).strip()
+                    if any(nw in pred.lower().split() for nw in ("không", "chưa", "cấm")):
+                        continue
+                    pos_clauses.append((did, sent, subj, verb, pred))
+
+        rng.shuffle(pos_clauses)
+        for idx_c, (did, sent, subj, verb, pred) in enumerate(pos_clauses):
+            if len(yes_items) < per_class_cap:
+                q_yes = _nfc(f"Có phải {subj} {verb} {pred} không?") if idx_c % 2 == 0 else _nfc(f"{subj} có {verb} {pred} không?")
+                qn = _norm_key(q_yes)
+                if qn not in seen_q and _row_overlaps_benchmark(
+                    question=q_yes, titles=[], doc_id=did, passages=[sent], excl=excl
+                ) is None:
+                    seen_q.add(qn)
+                    yes_items.append(PolaritySample(q_yes, sent, 1, did, sp, "vi"))
+
+                    # Paired NEUTRAL example using a different doc in the SAME split
+                    if len(neu_items) < per_class_cap:
+                        other_docs = [p_txt for o_did, p_txt in pool if o_did != did and len(p_txt) >= 40]
+                        if other_docs:
+                            dist_txt = rng.choice(other_docs)[:360]
+                            if _row_overlaps_benchmark(
+                                question=q_yes, titles=[], doc_id=did, passages=[dist_txt], excl=excl
+                            ) is None:
+                                neu_items.append(PolaritySample(q_yes, dist_txt, 2, did, sp, "vi"))
+
+            # Build contradiction NO sample via numeric/attribute swap or 2-entity mismatch
+            if len(no_items) < per_class_cap:
+                # 1) Numeric contradiction inside same sentence
+                nums = re.findall(r"\b\d+(?:[.,]\d+)?\b", pred)
+                if nums:
+                    orig_n = nums[0]
+                    try:
+                        val_f = float(orig_n.replace(",", "."))
+                        fake_n = str(int(val_f * 2 + 7)) if orig_n.isdigit() else f"{val_f + 13.5:.1f}"
+                    except ValueError:
+                        fake_n = "999"
+                    wrong_pred = pred.replace(orig_n, fake_n, 1)
+                    q_cno = _nfc(f"{subj} có {verb} {wrong_pred} không?")
+                    qn = _norm_key(q_cno)
+                    if qn not in seen_q and _row_overlaps_benchmark(
+                        question=q_cno, titles=[], doc_id=did, passages=[sent], excl=excl
+                    ) is None:
+                        seen_q.add(qn)
+                        no_items.append(PolaritySample(q_cno, sent, 0, did, sp, "vi"))
+                        continue
+
+                # 2) 2-entity compare contradiction ("A và B có cùng <pred_A> không?")
+                if idx_c + 1 < len(pos_clauses):
+                    did2, sent2, subj2, _v2, pred2 = pos_clauses[idx_c + 1]
+                    if _norm_key(subj2) != _norm_key(subj) and _norm_key(pred2) != _norm_key(pred):
+                        q_cmp = _nfc(f"{subj} và {subj2} có đều {verb} {pred} không?")
+                        ev_cmp = f"{sent}\n{sent2}"
+                        qn = _norm_key(q_cmp)
+                        if qn not in seen_q and _row_overlaps_benchmark(
+                            question=q_cmp, titles=[], doc_id=did, passages=[ev_cmp], excl=excl
+                        ) is None:
+                            seen_q.add(qn)
+                            no_items.append(PolaritySample(q_cmp, ev_cmp, 0, did, sp, "vi"))
+
+        combined = yes_items + no_items + neu_items
+        rng.shuffle(combined)
+        out[sp] = combined
+    return out
 
 
 def _build_doc_router_episodes_for_pool(
@@ -3193,6 +3462,11 @@ def build_datasets(
         pairs_by_split[sp].extend(vi_sent_pairs_by_split[sp])
 
     # 4. Leak-free EN corpus parsed from `data/struct_hope_bin/sft_train.jsonl`
+    polarity_by_split: Dict[str, List[PolaritySample]] = {"train": [], "val": []}
+    vi_pol = _build_vi_polarity_samples(passages_by_split, excl, rng)
+    for sp in ("train", "val"):
+        polarity_by_split[sp].extend(vi_pol[sp])
+
     sft_filter_stats: Dict[str, int] = {}
     if include_sft_en:
         sft_en = _load_sft_en_corpus(
@@ -3208,6 +3482,7 @@ def build_datasets(
             pairs_by_split[sp].extend(sft_en["pairs_by_split"][sp])
             contrastive_by_split[sp].extend(sft_en["contrastive_by_split"][sp])
             spans_by_split[sp].extend(sft_en["spans_by_split"][sp])
+            polarity_by_split[sp].extend(sft_en["polarity_by_split"][sp])
             doc_ids_by_split[sp].update(sft_en["doc_ids_by_split"][sp])
             all_titles_checked.update(sft_en["titles_by_split"][sp])
 
@@ -3253,17 +3528,19 @@ def build_datasets(
     val_struct_norm = {normalize_vi_ascii(s.text) for s in struct_by_split["val"]}
     struct_by_split["train"] = _dedup_struct(struct_by_split["train"], val_struct_norm)
 
-    # Deduplicate cross-split exact normalized queries across Head 1, Head 3, Head 4, Head 5
+    # Deduplicate cross-split exact normalized queries across Head 1, Head 3, Head 4, Head 5, Head 6
     val_q_norm = (
         {_norm_key(p.query) for p in pairs_by_split["val"]}
         | {_norm_key(c.query) for c in contrastive_by_split["val"]}
         | {_norm_key(ep.query) for ep in doc_router_by_split["val"]}
         | {_norm_key(sp_item.query) for sp_item in spans_by_split["val"]}
+        | {_norm_key(pol_item.query) for pol_item in polarity_by_split["val"]}
     )
     pairs_by_split["train"] = [p for p in pairs_by_split["train"] if _norm_key(p.query) not in val_q_norm]
     contrastive_by_split["train"] = [c for c in contrastive_by_split["train"] if _norm_key(c.query) not in val_q_norm]
     doc_router_by_split["train"] = [ep for ep in doc_router_by_split["train"] if _norm_key(ep.query) not in val_q_norm]
     spans_by_split["train"] = [sp_item for sp_item in spans_by_split["train"] if _norm_key(sp_item.query) not in val_q_norm]
+    polarity_by_split["train"] = [pol_item for pol_item in polarity_by_split["train"] if _norm_key(pol_item.query) not in val_q_norm]
 
     oos_by_split = {
         "train": [_nfc(q) for q in OOS_QUERIES_TRAIN],
@@ -3277,6 +3554,7 @@ def build_datasets(
         contrastive=contrastive_by_split["train"] + contrastive_by_split["val"],
         episodes=doc_router_by_split["train"] + doc_router_by_split["val"],
         spans=spans_by_split["train"] + spans_by_split["val"],
+        polarity=polarity_by_split["train"] + polarity_by_split["val"],
         oos_queries=oos_by_split["train"] + oos_by_split["val"],
         doc_ids=sorted(doc_ids_by_split["train"] | doc_ids_by_split["val"]),
         titles=sorted(all_titles_checked),
@@ -3294,6 +3572,8 @@ def build_datasets(
         "doc_router_val": doc_router_by_split["val"],
         "spans_train": spans_by_split["train"],
         "spans_val": spans_by_split["val"],
+        "polarity_train": polarity_by_split["train"],
+        "polarity_val": polarity_by_split["val"],
         "passages_by_split": passages_by_split,
         "oos_queries_by_split": oos_by_split,
         "doc_ids_by_split": {

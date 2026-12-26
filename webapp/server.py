@@ -51,6 +51,7 @@ if (WORKSPACE_ROOT / "checkpoints" / "unified_zero_llm" / "heads.pt").is_file():
     os.environ.setdefault("USE_HEAD3_RERANK_REFUSAL", "1")
     os.environ.setdefault("USE_HEAD4_DOC_ROUTER", "1")
     os.environ.setdefault("USE_HEAD5_SPAN", "1")
+    os.environ.setdefault("USE_HEAD6_POLARITY", "1")
 
 app = FastAPI(title="Nested Learning Document Q&A Chatbot", version="1.0.0")
 app.add_middleware(
@@ -83,6 +84,7 @@ async def _on_startup() -> None:
         UnifiedEncoderRuntime.is_head1_enabled()
         UnifiedEncoderRuntime.is_head4_enabled()
         UnifiedEncoderRuntime.is_head5_enabled()
+        UnifiedEncoderRuntime.is_head6_enabled()
     except Exception:
         pass
     try:
@@ -335,9 +337,11 @@ def health() -> Dict[str, Any]:
         "head3_rerank_refusal_active": False,
         "head4_doc_router_active": False,
         "head5_answer_span_active": False,
+        "head6_polarity_active": False,
     }
     try:
         from src.unified_encoder.runtime import UnifiedEncoderRuntime
+        from webapp.evidence_verifier import get_head3_telemetry
 
         heads_info = {
             "head1_contrastive_active": UnifiedEncoderRuntime.is_head1_enabled(),
@@ -345,6 +349,8 @@ def health() -> Dict[str, Any]:
             "head3_rerank_refusal_active": UnifiedEncoderRuntime.is_head3_enabled(),
             "head4_doc_router_active": UnifiedEncoderRuntime.is_head4_enabled(),
             "head5_answer_span_active": UnifiedEncoderRuntime.is_head5_enabled(),
+            "head6_polarity_active": UnifiedEncoderRuntime.is_head6_enabled(),
+            "head3_telemetry": get_head3_telemetry(),
         }
     except Exception:
         pass

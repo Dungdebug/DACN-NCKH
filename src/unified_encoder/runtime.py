@@ -151,6 +151,13 @@ class UnifiedEncoderRuntime:
         return cls._checkpoint_has_head("answer_span_head.", checkpoint_path)
 
     @classmethod
+    def is_head6_enabled(cls, checkpoint_path: Optional[Union[str, Path]] = None) -> bool:
+        raw = os.environ.get("USE_HEAD6_POLARITY", "1").strip().lower()
+        if raw in ("0", "false", "no", "off"):
+            return False
+        return cls._checkpoint_has_head("polarity_head.", checkpoint_path)
+
+    @classmethod
     def get_instance(
         cls,
         checkpoint_path: Optional[Union[str, Path]] = None,
@@ -470,6 +477,43 @@ class UnifiedEncoderRuntime:
         )
         return span, float(conf)
 
+    def predict_polarity(
+        self,
+        query: str,
+        evidence: str,
+    ) -> Tuple[str, float, Dict[str, float]]:
+        """
+        Predict calibrated Yes/No/Neutral polarity for `(query, evidence)` using trained
+        Head 6 (`PolarityHead`).
+
+        Returns `(label, confidence, {"NO": p0, "YES": p1, "NEUTRAL": p2})`.
+        """
+        from src.unified_encoder.model import POLARITY_LABELS, extract_polarity_features
+
+        empty_probs = {"NO": 0.0, "YES": 0.0, "NEUTRAL": 1.0}
+        if not (query or "").strip() or not (evidence or "").strip():
+            return "NEUTRAL", 1.0, empty_probs
+        if not getattr(self.heads, "has_polarity_head", False):
+            return "NEUTRAL", 0.0, empty_probs
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self.predict_polarity, query, evidence)
+
+        q_vec = self.encoder.encode_query(query, max_length=self.max_length)
+        ev_vecs = self._encode_passages_cached([evidence[:1800]])
+        ev_vec = ev_vecs[0]
+        cos_val = float(np.dot(q_vec, ev_vec))
+        pol_feats = extract_polarity_features(query, evidence[:1800], cos_val)
+
+        with self._infer_lock, torch.inference_mode():
+            u_t = torch.from_numpy(q_vec).to(device=self.device, dtype=torch.float32).unsqueeze(0)
+            v_t = torch.from_numpy(ev_vec).to(device=self.device, dtype=torch.float32).unsqueeze(0)
+            f_t = torch.tensor([pol_feats], device=self.device, dtype=torch.float32)
+            probs = self.heads.score_polarity(u_t, v_t, f_t, apply_temperature=True)[0].detach().cpu().tolist()
+
+        prob_map = {lbl: round(float(p), 4) for lbl, p in zip(POLARITY_LABELS, probs)}
+        best_i = int(np.argmax(probs))
+        return POLARITY_LABELS[best_i], float(probs[best_i]), prob_map
+
 
 def is_head1_enabled() -> bool:
     """Module-level convenience helper for Head 1 Contrastive Projection toggle."""
@@ -494,3 +538,8 @@ def is_head4_enabled() -> bool:
 def is_head5_enabled(checkpoint_path: Optional[Union[str, Path]] = None) -> bool:
     """Module-level convenience helper for Head 5 AnswerSpanHead toggle."""
     return UnifiedEncoderRuntime.is_head5_enabled(checkpoint_path=checkpoint_path)
+
+
+def is_head6_enabled(checkpoint_path: Optional[Union[str, Path]] = None) -> bool:
+    """Module-level convenience helper for Head 6 PolarityHead toggle."""
+    return UnifiedEncoderRuntime.is_head6_enabled(checkpoint_path=checkpoint_path)

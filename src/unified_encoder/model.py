@@ -41,6 +41,7 @@ EMBED_DIM: int = 384
 LAYOUT_FEATURE_DIM: int = 12
 PAIR_LEXICAL_FEATURE_DIM: int = 4
 DOC_ROUTER_LEX_DIM: int = 6
+POLARITY_FEATURE_DIM: int = 12
 
 STRUCTURE_LABELS: List[str] = [
     "CHAPTER",
@@ -54,6 +55,11 @@ STRUCTURE_LABEL_TO_ID: Dict[str, int] = {lbl: idx for idx, lbl in enumerate(STRU
 STRUCTURE_ID_TO_LABEL: Dict[int, str] = {idx: lbl for idx, lbl in enumerate(STRUCTURE_LABELS)}
 NUM_STRUCTURE_LABELS: int = len(STRUCTURE_LABELS)
 
+POLARITY_LABELS: List[str] = ["NO", "YES", "NEUTRAL"]
+POLARITY_LABEL_TO_ID: Dict[str, int] = {lbl: idx for idx, lbl in enumerate(POLARITY_LABELS)}
+POLARITY_ID_TO_LABEL: Dict[int, str] = {idx: lbl for idx, lbl in enumerate(POLARITY_LABELS)}
+NUM_POLARITY_LABELS: int = len(POLARITY_LABELS)
+
 DEFAULT_PROVENANCE: Dict[str, Any] = {
     "backbone": "struct_hope_sft/best.pt (from-scratch 15.16M) + embed_text_local",
     "backbone_frozen": True,
@@ -66,6 +72,7 @@ DEFAULT_PROVENANCE: Dict[str, Any] = {
         "sentence_refusal_gate",
         "doc_router",
         "answer_span_extractor",
+        "polarity_yesno_entailment",
     ],
 }
 
@@ -383,6 +390,368 @@ def extract_doc_router_features(
         float(heading_exact_hit),
         float(bm25_norm),
         float(bm25_margin_vs_top1),
+    ]
+
+
+_POL_COMPARE_RE = re.compile(
+    r"\b(?:both|same|identical|cả\s+hai|ca\s+hai|cùng|cung|giống\s+nhau|giong\s+nhau|đều|deu)\b",
+    re.IGNORECASE,
+)
+_POL_NEG_Q_RE = re.compile(
+    r"\b(?:not|never|neither|without|cannot|can't|isn't|aren't|wasn't|weren't|didn't|doesn't|don't|"
+    r"khong\s+phai|chua|cam|ngoai\s+tru|khac\s+nhau)\b",
+    re.IGNORECASE,
+)
+_POL_NEG_CTX_RE = re.compile(
+    r"\b(?:not|never|no|none|neither|nor|without|cannot|can't|isn't|aren't|wasn't|weren't|didn't|"
+    r"doesn't|don't|failed|unable|unlike|instead|however|although|whereas|different|differ|"
+    r"khong|chua|cam|khong\s+duoc|khong\s+phai|khac\s+voi|trai\s+nguoc|ngoai\s+tru)\b",
+    re.IGNORECASE,
+)
+_POL_EN_BOTH_PREFIX_RE = re.compile(
+    r"^(?:are|were|do|did|does|is|was|have|has|can|could|would)\s+both\s+(.+?)\s+and\s+(.+?)\s+(.+)$",
+    re.IGNORECASE,
+)
+_POL_EN_BOTH_ENT_RE = re.compile(
+    r"^(?:are|were|do|did|does|is|was|have|has|can|could|would)\s+(?:both\s+)?(.+?)\s+and\s+(.+?)\s+"
+    r"(?:both|all|of\s+the\s+same|in\s+the\s+same|from\s+the\s+same|the\s+same|located|born|based|"
+    r"founded|created|written|directed|released|published|members|part|types|kinds|forms|genres|nationalit)",
+    re.IGNORECASE,
+)
+_POL_VI_BOTH_ENT_RE = re.compile(
+    r"^(?:liệu\s+|có\s+phải\s+|cả\s+hai\s+)?(.+?)\s+và\s+(.+?)\s+(?:có\s+|đều\s+|cùng\s+)",
+    re.IGNORECASE,
+)
+_POL_STOP_PRED = _VI_EN_STOPWORDS | frozenset(
+    {
+        "both", "same", "all", "type", "kind", "form", "based", "located", "born",
+        "yes", "no", "true", "false", "phai", "khong", "dung", "sai", "cung", "deu",
+        "ca", "hai", "lieu", "co", "giong", "nhau", "tai", "lieu", "quy", "dinh",
+    }
+)
+_POL_NATIONALITIES = frozenset(
+    {
+        "american", "british", "english", "scottish", "welsh", "irish", "french", "german",
+        "italian", "spanish", "russian", "chinese", "japanese", "korean", "indian", "canadian",
+        "australian", "mexican", "brazilian", "dutch", "swedish", "norwegian", "danish", "polish",
+        "greek", "turkish", "vietnamese", "thai", "indonesian", "filipino", "austrian", "swiss",
+        "belgian", "portuguese", "argentine", "chilean", "colombian", "cuban", "egyptian", "iranian",
+        "israeli", "pakistani", "ukrainian", "czech", "hungarian", "romanian", "finnish", "nz",
+        "united", "states", "kingdom", "england", "scotland", "france", "germany", "italy", "spain",
+        "russia", "china", "japan", "korea", "india", "canada", "australia", "vietnam", "usa", "uk",
+    }
+)
+_POL_ENTITY_ROLES = frozenset(
+    {
+        "singer", "singers", "musician", "musicians", "actor", "actors", "actress", "actresses",
+        "writer", "writers", "author", "authors", "novelist", "poet", "poets", "director", "directors",
+        "politician", "politicians", "statesman", "president", "minister", "footballer", "player",
+        "players", "athlete", "painter", "artist", "scientist", "physicist", "chemist", "mathematician",
+        "magazine", "magazines", "newspaper", "newspapers", "film", "films", "movie", "movies",
+        "band", "bands", "album", "song", "novel", "book", "company", "companies", "university",
+        "city", "town", "village", "river", "mountain", "species", "genus", "plant", "plants",
+        "animal", "bird", "fish", "insect", "mammal", "rock", "pop", "jazz", "classical", "hip",
+        "comedy", "drama", "horror", "thriller", "documentary", "animation", "fantasy", "sci",
+    }
+)
+
+
+def _split_polarity_entities(query: str) -> Tuple[List[str], str]:
+    """
+    Extract comparison entities `(ent_a, ent_b)` and predicate text from Yes/No queries.
+    Purely general EN/VI linguistic parsing with zero dataset-specific rules.
+    """
+    q = (query or "").strip().rstrip("?.! ").strip()
+    m_en = _POL_EN_BOTH_ENT_RE.search(q)
+    if m_en:
+        ent_a = m_en.group(1).strip(" ,\"'")
+        ent_b = m_en.group(2).strip(" ,\"'")
+        pred_start = m_en.end(2)
+        pred = q[pred_start:].strip()
+        if len(ent_a) >= 2 and len(ent_b) >= 2:
+            return [ent_a, ent_b], pred
+
+    # Handle "Are both <Entity A> and <Entity B> <predicate>?" (e.g., "Are both X and Y genera?")
+    m_both_pre = _POL_EN_BOTH_PREFIX_RE.match(q)
+    if m_both_pre:
+        ent_a = m_both_pre.group(1).strip(" ,\"'")
+        rest_b_and_pred = f"{m_both_pre.group(2)} {m_both_pre.group(3)}".strip()
+        # Split entity B (capitalized proper noun phrase) from trailing lowercase predicate
+        toks_r = rest_b_and_pred.split()
+        split_i = 1
+        while split_i < len(toks_r):
+            w = toks_r[split_i]
+            if w[0].isupper() or (w.lower() in ("of", "the", "de", "la", "van", "von", "st.") and split_i + 1 < len(toks_r) and toks_r[split_i + 1][0].isupper()):
+                split_i += 1
+            else:
+                break
+        ent_b = " ".join(toks_r[:split_i]).strip(" ,\"'")
+        pred = " ".join(toks_r[split_i:]).strip()
+        if len(ent_a) >= 2 and len(ent_b) >= 2 and pred:
+            return [ent_a, ent_b], pred
+
+    m_vi = _POL_VI_BOTH_ENT_RE.search(q)
+    if m_vi:
+        ent_a = m_vi.group(1).strip(" ,\"'")
+        ent_b = m_vi.group(2).strip(" ,\"'")
+        pred = q[m_vi.end(2):].strip()
+        if len(ent_a) >= 2 and len(ent_b) >= 2:
+            return [ent_a, ent_b], pred
+
+    if _POL_COMPARE_RE.search(q):
+        m_and = re.search(r"\s+(?:and|và)\s+", q, flags=re.IGNORECASE)
+        if m_and:
+            left = re.sub(
+                r"^(?:are|were|do|did|does|is|was|have|has|both|có\s+phải|cả\s+hai)\s+",
+                "",
+                q[: m_and.start()].strip(),
+                flags=re.IGNORECASE,
+            ).strip()
+            right_raw = q[m_and.end():].strip()
+            m_cue = _POL_COMPARE_RE.search(right_raw)
+            if m_cue and m_cue.start() >= 2:
+                ent_b = right_raw[: m_cue.start()].strip(" ,\"'")
+                pred = right_raw[m_cue.start():].strip()
+                if len(left) >= 2 and len(ent_b) >= 2:
+                    return [left, ent_b], pred
+
+    return [], q
+
+
+def _entity_local_window(
+    evidence: str,
+    entity: str,
+    *,
+    other_entity: str = "",
+    window_chars: int = 380,
+) -> str:
+    """
+    Return the local sentence/section window belonging to `entity` inside `evidence`,
+    stopping before or excluding sentences dominated by `other_entity` so Entity A and
+    Entity B attributes never bleed into each other.
+    """
+    ev_norm = normalize_vi_ascii(evidence)
+    ent_toks = [t for t in _tokenize_vi(entity) if t not in _VI_EN_STOPWORDS and len(t) >= 2]
+    if not ent_toks:
+        return ""
+    ent_set = set(ent_toks)
+    other_toks = [t for t in _tokenize_vi(other_entity) if t not in _VI_EN_STOPWORDS and len(t) >= 2]
+    other_set = set(other_toks) - ent_set
+
+    segs = [s.strip() for s in re.split(r"(?:\n+|(?<=[.!?])\s+)", ev_norm) if s.strip()]
+    if not segs:
+        return ""
+
+    ent_phrase = " ".join(ent_toks)
+    other_phrase = " ".join(other_toks) if other_toks else ""
+    # Distinctive tokens unique to `entity` (so "Elko Regional Airport" does NOT false-match "Pensacola International Airport")
+    distinct_ent = ent_set - set(other_toks)
+    distinct_other = set(other_toks) - ent_set
+
+    matched_segs: List[Tuple[float, int, str]] = []
+    for idx_s, seg in enumerate(segs):
+        s_toks = set(_tokenize_vi(seg))
+        if ent_phrase in seg:
+            cov = 1.0
+        else:
+            raw_cov = len(ent_set & s_toks) / max(len(ent_set), 1)
+            # Require at least 1 distinctive token when both entities share generic nouns (e.g., "airport", "university")
+            if distinct_ent and not (distinct_ent & s_toks):
+                continue
+            cov = raw_cov
+        if cov < 0.50:
+            continue
+        other_cov = (
+            1.0
+            if (other_phrase and other_phrase in seg)
+            else (len(distinct_other & s_toks) / max(len(distinct_other), 1) if distinct_other else 0.0)
+        )
+        # Prefer sentences specifically about `entity` rather than `other_entity`
+        if other_cov >= 0.75 and cov < other_cov:
+            continue
+        matched_segs.append((cov - 0.35 * other_cov, idx_s, seg))
+
+    if not matched_segs:
+        return ""
+
+    matched_segs.sort(key=lambda x: (x[0], -x[1]), reverse=True)
+    _, best_idx, best_seg = matched_segs[0]
+    chosen = [best_seg]
+    # Include immediate continuation sentence only if it does NOT switch to `other_entity`
+    if best_idx + 1 < len(segs):
+        nxt = segs[best_idx + 1]
+        nxt_toks = set(_tokenize_vi(nxt))
+        nxt_other = (
+            1.0
+            if (other_phrase and other_phrase in nxt)
+            else (len(other_set & nxt_toks) / max(len(other_set), 1) if other_set else 0.0)
+        )
+        if nxt_other < 0.50:
+            chosen.append(nxt)
+    return " ".join(chosen)[: window_chars + 120]
+
+
+def _token_match_soft(pred_tok: str, ctx_toks: Set[str]) -> bool:
+    """Match exact token or singular/plural stem (e.g., singers <-> singer, writers <-> writer)."""
+    if pred_tok in ctx_toks:
+        return True
+    if len(pred_tok) >= 4:
+        if pred_tok.endswith("ies") and (pred_tok[:-3] + "y") in ctx_toks:
+            return True
+        if pred_tok.endswith("es") and pred_tok[:-2] in ctx_toks:
+            return True
+        if pred_tok.endswith("s") and pred_tok[:-1] in ctx_toks:
+            return True
+        if (pred_tok + "s") in ctx_toks or (pred_tok + "es") in ctx_toks:
+            return True
+    return False
+
+
+def extract_polarity_features(
+    query: str,
+    evidence: str,
+    cosine_sim: float = 0.0,
+) -> List[float]:
+    """
+    Extract 12 deterministic, language-general polarity/entailment features for Head 6 (`PolarityHead`).
+    Covers both single-entity factual verification (VI/EN) and 2-entity comparison Yes/No queries.
+    """
+    q_norm = normalize_vi_ascii(query)
+    ev_norm = normalize_vi_ascii(evidence)
+    q_toks = _tokenize_vi(query)
+    ev_toks = _tokenize_vi(evidence)
+    ev_set = set(ev_toks)
+
+    is_compare_both = 1.0 if _POL_COMPARE_RE.search(query or "") else 0.0
+    has_neg_q = 1.0 if _POL_NEG_Q_RE.search(q_norm) else 0.0
+    has_neg_ctx = 1.0 if _POL_NEG_CTX_RE.search(ev_norm) else 0.0
+
+    entities, pred_text = _split_polarity_entities(query)
+    ent_all_toks: Set[str] = set()
+    for ent in entities:
+        ent_all_toks.update(_tokenize_vi(ent))
+
+    pred_toks = [
+        t for t in _tokenize_vi(pred_text)
+        if t not in _POL_STOP_PRED and t not in ent_all_toks and len(t) >= 2
+    ]
+    if not pred_toks:
+        pred_toks = [
+            t for t in q_toks
+            if t not in _POL_STOP_PRED and t not in ent_all_toks and len(t) >= 2
+        ]
+    pred_set = set(pred_toks)
+
+    pred_hits = sum(1 for t in pred_set if _token_match_soft(t, ev_set))
+    pred_cov = float(pred_hits) / float(max(len(pred_set), 1)) if pred_set else 0.0
+
+    neg_near_pred = 0.0
+    if pred_set and ev_toks:
+        neg_positions = [
+            i for i, tok in enumerate(ev_toks)
+            if tok in {
+                "not", "never", "no", "none", "neither", "nor", "without", "cannot",
+                "unlike", "instead", "different", "khong", "chua", "cam", "khac", "ngoai",
+            }
+        ]
+        if neg_positions:
+            for i, tok in enumerate(ev_toks):
+                if any(_token_match_soft(pt, {tok}) for pt in pred_set):
+                    if any(abs(i - np_idx) <= 6 for np_idx in neg_positions):
+                        neg_near_pred = 1.0
+                        break
+
+    entity_cov = 0.0
+    min_ent_pred_cov = pred_cov
+    max_ent_pred_cov = pred_cov
+    ent_pred_gap = 0.0
+    shared_attr_jaccard = 0.0
+    conflict_attr_signal = 0.0
+
+    if len(entities) >= 2:
+        win_a = _entity_local_window(evidence, entities[0], other_entity=entities[1])
+        win_b = _entity_local_window(evidence, entities[1], other_entity=entities[0])
+        found = int(bool(win_a)) + int(bool(win_b))
+        entity_cov = float(found) / 2.0
+
+        toks_a = set(_tokenize_vi(win_a))
+        toks_b = set(_tokenize_vi(win_b))
+        if pred_set:
+            cov_a = sum(1 for t in pred_set if _token_match_soft(t, toks_a)) / float(len(pred_set)) if win_a else 0.0
+            cov_b = sum(1 for t in pred_set if _token_match_soft(t, toks_b)) / float(len(pred_set)) if win_b else 0.0
+            min_ent_pred_cov = min(cov_a, cov_b)
+            max_ent_pred_cov = max(cov_a, cov_b)
+            ent_pred_gap = max_ent_pred_cov - min_ent_pred_cov
+        else:
+            min_ent_pred_cov = entity_cov
+            max_ent_pred_cov = entity_cov
+
+        if win_a and win_b:
+            desc_a = toks_a - _POL_STOP_PRED - ent_all_toks
+            desc_b = toks_b - _POL_STOP_PRED - ent_all_toks
+            union_d = desc_a | desc_b
+            shared_attr_jaccard = float(len(desc_a & desc_b)) / float(max(len(union_d), 1))
+
+            nat_a = toks_a & _POL_NATIONALITIES
+            nat_b = toks_b & _POL_NATIONALITIES
+            role_a = toks_a & _POL_ENTITY_ROLES
+            role_b = toks_b & _POL_ENTITY_ROLES
+            yrs_a = {t for t in toks_a if len(t) == 4 and t.isdigit() and t[:2] in ("18", "19", "20")}
+            yrs_b = {t for t in toks_b if len(t) == 4 and t.isdigit() and t[:2] in ("18", "19", "20")}
+            # Preceding-modifier comparison for "same <noun>" queries (e.g., "prefecture level city" vs "county level city")
+            same_noun_conflict = False
+            if re.search(r"\b(?:same|identical|cung|giong)\b", q_norm):
+                mod_a_set: Set[str] = set()
+                mod_b_set: Set[str] = set()
+                a_seq = _tokenize_vi(win_a)
+                b_seq = _tokenize_vi(win_b)
+                for pt in pred_set:
+                    for idx_t, tk in enumerate(a_seq):
+                        if idx_t > 0 and _token_match_soft(pt, {tk}):
+                            prev_tk = a_seq[idx_t - 1]
+                            if prev_tk not in _POL_STOP_PRED and prev_tk not in ent_all_toks and prev_tk not in pred_set:
+                                mod_a_set.add(prev_tk)
+                    for idx_t, tk in enumerate(b_seq):
+                        if idx_t > 0 and _token_match_soft(pt, {tk}):
+                            prev_tk = b_seq[idx_t - 1]
+                            if prev_tk not in _POL_STOP_PRED and prev_tk not in ent_all_toks and prev_tk not in pred_set:
+                                mod_b_set.add(prev_tk)
+                if mod_a_set and mod_b_set and not (mod_a_set & mod_b_set):
+                    same_noun_conflict = True
+                    min_ent_pred_cov = min(min_ent_pred_cov, 0.25)
+                    ent_pred_gap = max(ent_pred_gap, 0.75)
+
+            if (
+                same_noun_conflict
+                or (nat_a and nat_b and not (nat_a & nat_b) and any(k in q_norm for k in ("same", "national", "country", "from", "american", "british", "english", "french", "german", "chinese", "vietnamese")))
+                or (role_a and role_b and not (role_a & role_b))
+                or (yrs_a and yrs_b and not (yrs_a & yrs_b) and any(k in q_norm for k in ("year", "born", "nam", "same")))
+            ):
+                conflict_attr_signal = 1.0
+    else:
+        q_nums = {t for t in q_toks if any(ch.isdigit() for ch in t)}
+        ev_nums = {t for t in ev_toks if any(ch.isdigit() for ch in t)}
+        if q_nums:
+            entity_cov = float(len(q_nums & ev_nums)) / float(len(q_nums))
+            if ev_nums and not (q_nums & ev_nums):
+                conflict_attr_signal = 1.0
+        else:
+            entity_cov = pred_cov
+
+    cos_clamped = float(max(-1.0, min(1.0, float(cosine_sim))))
+    return [
+        float(is_compare_both),
+        float(has_neg_q),
+        float(has_neg_ctx),
+        float(neg_near_pred),
+        float(pred_cov),
+        float(entity_cov),
+        float(min_ent_pred_cov),
+        float(max_ent_pred_cov),
+        float(ent_pred_gap),
+        float(shared_attr_jaccard),
+        float(conflict_attr_signal),
+        float(cos_clamped),
     ]
 
 
@@ -853,14 +1222,108 @@ def decode_answer_span_from_logits(
     return span, conf, int(best_s), int(best_e)
 
 
+class PolarityHead(nn.Module):
+    """
+    Head 6 (`PolarityHead`): Dual-Branch Homegrown Yes/No & Entailment Verification Head.
+
+    Prevents the 1536-d semantic interaction from drowning out the 12-d structural polarity signals:
+      - Semantic branch: `[u, v, |u - v|, u * v]` (`1536 -> 128 -> 32`, Dropout 0.30)
+      - Polarity-feature branch: `pol_12` (`12 -> 64 -> 32`, LayerNorm + GELU)
+      - Fusion classifier: `[sem_32, pol_32]` (`64 -> 32 -> 3` logits for `[NO, YES, NEUTRAL]`)
+    with validation-calibrated scalar temperature scaling.
+    """
+
+    def __init__(
+        self,
+        embed_dim: int = EMBED_DIM,
+        polarity_feat_dim: int = POLARITY_FEATURE_DIM,
+        hidden_dim: int = 128,
+        bottleneck_dim: int = 32,
+        num_classes: int = NUM_POLARITY_LABELS,
+        dropout: float = 0.25,
+    ) -> None:
+        super().__init__()
+        self.embed_dim = int(embed_dim)
+        self.polarity_feat_dim = int(polarity_feat_dim)
+        self.hidden_dim = int(hidden_dim)
+        self.bottleneck_dim = int(bottleneck_dim)
+        self.num_classes = int(num_classes)
+        self.sem_in_dim = 4 * self.embed_dim
+
+        self.sem_branch = nn.Sequential(
+            nn.LayerNorm(self.sem_in_dim),
+            nn.Linear(self.sem_in_dim, self.hidden_dim),
+            nn.GELU(),
+            nn.Dropout(min(0.45, float(dropout) + 0.10)),
+            nn.Linear(self.hidden_dim, self.bottleneck_dim),
+            nn.LayerNorm(self.bottleneck_dim),
+            nn.GELU(),
+        )
+        self.feat_branch = nn.Sequential(
+            nn.LayerNorm(self.polarity_feat_dim),
+            nn.Linear(self.polarity_feat_dim, 64),
+            nn.GELU(),
+            nn.Dropout(float(dropout) * 0.5),
+            nn.Linear(64, self.bottleneck_dim),
+            nn.LayerNorm(self.bottleneck_dim),
+            nn.GELU(),
+        )
+        self.fusion = nn.Sequential(
+            nn.Linear(self.bottleneck_dim * 2, self.bottleneck_dim),
+            nn.GELU(),
+            nn.Dropout(float(dropout) * 0.5),
+            nn.Linear(self.bottleneck_dim, self.num_classes),
+        )
+        # Wide&Deep direct residual path from 12-d structural polarity features so strong
+        # contradiction / entity-gap signals are never drowned out by high-dim embeddings
+        self.feat_skip = nn.Linear(self.polarity_feat_dim, self.num_classes)
+        self.temperature = nn.Parameter(torch.ones(1, dtype=torch.float32))
+
+    def effective_temperature(self) -> torch.Tensor:
+        return self.temperature.clamp(min=0.25, max=10.0)
+
+    def forward(
+        self,
+        u: torch.Tensor,
+        v: torch.Tensor,
+        pol_feats: torch.Tensor,
+        *,
+        apply_temperature: bool = True,
+    ) -> torch.Tensor:
+        if u.ndim != 2 or v.ndim != 2 or u.shape != v.shape:
+            raise ValueError(f"Expected matching [B, {self.embed_dim}] tensors, got {tuple(u.shape)} vs {tuple(v.shape)}")
+        if pol_feats.ndim != 2 or pol_feats.shape[0] != u.shape[0] or pol_feats.shape[1] != self.polarity_feat_dim:
+            raise ValueError(
+                f"Expected pol_feats shape [{u.shape[0]}, {self.polarity_feat_dim}], got {tuple(pol_feats.shape)}"
+            )
+        sem_in = torch.cat([u, v, torch.abs(u - v), u * v], dim=-1)
+        h_sem = self.sem_branch(sem_in)
+        h_feat = self.feat_branch(pol_feats)
+        logits = self.fusion(torch.cat([h_sem, h_feat], dim=-1)) + self.feat_skip(pol_feats)
+        if apply_temperature:
+            logits = logits / self.effective_temperature()
+        return logits
+
+    def predict_proba(
+        self,
+        u: torch.Tensor,
+        v: torch.Tensor,
+        pol_feats: torch.Tensor,
+        *,
+        apply_temperature: bool = True,
+    ) -> torch.Tensor:
+        return torch.softmax(self.forward(u, v, pol_feats, apply_temperature=apply_temperature), dim=-1)
+
+
 class UnifiedZeroLLMHeads(nn.Module):
     """
-    Container module packaging all 5 Homegrown AI v3.0 trained heads:
-      - Head 1 v3: `ContrastiveProjectionHead` (384 -> 768 -> 384)
+    Container module packaging all 6 Homegrown AI v4.0 trained heads:
+      - Head 1 v4: `ContrastiveProjectionHead` (384 -> 768 -> 384)
       - Head 2:    `StructureClassifierHead` (396 -> 128 -> 6)
       - Head 3 v3: `SentenceRefusalHead` (1540 -> 384 -> 96 -> 2)
       - Head 4 v3: `DocRouterHead` (1160 -> 256 -> 64 -> 1)
       - Head 5:    `AnswerSpanHead` (1536 -> 256 -> ResConv1d(3) -> 2)
+      - Head 6 v4: `PolarityHead` (1548 -> 256 -> 64 -> 3: NO / YES / NEUTRAL)
     along with calibrated thresholds, label maps, config, and strict provenance metadata.
     """
 
@@ -871,6 +1334,7 @@ class UnifiedZeroLLMHeads(nn.Module):
         layout_dim: int = LAYOUT_FEATURE_DIM,
         lex_dim: int = PAIR_LEXICAL_FEATURE_DIM,
         doc_lex_dim: int = DOC_ROUTER_LEX_DIM,
+        polarity_feat_dim: int = POLARITY_FEATURE_DIM,
         contrastive_hidden_dim: int = 768,
         contrastive_dropout: float = 0.10,
         structure_hidden_dim: int = 128,
@@ -883,8 +1347,12 @@ class UnifiedZeroLLMHeads(nn.Module):
         doc_router_dropout: float = 0.15,
         answer_span_hidden_dim: int = 256,
         answer_span_dropout: float = 0.15,
+        polarity_hidden_dim: int = 128,
+        polarity_bottleneck_dim: int = 32,
+        polarity_dropout: float = 0.25,
         relevance_threshold: float = 0.5,
         refusal_threshold: float = 0.5,
+        polarity_threshold: float = 0.55,
         provenance: Optional[Dict[str, Any]] = None,
     ) -> None:
         super().__init__()
@@ -893,6 +1361,7 @@ class UnifiedZeroLLMHeads(nn.Module):
             "layout_dim": int(layout_dim),
             "lex_dim": int(lex_dim),
             "doc_lex_dim": int(doc_lex_dim),
+            "polarity_feat_dim": int(polarity_feat_dim),
             "contrastive_hidden_dim": int(contrastive_hidden_dim),
             "contrastive_dropout": float(contrastive_dropout),
             "structure_hidden_dim": int(structure_hidden_dim),
@@ -905,6 +1374,9 @@ class UnifiedZeroLLMHeads(nn.Module):
             "doc_router_dropout": float(doc_router_dropout),
             "answer_span_hidden_dim": int(answer_span_hidden_dim),
             "answer_span_dropout": float(answer_span_dropout),
+            "polarity_hidden_dim": int(polarity_hidden_dim),
+            "polarity_bottleneck_dim": int(polarity_bottleneck_dim),
+            "polarity_dropout": float(polarity_dropout),
         }
         self.contrastive_head = ContrastiveProjectionHead(
             embed_dim=embed_dim,
@@ -937,14 +1409,25 @@ class UnifiedZeroLLMHeads(nn.Module):
             hidden_dim=answer_span_hidden_dim,
             dropout=answer_span_dropout,
         )
+        self.polarity_head = PolarityHead(
+            embed_dim=embed_dim,
+            polarity_feat_dim=polarity_feat_dim,
+            hidden_dim=polarity_hidden_dim,
+            bottleneck_dim=polarity_bottleneck_dim,
+            num_classes=NUM_POLARITY_LABELS,
+            dropout=polarity_dropout,
+        )
         self.has_contrastive_head: bool = True
         self.has_doc_router_head: bool = True
         self.has_answer_span_head: bool = True
+        self.has_polarity_head: bool = True
         self.relevance_threshold: float = float(relevance_threshold)
         self.refusal_threshold: float = float(refusal_threshold)
+        self.polarity_threshold: float = float(polarity_threshold)
         self.structure_labels: List[str] = list(STRUCTURE_LABELS)
         self.label_to_id: Dict[str, int] = dict(STRUCTURE_LABEL_TO_ID)
         self.id_to_label: Dict[int, str] = dict(STRUCTURE_ID_TO_LABEL)
+        self.polarity_labels: List[str] = list(POLARITY_LABELS)
         self.provenance: Dict[str, Any] = dict(DEFAULT_PROVENANCE)
         if provenance:
             self.provenance.update(provenance)
@@ -1002,6 +1485,19 @@ class UnifiedZeroLLMHeads(nn.Module):
             apply_temperature=apply_temperature,
         )
 
+    def score_polarity(
+        self,
+        u: torch.Tensor,
+        v: torch.Tensor,
+        pol_feats: torch.Tensor,
+        *,
+        apply_temperature: bool = True,
+    ) -> torch.Tensor:
+        """Predict `[B, 3]` calibrated `[P(NO), P(YES), P(NEUTRAL)]` polarity probabilities."""
+        return self.polarity_head.predict_proba(
+            u, v, pol_feats, apply_temperature=apply_temperature
+        )
+
     def save_checkpoint(
         self,
         path: Union[str, Path],
@@ -1016,22 +1512,26 @@ class UnifiedZeroLLMHeads(nn.Module):
         t_ans = float(temps[1]) if len(temps) > 1 else t_rel
         t_doc = float(self.doc_router_head.effective_temperature().item())
         t_span = float(self.answer_span_head.effective_temperature().item())
+        t_pol = float(self.polarity_head.effective_temperature().item())
         payload: Dict[str, Any] = {
-            "format_version": 3,
+            "format_version": 4,
             "config": dict(self.config),
             "thresholds": {
                 "relevance_threshold": float(self.relevance_threshold),
                 "refusal_threshold": float(self.refusal_threshold),
+                "polarity_threshold": float(self.polarity_threshold),
                 "temperature": [t_rel, t_ans],
                 "temperature_rel": t_rel,
                 "temperature_ans": t_ans,
                 "doc_router_temperature": t_doc,
                 "answer_span_temperature": t_span,
+                "polarity_temperature": t_pol,
             },
             "label_maps": {
                 "structure_labels": list(self.structure_labels),
                 "label_to_id": dict(self.label_to_id),
                 "id_to_label": {str(k): v for k, v in self.id_to_label.items()},
+                "polarity_labels": list(self.polarity_labels),
             },
             "provenance": dict(self.provenance),
             "state_dict": {k: v.detach().cpu() for k, v in self.state_dict().items()},
@@ -1059,6 +1559,7 @@ class UnifiedZeroLLMHeads(nn.Module):
             layout_dim=cfg["layout_dim"],
             lex_dim=cfg["lex_dim"],
             doc_lex_dim=cfg.get("doc_lex_dim", DOC_ROUTER_LEX_DIM),
+            polarity_feat_dim=cfg.get("polarity_feat_dim", POLARITY_FEATURE_DIM),
             contrastive_hidden_dim=cfg.get("contrastive_hidden_dim", 512),
             contrastive_dropout=cfg.get("contrastive_dropout", 0.10),
             structure_hidden_dim=cfg["structure_hidden_dim"],
@@ -1071,12 +1572,16 @@ class UnifiedZeroLLMHeads(nn.Module):
             doc_router_dropout=cfg.get("doc_router_dropout", 0.15),
             answer_span_hidden_dim=cfg.get("answer_span_hidden_dim", 256),
             answer_span_dropout=cfg.get("answer_span_dropout", 0.15),
+            polarity_hidden_dim=cfg.get("polarity_hidden_dim", 128),
+            polarity_bottleneck_dim=cfg.get("polarity_bottleneck_dim", 32),
+            polarity_dropout=cfg.get("polarity_dropout", 0.25),
             relevance_threshold=thresholds.get("relevance_threshold", 0.5),
             refusal_threshold=thresholds.get("refusal_threshold", 0.5),
+            polarity_threshold=thresholds.get("polarity_threshold", 0.55),
             provenance=payload.get("provenance"),
         )
         sd = dict(payload["state_dict"])
-        # Backward compatibility: v1 scalar temperature (1,) -> v2/v3 per-head temperature (2,)
+        # Backward compatibility: v1 scalar temperature (1,) -> v2/v3/v4 per-head temperature (2,)
         t_key = "sentence_refusal_head.temperature"
         if t_key in sd and isinstance(sd[t_key], torch.Tensor) and sd[t_key].numel() == 1:
             sd[t_key] = sd[t_key].reshape(1).repeat(2)
@@ -1084,11 +1589,13 @@ class UnifiedZeroLLMHeads(nn.Module):
         has_c = any(k.startswith("contrastive_head.") for k in sd)
         has_d = any(k.startswith("doc_router_head.") for k in sd)
         has_s = any(k.startswith("answer_span_head.") for k in sd)
+        has_p = any(k.startswith("polarity_head.") for k in sd)
         model.has_contrastive_head = has_c
         model.has_doc_router_head = has_d
         model.has_answer_span_head = has_s
+        model.has_polarity_head = has_p
 
-        if fmt_ver >= 3 and has_c and has_d and has_s:
+        if fmt_ver >= 4 and has_c and has_d and has_s and has_p:
             model.load_state_dict(sd, strict=True)
         else:
             model.load_state_dict(sd, strict=False)
@@ -1100,6 +1607,7 @@ class UnifiedZeroLLMHeads(nn.Module):
             "has_contrastive_head": has_c,
             "has_doc_router_head": has_d,
             "has_answer_span_head": has_s,
+            "has_polarity_head": has_p,
             "thresholds": thresholds,
             "label_maps": payload.get("label_maps", {}),
             "provenance": payload.get("provenance", {}),

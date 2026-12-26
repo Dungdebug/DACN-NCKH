@@ -37,13 +37,14 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
     args = parser.parse_args()
 
-    # Enable 100% homegrown Struct-HOPE + 5 Unified Heads (H1-H5) for live web UI while respecting explicit env overrides
+    # Enable 100% homegrown Struct-HOPE + 6 Unified Heads (H1-H6) for live web UI while respecting explicit env overrides
     os.environ.setdefault("EMBED_BACKEND", "struct_hope")
     os.environ.setdefault("USE_HEAD1_CONTRASTIVE", "1")
     os.environ.setdefault("USE_HEAD2_STRUCTURE", "1")
     os.environ.setdefault("USE_HEAD3_RERANK_REFUSAL", "1")
     os.environ.setdefault("USE_HEAD4_DOC_ROUTER", "1")
     os.environ.setdefault("USE_HEAD5_SPAN", "1")
+    os.environ.setdefault("USE_HEAD6_POLARITY", "1")
 
     if _is_port_in_use(args.host, args.port):
         print(

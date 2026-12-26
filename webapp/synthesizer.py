@@ -59,6 +59,95 @@ def _get_head5_runtime() -> Any:
     return None
 
 
+def _get_head6_runtime() -> Any:
+    raw = os.environ.get("USE_HEAD6_POLARITY", "1").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return None
+    try:
+        from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+        if UnifiedEncoderRuntime.is_head6_enabled():
+            return UnifiedEncoderRuntime.get_instance()
+    except Exception:
+        return None
+    return None
+
+
+_EN_YESNO_START_RE = re.compile(
+    r"^\s*(?:are|were|is|was|do|does|did|have|has|had|can|could|will|would|should)\b",
+    re.IGNORECASE,
+)
+_EN_ALT_CHOICE_RE = re.compile(r"\bor\b", re.IGNORECASE)
+_VI_YESNO_RE = re.compile(
+    r"(?:^\s*(?:có\s+phải|liệu)\b|\b(?:đúng\s+không|phải\s+không|có\s+đúng\s+không)\s*\??$|\bcó\b.+\bkhông\s*\??$)",
+    re.IGNORECASE,
+)
+_VI_WH_EXCLUSION_RE = re.compile(
+    r"\b(?:là\s+gì|bao\s+nhiêu|như\s+thế\s+nào|tại\s+sao|ở\s+đâu|khi\s+nào|gồm\s+những|liệt\s+kê|so\s+sánh|hay\s+là)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_yesno_query(query: str) -> bool:
+    """Detect genuine EN/VI binary Yes/No questions while excluding open WH or A-or-B choice queries."""
+    q = (query or "").strip()
+    if len(q) < 8:
+        return False
+    if _EN_YESNO_START_RE.match(q):
+        # Exclude "Is X ... or ...?" choice questions unless phrased as "both ... and ..."
+        if _EN_ALT_CHOICE_RE.search(q) and not re.search(r"\b(?:both|same)\b", q, re.IGNORECASE):
+            return False
+        return True
+    if _VI_YESNO_RE.search(q) and not _VI_WH_EXCLUSION_RE.search(q):
+        return True
+    return False
+
+
+def _maybe_predict_head6_polarity(
+    query: str,
+    citations: Sequence[Dict[str, Any]],
+) -> Tuple[str, float, Dict[str, float]]:
+    """Run trained Head 6 (`PolarityHead`) on top retrieved evidence for Yes/No queries."""
+    empty: Dict[str, float] = {}
+    if not citations or not _is_yesno_query(query):
+        return "", 0.0, empty
+    head6_rt = _get_head6_runtime()
+    if head6_rt is None:
+        return "", 0.0, empty
+
+    ev_parts: List[str] = []
+    for c in citations[:4]:
+        sec = str(c.get("section") or "").strip()
+        txt = str(c.get("text") or "").strip()[:360]
+        if txt:
+            ev_parts.append(f"{sec}: {txt}" if sec else txt)
+    ev_joined = "\n".join(ev_parts).strip()
+    if len(ev_joined) < 20:
+        return "", 0.0, empty
+
+    try:
+        label, conf, probs = head6_rt.predict_polarity(query, ev_joined)
+    except Exception:
+        return "", 0.0, empty
+
+    th = max(0.58, float(getattr(getattr(head6_rt, "heads", None), "polarity_threshold", 0.60) or 0.60))
+    if label in ("YES", "NO") and float(conf) >= th:
+        return label, float(conf), probs
+    return "", float(conf), probs
+
+
+def _prepend_head6_polarity(query: str, answer: str, pol_label: str) -> str:
+    """Prepend a crisp Yes/No (Có/Không) verdict at the start of the answer when Head 6 is confident."""
+    if pol_label not in ("YES", "NO") or not answer:
+        return answer
+    is_vi = any(ord(ch) > 127 for ch in (query or ""))
+    if is_vi:
+        prefix = "**Có.** " if pol_label == "YES" else "**Không.** "
+    else:
+        prefix = "**Yes.** " if pol_label == "YES" else "**No.** "
+    return prefix + answer
+
+
 _FACTOID_QUERY_RE = re.compile(
     r"\b(?:"
     r"bao\s+nhieu|nam\s+nao|khi\s+nao|o\s+dau|ai|giao\s+thuc|ty\s+le|dat|toc\s+do|la\s+gi|"
@@ -1003,23 +1092,31 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 parts.append("\n".join(sub_lines))
 
             _append_contradiction_block()
-            if not is_concise and not short_topic:
-                followups = self._generate_followup_questions(query, citations, exclude_text=exact_para)
-                if followups:
-                    parts.append("**Gợi ý hỏi tiếp:**\n" + "\n".join(followups[:3]))
-            span_text, span_conf = _maybe_extract_head5_span(
-                query,
-                exact_para or exact_cit.get("text", ""),
-                is_overview=is_overview_any,
-                is_compare=is_compare,
+            pol_label, pol_conf, pol_probs = _maybe_predict_head6_polarity(query, citations)
+            span_text, span_conf = (
+                ("", 0.0)
+                if pol_label
+                else _maybe_extract_head5_span(
+                    query,
+                    exact_para or exact_cit.get("text", ""),
+                    is_overview=is_overview_any,
+                    is_compare=is_compare,
+                )
             )
-            final_ans = _prepend_head5_badge(query, "\n\n".join(parts), span_text)
+            final_ans = "\n\n".join(parts)
+            if pol_label:
+                final_ans = _prepend_head6_polarity(query, final_ans, pol_label)
+            else:
+                final_ans = _prepend_head5_badge(query, final_ans, span_text)
             return SynthesisResult(
                 answer=final_ans,
                 engine_name="Structured Extractive Synthesizer",
                 telemetry={
                     "extracted_span": span_text,
                     "span_confidence": round(float(span_conf), 4),
+                    "polarity_label": pol_label,
+                    "polarity_confidence": round(float(pol_conf), 4),
+                    "polarity_probs": pol_probs,
                 },
             )
 
@@ -1199,24 +1296,32 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             return _empty_section_result()
 
         _append_contradiction_block()
-        if not is_concise:
-            followups = self._generate_followup_questions(query, citations, exclude_text=" ".join(lead_sents))
-            if followups:
-                parts.append("**Gợi ý hỏi tiếp:**\n" + "\n".join(followups[:3]))
+        pol_label, pol_conf, pol_probs = _maybe_predict_head6_polarity(query, citations)
         lead_joined = " ".join(lead_sents)
         span_source = lead_joined if len(lead_joined) >= 40 else primary.get("text", "")
-        span_text, span_conf = _maybe_extract_head5_span(
-            query,
-            span_source,
-            is_overview=is_overview_any,
-            is_compare=is_compare,
+        span_text, span_conf = (
+            ("", 0.0)
+            if pol_label
+            else _maybe_extract_head5_span(
+                query,
+                span_source,
+                is_overview=is_overview_any,
+                is_compare=is_compare,
+            )
         )
-        final_ans = _prepend_head5_badge(query, "\n\n".join(parts), span_text)
+        final_ans = "\n\n".join(parts)
+        if pol_label:
+            final_ans = _prepend_head6_polarity(query, final_ans, pol_label)
+        else:
+            final_ans = _prepend_head5_badge(query, final_ans, span_text)
         return SynthesisResult(
             answer=final_ans,
             engine_name="Structured Extractive Synthesizer",
             telemetry={
                 "extracted_span": span_text,
                 "span_confidence": round(float(span_conf), 4),
+                "polarity_label": pol_label,
+                "polarity_confidence": round(float(pol_conf), 4),
+                "polarity_probs": pol_probs,
             },
         )

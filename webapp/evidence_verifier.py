@@ -16,11 +16,42 @@ refusal message is returned so the system never hallucinates or stitches unrelat
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
 import os
 import re
+import threading
 import time
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+_LOGGER = logging.getLogger(__name__)
+_H3_TELEMETRY_LOCK = threading.Lock()
+_H3_TELEMETRY: Dict[str, Any] = {
+    "calls": 0,
+    "scored_chunks": 0,
+    "skipped_section_or_overview": 0,
+    "fallback_errors": 0,
+    "last_error": None,
+}
+
+
+def get_head3_telemetry() -> Dict[str, Any]:
+    """Return thread-safe Head 3 invocation & fallback error telemetry (zero silent failures)."""
+    with _H3_TELEMETRY_LOCK:
+        snap = dict(_H3_TELEMETRY)
+    calls = int(snap["calls"])
+    errs = int(snap["fallback_errors"])
+    snap["fallback_rate"] = round(errs / max(calls, 1), 6) if calls > 0 else 0.0
+    return snap
+
+
+def reset_head3_telemetry() -> None:
+    with _H3_TELEMETRY_LOCK:
+        _H3_TELEMETRY["calls"] = 0
+        _H3_TELEMETRY["scored_chunks"] = 0
+        _H3_TELEMETRY["skipped_section_or_overview"] = 0
+        _H3_TELEMETRY["fallback_errors"] = 0
+        _H3_TELEMETRY["last_error"] = None
 
 
 def _get_head3_runtime() -> Any:
@@ -32,7 +63,11 @@ def _get_head3_runtime() -> Any:
 
         if UnifiedEncoderRuntime.is_head3_enabled():
             return UnifiedEncoderRuntime.get_instance()
-    except Exception:
+    except Exception as exc:
+        with _H3_TELEMETRY_LOCK:
+            _H3_TELEMETRY["fallback_errors"] += 1
+            _H3_TELEMETRY["last_error"] = f"runtime_init:{type(exc).__name__}: {exc}"
+        _LOGGER.warning("Head 3 runtime initialization failed: %s", exc)
         return None
     return None
 
@@ -665,7 +700,11 @@ class EvidenceVerifier:
 
         # Optional trained Head 3 (Sentence Relevance & Calibrated Refusal Gate) integration
         h3_by_idx: Dict[int, Tuple[float, float]] = {}
-        if not section_scoped and not overview_mode:
+        if section_scoped or overview_mode:
+            if os.environ.get("USE_HEAD3_RERANK_REFUSAL", "0").strip() == "1":
+                with _H3_TELEMETRY_LOCK:
+                    _H3_TELEMETRY["skipped_section_or_overview"] += 1
+        else:
             head3_rt = _get_head3_runtime()
             if head3_rt is not None:
                 cand_indices: List[int] = []
@@ -684,11 +723,24 @@ class EvidenceVerifier:
                     cand_texts.append(scored_txt)
 
                 if cand_texts:
+                    with _H3_TELEMETRY_LOCK:
+                        _H3_TELEMETRY["calls"] += 1
                     try:
                         h3_scores = head3_rt.score_query_texts(query, cand_texts)
-                    except Exception:
+                        with _H3_TELEMETRY_LOCK:
+                            _H3_TELEMETRY["scored_chunks"] += len(h3_scores)
+                    except Exception as exc:
+                        with _H3_TELEMETRY_LOCK:
+                            _H3_TELEMETRY["fallback_errors"] += 1
+                            _H3_TELEMETRY["last_error"] = f"score_query_texts:{type(exc).__name__}: {exc}"
+                        _LOGGER.warning("Head 3 scoring fallback triggered: %s", exc)
                         h3_scores = []
 
+                    if len(h3_scores) != len(cand_indices) and h3_scores:
+                        with _H3_TELEMETRY_LOCK:
+                            _H3_TELEMETRY["fallback_errors"] += 1
+                            _H3_TELEMETRY["last_error"] = f"length_mismatch:{len(h3_scores)}!={len(cand_indices)}"
+                        _LOGGER.warning("Head 3 length mismatch: got %d expected %d", len(h3_scores), len(cand_indices))
                     if len(h3_scores) == len(cand_indices):
                         rel_thr = float(getattr(head3_rt, "relevance_threshold", 0.45))
                         ans_thr = float(getattr(head3_rt, "refusal_threshold", 0.50))

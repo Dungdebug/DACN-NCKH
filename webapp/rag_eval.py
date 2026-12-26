@@ -78,6 +78,7 @@ COMPARISON_PROFILES: Dict[str, Dict[str, Any]] = {
             "use_head3": False,
             "use_head4": False,
             "use_head5": False,
+            "use_head6": False,
             "retrieval_config": {
                 "enabled": False,
                 "enable_keyword": False,
@@ -90,7 +91,7 @@ COMPARISON_PROFILES: Dict[str, Dict[str, Any]] = {
             },
         },
         "improved": {
-            "label": "Bản cải tiến (Improved Hybrid + Struct-HOPE v3.0 + 5 Heads)",
+            "label": "Bản cải tiến (Improved Hybrid + Struct-HOPE v4.0 + 6 Heads)",
             "embed_backend": "struct_hope",
             "mode": "hybrid_sa_cms",
             "use_hybrid_retrieval": True,
@@ -101,6 +102,7 @@ COMPARISON_PROFILES: Dict[str, Dict[str, Any]] = {
             "use_head3": True,
             "use_head4": True,
             "use_head5": True,
+            "use_head6": True,
             "retrieval_config": {
                 "enabled": True,
                 "enable_keyword": True,
@@ -135,6 +137,7 @@ COMPARISON_PROFILES: Dict[str, Dict[str, Any]] = {
             "use_head3": False,
             "use_head4": False,
             "use_head5": False,
+            "use_head6": False,
             "retrieval_config": {
                 "enabled": True,
                 "enable_keyword": True,
@@ -148,7 +151,7 @@ COMPARISON_PROFILES: Dict[str, Dict[str, Any]] = {
             },
         },
         "improved": {
-            "label": "Bản cải tiến R3 (Struct-HOPE v3.0 + 5 Heads)",
+            "label": "Bản cải tiến R3 (Struct-HOPE v4.0 + 6 Heads)",
             "embed_backend": "struct_hope",
             "mode": "hybrid_sa_cms",
             "use_hybrid_retrieval": True,
@@ -159,6 +162,7 @@ COMPARISON_PROFILES: Dict[str, Dict[str, Any]] = {
             "use_head3": True,
             "use_head4": True,
             "use_head5": True,
+            "use_head6": True,
             "retrieval_config": {
                 "enabled": True,
                 "enable_keyword": True,
@@ -1404,17 +1408,20 @@ def _run_variant(
         "USE_HEAD3_RERANK_REFUSAL": os.environ.get("USE_HEAD3_RERANK_REFUSAL"),
         "USE_HEAD4_DOC_ROUTER": os.environ.get("USE_HEAD4_DOC_ROUTER"),
         "USE_HEAD5_SPAN": os.environ.get("USE_HEAD5_SPAN"),
+        "USE_HEAD6_POLARITY": os.environ.get("USE_HEAD6_POLARITY"),
     }
     try:
         is_sh_req = str(variant_spec.get("embed_backend", "hash")).lower() == "struct_hope"
         use_h1_req = bool(variant_spec.get("use_head1", is_sh_req))
         use_h4_req = bool(variant_spec.get("use_head4", is_sh_req))
         use_h5_req = bool(variant_spec.get("use_head5", is_sh_req))
+        use_h6_req = bool(variant_spec.get("use_head6", is_sh_req))
         os.environ["USE_HEAD1_CONTRASTIVE"] = "1" if use_h1_req else "0"
         os.environ["USE_HEAD2_STRUCTURE"] = "1" if variant_spec.get("use_head2") else "0"
         os.environ["USE_HEAD3_RERANK_REFUSAL"] = "1" if variant_spec.get("use_head3") else "0"
         os.environ["USE_HEAD4_DOC_ROUTER"] = "1" if use_h4_req else "0"
         os.environ["USE_HEAD5_SPAN"] = "1" if use_h5_req else "0"
+        os.environ["USE_HEAD6_POLARITY"] = "1" if use_h6_req else "0"
 
         t_init0 = time.perf_counter()
         eval_eng, doc_summary, active_ids = _build_isolated_eval_engine(
@@ -1433,8 +1440,9 @@ def _run_variant(
         head3_actual = False
         head4_actual = False
         head5_actual = False
+        head6_actual = False
         heads_fallback_reason: Optional[str] = None
-        if use_h1_req or variant_spec.get("use_head2") or variant_spec.get("use_head3") or use_h4_req or use_h5_req:
+        if use_h1_req or variant_spec.get("use_head2") or variant_spec.get("use_head3") or use_h4_req or use_h5_req or use_h6_req:
             try:
                 from src.unified_encoder.runtime import UnifiedEncoderRuntime
                 from webapp.neural_encoder import _resolve_checkpoint_path
@@ -1451,6 +1459,7 @@ def _run_variant(
                     head3_actual = UnifiedEncoderRuntime.is_head3_enabled()
                     head4_actual = UnifiedEncoderRuntime.is_head4_enabled()
                     head5_actual = UnifiedEncoderRuntime.is_head5_enabled()
+                    head6_actual = UnifiedEncoderRuntime.is_head6_enabled()
             except Exception as exc:
                 heads_fallback_reason = f"{type(exc).__name__}: {exc}"
 
@@ -1526,6 +1535,8 @@ def _run_variant(
             "use_head4_active": head4_actual,
             "use_head5_requested": use_h5_req,
             "use_head5_active": head5_actual,
+            "use_head6_requested": use_h6_req,
+            "use_head6_active": head6_actual,
             "heads_fallback_reason": heads_fallback_reason,
             "top_k": top_k,
             "setup_ms": setup_ms,
@@ -2219,17 +2230,20 @@ class RAGEvalManager:
             "USE_HEAD3_RERANK_REFUSAL": os.environ.get("USE_HEAD3_RERANK_REFUSAL"),
             "USE_HEAD4_DOC_ROUTER": os.environ.get("USE_HEAD4_DOC_ROUTER"),
             "USE_HEAD5_SPAN": os.environ.get("USE_HEAD5_SPAN"),
+            "USE_HEAD6_POLARITY": os.environ.get("USE_HEAD6_POLARITY"),
         }
         try:
             is_sh_req = str(variant_spec.get("embed_backend", "hash")).lower() == "struct_hope"
             use_h1_req = bool(variant_spec.get("use_head1", is_sh_req))
             use_h4_req = bool(variant_spec.get("use_head4", is_sh_req))
             use_h5_req = bool(variant_spec.get("use_head5", is_sh_req))
+            use_h6_req = bool(variant_spec.get("use_head6", is_sh_req))
             os.environ["USE_HEAD1_CONTRASTIVE"] = "1" if use_h1_req else "0"
             os.environ["USE_HEAD2_STRUCTURE"] = "1" if variant_spec.get("use_head2") else "0"
             os.environ["USE_HEAD3_RERANK_REFUSAL"] = "1" if variant_spec.get("use_head3") else "0"
             os.environ["USE_HEAD4_DOC_ROUTER"] = "1" if use_h4_req else "0"
             os.environ["USE_HEAD5_SPAN"] = "1" if use_h5_req else "0"
+            os.environ["USE_HEAD6_POLARITY"] = "1" if use_h6_req else "0"
 
             t_init0 = time.perf_counter()
             eval_eng = DocumentRAGEngine.__new__(DocumentRAGEngine)
@@ -2294,8 +2308,9 @@ class RAGEvalManager:
             head3_actual = False
             head4_actual = False
             head5_actual = False
+            head6_actual = False
             heads_fallback_reason: Optional[str] = None
-            if use_h1_req or variant_spec.get("use_head2") or variant_spec.get("use_head3") or use_h4_req or use_h5_req:
+            if use_h1_req or variant_spec.get("use_head2") or variant_spec.get("use_head3") or use_h4_req or use_h5_req or use_h6_req:
                 try:
                     from src.unified_encoder.runtime import UnifiedEncoderRuntime
                     from webapp.neural_encoder import _resolve_checkpoint_path
@@ -2311,6 +2326,7 @@ class RAGEvalManager:
                         head3_actual = UnifiedEncoderRuntime.is_head3_enabled()
                         head4_actual = UnifiedEncoderRuntime.is_head4_enabled()
                         head5_actual = UnifiedEncoderRuntime.is_head5_enabled()
+                        head6_actual = UnifiedEncoderRuntime.is_head6_enabled()
                 except Exception as exc:
                     heads_fallback_reason = f"{type(exc).__name__}: {exc}"
 
@@ -2385,6 +2401,8 @@ class RAGEvalManager:
                 "use_head4_active": head4_actual,
                 "use_head5_requested": use_h5_req,
                 "use_head5_active": head5_actual,
+                "use_head6_requested": use_h6_req,
+                "use_head6_active": head6_actual,
                 "heads_fallback_reason": heads_fallback_reason,
                 "top_k": top_k,
                 "setup_ms": setup_ms,

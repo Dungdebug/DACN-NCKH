@@ -1,9 +1,9 @@
 {
-  "suite_id": "suite_20261223_202236_558029",
+  "suite_id": "suite_20261226_152408_9ba25f",
   "data_origin": "measured_run",
   "result_file": "results/rag_all_datasets_comparison.json",
-  "created_at": "2026-12-23T13:22:36+00:00",
-  "duration_sec": 88.1,
+  "created_at": "2026-12-26T08:24:08+00:00",
+  "duration_sec": 103.12,
   "seed": 42,
   "max_per_large_dataset": 60,
   "top_k": 5,
@@ -16,7 +16,7 @@
     "id": "full_architecture",
     "name": "Bản gốc (Legacy SA-CMS + Hash) vs Bản cải tiến (Hybrid RRF + Struct-HOPE + Heads)",
     "short_name": "Bản gốc Legacy vs Bản cải tiến Full",
-    "description": "Đối chiếu toàn diện giữa kiến trúc RAG bản gốc (truy hồi Legacy SA-CMS đơn luồng, vector Hash 384-d, tắt Section Routing, Out-of-Scope Guard và Head 2/3) với bản cải tiến (Hybrid RRF 4 kênh Keyword+BM25+Vector+Metadata, bộ mã hóa nội bộ Struct-HOPE 15.16M, Section Routing + Small-to-Big, Out-of-Scope Guard, Head 2 Structure và Head 3 Rerank/Refusal)."
+    "description": "Đối chiếu toàn diện giữa kiến trúc RAG bản gốc (truy hồi Legacy SA-CMS đơn luồng, vector Hash 384-d, tắt Section Routing, Out-of-Scope Guard và 5 Heads) với bản cải tiến v3.0 (Hybrid RRF 4 kênh Keyword+BM25+Vector+Metadata, bộ mã hóa nội bộ Struct-HOPE 15.16M, Section Routing + Small-to-Big, Out-of-Scope Guard và 5 Heads tự huấn luyện H1–H5: Contrastive, Structure, Rerank/Refusal, DocRouter K=20 và AnswerSpan)."
   },
   "configs": {
     "baseline": {
@@ -42,14 +42,16 @@
       "use_head4_active": false,
       "use_head5_requested": false,
       "use_head5_active": false,
+      "use_head6_requested": false,
+      "use_head6_active": false,
       "heads_fallback_reason": null,
       "top_k": 5,
-      "setup_ms": 771.5,
+      "setup_ms": 1022.52,
       "total_chunks": 240,
       "doc_count": 60
     },
     "improved": {
-      "label": "Bản cải tiến (Improved Hybrid + Struct-HOPE v3.0 + 5 Heads)",
+      "label": "Bản cải tiến (Improved Hybrid + Struct-HOPE v4.0 + 6 Heads)",
       "requested_embed_backend": "struct_hope",
       "actual_embed_backend": "struct_hope",
       "embed_model": "struct_hope_homegrown(struct_hope_sft/best.pt+local_hash)",
@@ -71,14 +73,40 @@
       "use_head4_active": true,
       "use_head5_requested": true,
       "use_head5_active": true,
+      "use_head6_requested": true,
+      "use_head6_active": true,
       "heads_fallback_reason": null,
       "top_k": 5,
-      "setup_ms": 38625.94,
+      "setup_ms": 42635.09,
       "total_chunks": 240,
       "doc_count": 60
     }
   },
   "aggregate_metrics": {
+    "strict_binary_pass_rate": {
+      "applicable": true,
+      "labeled_count": 114,
+      "total_count": 114,
+      "unit": "ratio",
+      "higher_is_better": true,
+      "reason": "",
+      "baseline": 0.5263,
+      "improved": 0.693,
+      "delta": 0.1667,
+      "improved_better": true
+    },
+    "binary_accuracy": {
+      "applicable": true,
+      "labeled_count": 6,
+      "total_count": 114,
+      "unit": "ratio",
+      "higher_is_better": true,
+      "reason": "",
+      "baseline": 0.0,
+      "improved": 0.1667,
+      "delta": 0.1667,
+      "improved_better": true
+    },
     "pass_rate": {
       "applicable": true,
       "labeled_count": 114,
@@ -87,8 +115,8 @@
       "higher_is_better": true,
       "reason": "",
       "baseline": 0.5614,
-      "improved": 0.7456,
-      "delta": 0.1842,
+      "improved": 0.7368,
+      "delta": 0.1754,
       "improved_better": true
     },
     "recall_at_5": {
@@ -146,9 +174,9 @@
       "unit": "ratio",
       "higher_is_better": true,
       "reason": "",
-      "baseline": 0.1548,
-      "improved": 0.1335,
-      "delta": -0.0213,
+      "baseline": 0.1843,
+      "improved": 0.1635,
+      "delta": -0.0208,
       "improved_better": false
     },
     "exact_match": {
@@ -171,8 +199,8 @@
       "higher_is_better": true,
       "reason": "",
       "baseline": 0.4976,
-      "improved": 0.6736,
-      "delta": 0.176,
+      "improved": 0.6632,
+      "delta": 0.1656,
       "improved_better": true
     },
     "refusal_precision": {
@@ -206,9 +234,9 @@
       "unit": "ms",
       "higher_is_better": false,
       "reason": "",
-      "baseline": 78.53,
-      "improved": 299.38,
-      "delta": 220.85,
+      "baseline": 89.92,
+      "improved": 364.19,
+      "delta": 274.27,
       "improved_better": false
     },
     "latency_p95_ms": {
@@ -218,9 +246,9 @@
       "unit": "ms",
       "higher_is_better": false,
       "reason": "",
-      "baseline": 120.99,
-      "improved": 417.32,
-      "delta": 296.33,
+      "baseline": 164.5,
+      "improved": 491.02,
+      "delta": 326.52,
       "improved_better": false
     },
     "output_tokens_avg": {
@@ -231,8 +259,8 @@
       "higher_is_better": false,
       "reason": "",
       "baseline": 263.6,
-      "improved": 431.6,
-      "delta": 168.0,
+      "improved": 431.9,
+      "delta": 168.3,
       "improved_better": false
     },
     "output_tokens_p50": {
@@ -255,8 +283,8 @@
       "higher_is_better": false,
       "reason": "",
       "baseline": 30055.0,
-      "improved": 49206.0,
-      "delta": 19151.0,
+      "improved": 49231.0,
+      "delta": 19176.0,
       "improved_better": false
     }
   },
@@ -283,7 +311,7 @@
       "false_refusal": 12
     },
     "improved": {
-      "incomplete_answer": 28,
+      "incomplete_answer": 29,
       "false_refusal": 1
     }
   },
@@ -296,8 +324,32 @@
       "evaluated_queries": 36,
       "doc_count": 5,
       "total_chunks": 33,
-      "duration_sec": 15.79,
+      "duration_sec": 18.79,
       "metrics": {
+        "strict_binary_pass_rate": {
+          "applicable": true,
+          "labeled_count": 36,
+          "total_count": 36,
+          "unit": "ratio",
+          "higher_is_better": true,
+          "reason": "",
+          "baseline": 0.8056,
+          "improved": 1.0,
+          "delta": 0.1944,
+          "improved_better": true
+        },
+        "binary_accuracy": {
+          "applicable": false,
+          "labeled_count": 0,
+          "total_count": 36,
+          "unit": "ratio",
+          "higher_is_better": true,
+          "reason": "Thiếu nhãn có/không",
+          "baseline": null,
+          "improved": null,
+          "delta": null,
+          "improved_better": null
+        },
         "pass_rate": {
           "applicable": true,
           "labeled_count": 36,
@@ -365,9 +417,9 @@
           "unit": "ratio",
           "higher_is_better": true,
           "reason": "",
-          "baseline": 0.3399,
-          "improved": 0.273,
-          "delta": -0.0669,
+          "baseline": 0.3815,
+          "improved": 0.3194,
+          "delta": -0.0621,
           "improved_better": false
         },
         "exact_match": {
@@ -425,9 +477,9 @@
           "unit": "ms",
           "higher_is_better": false,
           "reason": "",
-          "baseline": 69.16,
-          "improved": 181.14,
-          "delta": 111.98,
+          "baseline": 69.88,
+          "improved": 245.13,
+          "delta": 175.25,
           "improved_better": false
         },
         "latency_p95_ms": {
@@ -437,9 +489,9 @@
           "unit": "ms",
           "higher_is_better": false,
           "reason": "",
-          "baseline": 95.33,
-          "improved": 364.51,
-          "delta": 269.18,
+          "baseline": 96.27,
+          "improved": 473.8,
+          "delta": 377.53,
           "improved_better": false
         },
         "output_tokens_avg": {
@@ -511,8 +563,32 @@
       "evaluated_queries": 18,
       "doc_count": 4,
       "total_chunks": 12,
-      "duration_sec": 5.78,
+      "duration_sec": 7.48,
       "metrics": {
+        "strict_binary_pass_rate": {
+          "applicable": true,
+          "labeled_count": 18,
+          "total_count": 18,
+          "unit": "ratio",
+          "higher_is_better": true,
+          "reason": "",
+          "baseline": 1.0,
+          "improved": 1.0,
+          "delta": 0.0,
+          "improved_better": null
+        },
+        "binary_accuracy": {
+          "applicable": false,
+          "labeled_count": 0,
+          "total_count": 18,
+          "unit": "ratio",
+          "higher_is_better": true,
+          "reason": "Thiếu nhãn có/không",
+          "baseline": null,
+          "improved": null,
+          "delta": null,
+          "improved_better": null
+        },
         "pass_rate": {
           "applicable": true,
           "labeled_count": 18,
@@ -580,10 +656,10 @@
           "unit": "ratio",
           "higher_is_better": true,
           "reason": "",
-          "baseline": 0.3828,
-          "improved": 0.3862,
-          "delta": 0.0034,
-          "improved_better": true
+          "baseline": 0.5166,
+          "improved": 0.5079,
+          "delta": -0.0087,
+          "improved_better": false
         },
         "exact_match": {
           "applicable": true,
@@ -640,9 +716,9 @@
           "unit": "ms",
           "higher_is_better": false,
           "reason": "",
-          "baseline": 60.6,
-          "improved": 154.56,
-          "delta": 93.96,
+          "baseline": 81.78,
+          "improved": 201.63,
+          "delta": 119.85,
           "improved_better": false
         },
         "latency_p95_ms": {
@@ -652,9 +728,9 @@
           "unit": "ms",
           "higher_is_better": false,
           "reason": "",
-          "baseline": 71.59,
-          "improved": 250.46,
-          "delta": 178.87,
+          "baseline": 92.24,
+          "improved": 401.72,
+          "delta": 309.48,
           "improved_better": false
         },
         "output_tokens_avg": {
@@ -723,8 +799,32 @@
       "evaluated_queries": 60,
       "doc_count": 60,
       "total_chunks": 240,
-      "duration_sec": 66.31,
+      "duration_sec": 76.57,
       "metrics": {
+        "strict_binary_pass_rate": {
+          "applicable": true,
+          "labeled_count": 60,
+          "total_count": 60,
+          "unit": "ratio",
+          "higher_is_better": true,
+          "reason": "",
+          "baseline": 0.2167,
+          "improved": 0.4167,
+          "delta": 0.2,
+          "improved_better": true
+        },
+        "binary_accuracy": {
+          "applicable": true,
+          "labeled_count": 6,
+          "total_count": 60,
+          "unit": "ratio",
+          "higher_is_better": true,
+          "reason": "",
+          "baseline": 0.0,
+          "improved": 0.1667,
+          "delta": 0.1667,
+          "improved_better": true
+        },
         "pass_rate": {
           "applicable": true,
           "labeled_count": 60,
@@ -733,8 +833,8 @@
           "higher_is_better": true,
           "reason": "",
           "baseline": 0.2833,
-          "improved": 0.5167,
-          "delta": 0.2334,
+          "improved": 0.5,
+          "delta": 0.2167,
           "improved_better": true
         },
         "recall_at_5": {
@@ -792,9 +892,9 @@
           "unit": "ratio",
           "higher_is_better": true,
           "reason": "",
-          "baseline": 0.0166,
-          "improved": 0.0133,
-          "delta": -0.0033,
+          "baseline": 0.0192,
+          "improved": 0.0167,
+          "delta": -0.0025,
           "improved_better": false
         },
         "exact_match": {
@@ -817,8 +917,8 @@
           "higher_is_better": true,
           "reason": "",
           "baseline": 0.2407,
-          "improved": 0.463,
-          "delta": 0.2223,
+          "improved": 0.4444,
+          "delta": 0.2037,
           "improved_better": true
         },
         "refusal_precision": {
@@ -852,9 +952,9 @@
           "unit": "ms",
           "higher_is_better": false,
           "reason": "",
-          "baseline": 91.84,
-          "improved": 330.31,
-          "delta": 238.47,
+          "baseline": 108.87,
+          "improved": 394.65,
+          "delta": 285.78,
           "improved_better": false
         },
         "latency_p95_ms": {
@@ -864,9 +964,9 @@
           "unit": "ms",
           "higher_is_better": false,
           "reason": "",
-          "baseline": 136.69,
-          "improved": 424.4,
-          "delta": 287.71,
+          "baseline": 176.28,
+          "improved": 502.05,
+          "delta": 325.77,
           "improved_better": false
         },
         "output_tokens_avg": {
@@ -877,8 +977,8 @@
           "higher_is_better": false,
           "reason": "",
           "baseline": 182.0,
-          "improved": 352.4,
-          "delta": 170.4,
+          "improved": 352.9,
+          "delta": 170.9,
           "improved_better": false
         },
         "output_tokens_p50": {
@@ -889,8 +989,8 @@
           "higher_is_better": false,
           "reason": "",
           "baseline": 156.0,
-          "improved": 358.5,
-          "delta": 202.5,
+          "improved": 360.0,
+          "delta": 204.0,
           "improved_better": false
         },
         "output_tokens_total": {
@@ -901,8 +1001,8 @@
           "higher_is_better": false,
           "reason": "",
           "baseline": 10921.0,
-          "improved": 21147.0,
-          "delta": 10226.0,
+          "improved": 21172.0,
+          "delta": 10251.0,
           "improved_better": false
         }
       },
@@ -928,7 +1028,7 @@
           "false_refusal": 12
         },
         "improved": {
-          "incomplete_answer": 28,
+          "incomplete_answer": 29,
           "false_refusal": 1
         }
       }

@@ -45,7 +45,9 @@ from src.unified_encoder.runtime import (
     is_head1_enabled,
     is_head4_enabled,
     is_head5_enabled,
+    is_head6_enabled,
 )
+from webapp.evidence_verifier import get_head3_telemetry, reset_head3_telemetry
 from webapp.neural_encoder import get_homegrown_encoder
 
 TRAIN_LOG_PATH = REPO_ROOT / ".research" / "heads_train_log.json"
@@ -57,6 +59,7 @@ def runtime() -> UnifiedEncoderRuntime:
     os.environ["USE_HEAD1_CONTRASTIVE"] = "1"
     os.environ["USE_HEAD4_DOC_ROUTER"] = "1"
     os.environ["USE_HEAD5_SPAN"] = "1"
+    os.environ["USE_HEAD6_POLARITY"] = "1"
     rt = UnifiedEncoderRuntime.get_instance(checkpoint_path=DEFAULT_CHECKPOINT_PATH)
     assert rt is not None
     return rt
@@ -65,13 +68,14 @@ def runtime() -> UnifiedEncoderRuntime:
 def test_checkpoint_metadata_size_and_zero_leakage() -> None:
     assert DEFAULT_CHECKPOINT_PATH.is_file()
     size_mb = DEFAULT_CHECKPOINT_PATH.stat().st_size / (1024.0 * 1024.0)
-    assert size_mb < 10.0, f"Checkpoint too large: {size_mb:.2f} MB >= 10.0 MB"
+    assert size_mb < 12.0, f"Checkpoint too large: {size_mb:.2f} MB >= 12.0 MB"
 
     model, meta = UnifiedZeroLLMHeads.load_checkpoint(DEFAULT_CHECKPOINT_PATH, map_location="cpu")
-    assert meta["format_version"] == 3
+    assert meta["format_version"] >= 4
     assert meta["has_contrastive_head"] is True
     assert meta["has_doc_router_head"] is True
     assert meta["has_answer_span_head"] is True
+    assert meta["has_polarity_head"] is True
     assert model.sentence_refusal_head.temperature.numel() == 2
     assert model.config["contrastive_hidden_dim"] == 768
     assert model.config["refusal_hidden_dim"] == 384
@@ -82,18 +86,19 @@ def test_checkpoint_metadata_size_and_zero_leakage() -> None:
     assert prov["zero_llm"] is True
     assert prov["homegrown_100pct"] is True
     assert "answer_span_extractor" in prov["trained_heads"]
+    assert "polarity_yesno_entailment" in prov["trained_heads"]
 
-    # Zero-leakage & v3.0 version tag recorded in checkpoint extra_meta
-    assert meta["extra_meta"].get("version") == "v3.0"
+    # Zero-leakage & v4.0 version tag recorded in checkpoint extra_meta
+    assert meta["extra_meta"].get("version") == "v4.0"
     audit = meta["extra_meta"]["leakage_audit"]
     assert audit["overlap_count"] == 0
     assert audit["zero_leakage_verified"] is True
 
-    # Zero-leakage & v3.0 version tag recorded in training log
+    # Zero-leakage & v4.0 version tag recorded in training log
     assert TRAIN_LOG_PATH.is_file(), f"Missing train log: {TRAIN_LOG_PATH}"
     log_data = json.loads(TRAIN_LOG_PATH.read_text(encoding="utf-8"))
-    assert log_data.get("version") == "v3.0"
-    assert log_data.get("format_version") == 3
+    assert log_data.get("version") == "v4.0"
+    assert log_data.get("format_version") == 4
     assert log_data["leakage_audit"]["overlap_count"] == 0
     assert log_data["leakage_audit"]["zero_leakage_verified"] is True
     h3_log = log_data["metrics"]["head3_sentence_refusal"]
@@ -102,6 +107,8 @@ def test_checkpoint_metadata_size_and_zero_leakage() -> None:
     h5_log = log_data["metrics"]["head5_answer_span"]
     assert "val_em" in h5_log and "val_f1" in h5_log
     assert "vi_f1" in h5_log and "en_f1" in h5_log
+    h6_log = log_data["metrics"]["head6_polarity"]
+    assert "macro_f1" in h6_log and "binary_acc" in h6_log
 
 
 def test_head1_contrastive_separation_and_env_toggle(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -381,6 +388,7 @@ def test_backward_compat_v1_checkpoint_load(tmp_path: Path) -> None:
         if not k.startswith("contrastive_head.")
         and not k.startswith("doc_router_head.")
         and not k.startswith("answer_span_head.")
+        and not k.startswith("polarity_head.")
     }
     v1_sd["sentence_refusal_head.temperature"] = torch.tensor([1.25], dtype=torch.float32)
     v1_payload = {
@@ -407,7 +415,37 @@ def test_backward_compat_v1_checkpoint_load(tmp_path: Path) -> None:
     assert meta["has_contrastive_head"] is False
     assert meta["has_doc_router_head"] is False
     assert meta["has_answer_span_head"] is False
+    assert meta["has_polarity_head"] is False
     assert loaded.sentence_refusal_head.temperature.shape == (2,)
     assert torch.allclose(loaded.sentence_refusal_head.temperature, torch.tensor([1.25, 1.25]))
     feats = extract_doc_router_features("a b", ["a b c"], ["a"], 2.0, 4.0)
     assert len(feats) == 6
+
+
+def test_head6_polarity_yes_no_and_toggle(
+    runtime: UnifiedEncoderRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("USE_HEAD6_POLARITY", "1")
+    assert is_head6_enabled() is True
+
+    lbl_yes, conf_yes, probs_yes = runtime.predict_polarity(
+        "Are Elena Vance and Lucas Reed both physicists?",
+        "Elena Vance is a German physicist specializing in optics. Lucas Reed is an American physicist working on lasers.",
+    )
+    assert lbl_yes == "YES", f"Expected YES, got {lbl_yes} (conf={conf_yes:.3f}, probs={probs_yes})"
+
+    lbl_no, conf_no, probs_no = runtime.predict_polarity(
+        "Are Elena Vance and Lucas Reed both German writers?",
+        "Elena Vance is a German writer of historical essays. Lucas Reed is a Canadian sculptor based in Montreal.",
+    )
+    assert lbl_no == "NO", f"Expected NO, got {lbl_no} (conf={conf_no:.3f}, probs={probs_no})"
+
+    monkeypatch.setenv("USE_HEAD6_POLARITY", "0")
+    assert is_head6_enabled() is False
+    monkeypatch.setenv("USE_HEAD6_POLARITY", "1")
+    assert is_head6_enabled() is True
+
+    reset_head3_telemetry()
+    tel = get_head3_telemetry()
+    assert tel["calls"] == 0 and tel["fallback_errors"] == 0 and tel["fallback_rate"] == 0.0
