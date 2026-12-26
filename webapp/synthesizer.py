@@ -932,6 +932,37 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 else:
                     grouped[group_idx[key]][2].append(c)
 
+            def _compress_overview_para(text_p: str, *, is_dense_overview: bool) -> str:
+                cleaned = re.sub(r"^[-*•]\s+", "", text_p).strip()
+                max_len = 300 if is_dense_overview else 360
+                if len(cleaned) <= max_len:
+                    return cleaned
+                # Preserve bullet lists / key-value enumerations with colons or multiple numbers
+                sents_p = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+                if len(sents_p) <= 2:
+                    return cleaned
+                # Prioritize numeric/KPI & parenthetical sentences FIRST before generic overlap
+                cap_s = 2 if is_dense_overview else 3
+                picked_idx = [0]
+                tail_scored = []
+                for idx_s, sp in enumerate(sents_p[1:], 1):
+                    sp_toks = _tok_norm(sp)
+                    has_num = 1 if re.search(r"\d", sp) else 0
+                    has_paren = 1 if "(" in sp else 0
+                    q_ov = len(sp_toks & q_tokens) if q_tokens else 0
+                    if has_num or has_paren or q_ov >= 2:
+                        tail_scored.append((has_num * 3 + has_paren * 2 + min(q_ov, 3), -idx_s, idx_s))
+                tail_scored.sort(reverse=True)
+                for _, _, idx_s in tail_scored:
+                    if len(picked_idx) >= cap_s:
+                        break
+                    picked_idx.append(idx_s)
+                if len(picked_idx) == 1 and len(sents_p) > 1:
+                    picked_idx.append(1)
+                picked_idx.sort()
+                return " ".join(sents_p[i] for i in picked_idx)
+
+            is_dense_ov = len(citations) >= 4
             for grp_i, (doc_name, sec_title, sec_cits) in enumerate(grouped):
                 sec_bullets: List[str] = []
                 for c in sec_cits:
@@ -941,26 +972,24 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                     unique_paras = _filter_unique(paras)
                     if c.get("overview_root"):
                         unique_paras = unique_paras[:1]
-                    elif len(citations) >= 4:
-                        para_cap = 2 if (unique_paras and unique_paras[0].rstrip().endswith(":")) else 1
-                        unique_paras = unique_paras[:para_cap]
+                    elif is_dense_ov:
+                        # Keep bullet & numbered enumerations intact (up to 6 items), cap long prose paragraphs
+                        if unique_paras and sum(1 for u in unique_paras[:5] if re.match(r"^(?:[-*•▪◦]|\d+[.)]\s)", u.strip())) >= 2:
+                            unique_paras = unique_paras[:6]
+                        else:
+                            para_cap = 2 if (unique_paras and unique_paras[0].rstrip().endswith(":")) else 1
+                            unique_paras = unique_paras[:para_cap]
                     elif is_concise:
                         unique_paras = unique_paras[:2]
                     for up in unique_paras:
-                        cleaned_p = re.sub(r"^[-*•]\s+", "", up).strip()
-                        if len(citations) >= 4 and len(cleaned_p) > 300:
-                            up_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned_p) if s.strip()]
-                            if len(up_sents) > 2:
-                                cleaned_p = " ".join(up_sents[:2])
+                        cleaned_p = _compress_overview_para(up, is_dense_overview=is_dense_ov)
                         sec_bullets.append(f"- {cleaned_p} `[{c['index']}]`")
                 if sec_bullets:
                     short_doc = doc_name.split(" (")[0]
                     sec_label = (
-                        sec_title
-                        if (len(grouped) >= 4 and grp_i > 0)
-                        else (sec_cits[0].get("section_path") or sec_title)
+                        sec_cits[0].get("overview_root")
+                        or (sec_title if grp_i > 0 else (sec_cits[0].get("section_path") or sec_title))
                     )
-                    sec_label = sec_cits[0].get("overview_root") or sec_label
                     p_starts = [p for c in sec_cits for p in (c.get("page_start"), c.get("page_number")) if p]
                     p_ends = [p for c in sec_cits for p in (c.get("page_end"), c.get("page_number")) if p]
                     if p_starts and p_ends and min(p_starts) != max(p_ends):
@@ -969,16 +998,28 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                         pg_tag = f" • Trang {min(p_starts)}"
                     else:
                         pg_tag = ""
-                    parts.append(f"### {sec_label} (*{short_doc}{pg_tag}*)")
+                    if grp_i == 0 or sec_cits[0].get("overview_root"):
+                        parts.append(f"### {sec_label} (*{short_doc}{pg_tag}*)")
+                    else:
+                        parts.append(f"**{sec_label}**")
                     parts.append("\n".join(sec_bullets))
 
             if not parts:
                 return _empty_section_result()
 
             _append_contradiction_block()
+            pol_label, pol_conf, pol_probs = _maybe_predict_head6_polarity(query, citations)
+            ov_ans = "\n\n".join(parts)
+            if pol_label:
+                ov_ans = _prepend_head6_polarity(query, ov_ans, pol_label)
             return SynthesisResult(
-                answer="\n\n".join(parts),
+                answer=ov_ans,
                 engine_name="Structured Extractive Synthesizer",
+                telemetry={
+                    "polarity_label": pol_label,
+                    "polarity_confidence": round(float(pol_conf), 4),
+                    "polarity_probs": pol_probs,
+                } if pol_label else {},
             )
 
         matched_docs = list(dict.fromkeys(c["doc_name"] for c in citations))

@@ -536,6 +536,17 @@ class HybridReranker:
             same_doc_min_ratio=same_doc_ratio,
         )
 
+        # Conditional Iterative 2-Hop Bridge & Dual-Entity Recovery (Homegrown AI v5.0)
+        # Strictly doc-scoped (same winning doc on single-doc queries) to preserve 0.00% Cross-Doc Leakage
+        if top and not multi_doc_overview and not req.is_overview:
+            top = cls._apply_iterative_2hop_recovery(
+                req=req,
+                top=top,
+                corpus=corpus,
+                explicit_multidoc=explicit_multidoc,
+                top_k=req.top_k,
+            )
+
         if cfg.enable_multipage_continuation and top and not multi_doc_overview and not req.is_compare:
             top0 = top[0]
             top_ch = top0.chunk
@@ -593,6 +604,249 @@ class HybridReranker:
             top = filtered[: max(req.top_k, min(10, len(filtered)))]
 
         return top, matched_section_exact, token_budget_fallback
+
+    @staticmethod
+    def _apply_head3_stage2_rerank(
+        query: str,
+        candidates: List[FusedCandidate],
+        *,
+        top_n: int = 12,
+    ) -> None:
+        """
+        Gated Stage-2 Neural Chunk Reranker using trained Head 3 (`SentenceRefusalHead`).
+        Only runs when `USE_HEAD3_RERANK_REFUSAL=1` AND retrieval margin is borderline or
+        the query is multi-term (`>= 5` tokens), keeping latency minimal on obvious 1-hop hits.
+        """
+        if os.environ.get("USE_HEAD3_RERANK_REFUSAL", "0").strip() != "1":
+            return
+        if len(candidates) < 4:
+            return
+        s1 = float(candidates[0].final_score)
+        s2 = float(candidates[1].final_score) if len(candidates) > 1 else 0.0
+        borderline_margin = s1 < 1.15 * max(s2, 1e-9)
+        if not borderline_margin:
+            return
+        try:
+            from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+            if not UnifiedEncoderRuntime.is_head3_enabled():
+                return
+            head3_rt = UnifiedEncoderRuntime.get_instance()
+            if head3_rt is None:
+                return
+        except Exception:
+            return
+
+        pool = candidates[: min(len(candidates), top_n)]
+        # Keep reranking within the top-2 candidate docs so Head 4 doc isolation is never violated
+        allowed_rerank_docs = list(dict.fromkeys(c.chunk.doc_id for c in pool[:4]))[:2]
+        scoped = [c for c in pool if c.chunk.doc_id in allowed_rerank_docs]
+        if len(scoped) < 2:
+            return
+
+        texts = [
+            f"{c.chunk.section}\n{c.chunk.text[:450]}" if c.chunk.section else c.chunk.text[:450]
+            for c in scoped
+        ]
+        try:
+            h3_scores = head3_rt.score_query_texts(query, texts)
+        except Exception:
+            return
+        if len(h3_scores) != len(scoped):
+            return
+
+        for cand, (rel_p, ans_p) in zip(scoped, h3_scores):
+            neural_rel = 0.40 * float(rel_p) + 0.60 * float(ans_p)
+            cand.final_score = float(cand.final_score) * (0.82 + 0.36 * neural_rel)
+            cand.channel_scores["head3_stage2"] = round(neural_rel, 4)
+            cand.matched_signals.append(f"h3_rerank:{neural_rel:.2f}")
+
+        candidates.sort(key=lambda c: c.final_score, reverse=True)
+
+    @classmethod
+    def _apply_iterative_2hop_recovery(
+        cls,
+        *,
+        req: RetrievalRequest,
+        top: List[FusedCandidate],
+        corpus: CorpusView,
+        explicit_multidoc: bool,
+        top_k: int,
+    ) -> List[FusedCandidate]:
+        """
+        Homegrown AI v5.0 Conditional Iterative 2-Hop Bridge & Dual-Entity Retrieval.
+
+        Mode 2A (Dual-Entity Split-Retrieve):
+          When a query compares two entities `(ent_a, ent_b)` and one entity is missing from `top`,
+          executes a targeted Hop-2 scan for the missing entity inside the winning doc (or allowed
+          docs when `explicit_multidoc=True`).
+        Mode 2B (Iterative Bridge-Entity Hop-2):
+          When `top[:2]` leaves `>= 2` uncovered query content tokens inside a multi-chunk document,
+          extracts salient capitalized bridge entities from Hop-1's top chunk and retrieves the best
+          unseen 2nd-hop chunk strictly within `top[0].chunk.doc_id` (0.00% Cross-Doc Leakage).
+        """
+        if not top:
+            return top
+        win_doc_id = top[0].chunk.doc_id
+        top_sc = float(top[0].final_score)
+        seen_cids: Set[str] = {c.chunk_id for c in top}
+        scope_doc_ids = set(req.allowed_doc_ids) if explicit_multidoc else {win_doc_id}
+
+        unseen_chunks = [
+            ch
+            for ch in corpus.chunks
+            if ch.doc_id in scope_doc_ids
+            and ch.chunk_id not in seen_cids
+            and not cls._is_toc_chunk(ch)
+            and not getattr(ch, "is_boilerplate", False)
+        ]
+        if not unseen_chunks:
+            return top
+
+        injected: List[FusedCandidate] = []
+        q_raw = req.resolved_query or ""
+
+        # --- Mode 2A: Dual-Entity Split-Retrieve ---
+        try:
+            from src.unified_encoder.model import _split_polarity_entities, normalize_vi_ascii
+        except Exception:
+            _split_polarity_entities = None  # type: ignore[assignment]
+            normalize_vi_ascii = None  # type: ignore[assignment]
+
+        if _split_polarity_entities is not None:
+            entities, _pred = _split_polarity_entities(q_raw)
+            if len(entities) >= 2:
+                top_joined_norm = " ".join(
+                    normalize_vi_ascii(f"{c.chunk.section} {c.chunk.text}") for c in top[:top_k]
+                )
+                ent_tok_lists = [
+                    [t for t in norm_tokens(e) if len(t) >= 2] for e in entities[:2]
+                ]
+                shared_ent_toks = set(ent_tok_lists[0]) & set(ent_tok_lists[1])
+                for e_idx, e_toks in enumerate(ent_tok_lists):
+                    if not e_toks:
+                        continue
+                    distinct = [t for t in e_toks if t not in shared_ent_toks] or e_toks
+                    e_phrase = " ".join(e_toks)
+                    top_toks = set(top_joined_norm.split())
+                    already_covered = (e_phrase in top_joined_norm) or (
+                        len(set(distinct) & top_toks) / max(len(set(distinct)), 1) >= 0.75
+                    )
+                    if already_covered:
+                        continue
+
+                    # Hop-2 targeted search for missing entity strictly within `unseen_chunks`
+                    best_ch = None
+                    best_hop_sc = 0.0
+                    distinct_set = set(distinct)
+                    e_set = set(e_toks)
+                    for ch in unseen_chunks:
+                        if ch.chunk_id in seen_cids:
+                            continue
+                        ch_sec_norm = normalize_vi_ascii(ch.section or "")
+                        ch_all_norm = normalize_vi_ascii(f"{ch.section} {ch.text}")
+                        ch_toks = set(ch_all_norm.split())
+                        if not (distinct_set & ch_toks):
+                            continue
+                        phrase_hit = 1.0 if e_phrase in ch_all_norm else 0.0
+                        sec_hit = 1.0 if (e_phrase in ch_sec_norm or (distinct_set <= set(ch_sec_norm.split()))) else 0.0
+                        cov_d = len(distinct_set & ch_toks) / max(len(distinct_set), 1)
+                        cov_e = len(e_set & ch_toks) / max(len(e_set), 1)
+                        sc_h = 2.0 * sec_hit + 1.5 * phrase_hit + 1.0 * cov_d + 0.5 * cov_e
+                        if sc_h > best_hop_sc and (phrase_hit > 0 or cov_d >= 0.65):
+                            best_hop_sc = sc_h
+                            best_ch = ch
+                    if best_ch is not None:
+                        seen_cids.add(best_ch.chunk_id)
+                        injected.append(
+                            FusedCandidate(
+                                chunk_id=best_ch.chunk_id,
+                                chunk=best_ch,
+                                rrf_score=top_sc * 0.90,
+                                final_score=top_sc * 0.90,
+                                channel_scores={"hop2_dual_entity": round(best_hop_sc, 4)},
+                                channel_ranks={},
+                                matched_signals=[f"hop2_dual_entity:ent{e_idx + 1}"],
+                            )
+                        )
+
+        # --- Mode 2B: Iterative Bridge-Entity Hop-2 (strictly same winning doc) ---
+        if not injected:
+            same_doc_unseen = [ch for ch in unseen_chunks if ch.doc_id == win_doc_id and ch.chunk_id not in seen_cids]
+            q_toks_all = [t for t in norm_tokens(q_raw) if len(t) >= 3]
+            if same_doc_unseen and len(q_toks_all) >= 5:
+                top2_toks: Set[str] = set()
+                for c in top[:2]:
+                    top2_toks.update(norm_tokens(f"{c.chunk.section} {c.chunk.text}"))
+                uncovered = set(q_toks_all) - top2_toks
+                if len(uncovered) >= 2:
+                    # Extract capitalized multi-word bridge entities from Hop-1's top chunk (not already in query)
+                    q_low = q_raw.lower()
+                    bridge_phrases = re.findall(
+                        r"\b[A-ZÀ-Ỹ][a-zà-ỹ0-9]+(?:\s+[A-ZÀ-Ỹ][a-zà-ỹ0-9]+){1,3}\b",
+                        f"{top[0].chunk.section}. {top[0].chunk.text[:600]}",
+                    )
+                    bridge_toks: Set[str] = set()
+                    for bp in bridge_phrases[:10]:
+                        if bp.lower() not in q_low:
+                            bridge_toks.update(t for t in norm_tokens(bp) if len(t) >= 3)
+                    bridge_toks -= set(q_toks_all)
+
+                    hop2_scored: List[Tuple[float, Any]] = []
+                    for ch in same_doc_unseen:
+                        ch_toks = set(norm_tokens(f"{ch.section} {ch.text}"))
+                        unc_hits = len(uncovered & ch_toks)
+                        br_hits = len(bridge_toks & ch_toks)
+                        if unc_hits >= 1 or br_hits >= 2:
+                            sc_b = (
+                                1.4 * (unc_hits / max(len(uncovered), 1))
+                                + 0.9 * (br_hits / max(len(bridge_toks), 1) if bridge_toks else 0.0)
+                            )
+                            if sc_b >= 0.45:
+                                hop2_scored.append((sc_b, ch))
+
+                    if hop2_scored:
+                        hop2_scored.sort(key=lambda x: x[0], reverse=True)
+                        # Optional Head 3 verification on top-4 Hop-2 bridge candidates
+                        cand_h2 = hop2_scored[:4]
+                        best_h2_ch = cand_h2[0][1]
+                        best_h2_sc = cand_h2[0][0]
+                        if os.environ.get("USE_HEAD3_RERANK_REFUSAL", "0").strip() == "1":
+                            try:
+                                from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+                                if UnifiedEncoderRuntime.is_head3_enabled():
+                                    h3_rt = UnifiedEncoderRuntime.get_instance()
+                                    if h3_rt is not None:
+                                        h2_txts = [f"{ch.section}\n{ch.text[:400]}" for _, ch in cand_h2]
+                                        h2_probs = h3_rt.score_query_texts(q_raw, h2_txts)
+                                        reranked_h2 = [
+                                            (sc + 0.8 * float(ans_p), ch)
+                                            for (sc, ch), (_rel_p, ans_p) in zip(cand_h2, h2_probs)
+                                        ]
+                                        reranked_h2.sort(key=lambda x: x[0], reverse=True)
+                                        best_h2_sc, best_h2_ch = reranked_h2[0]
+                            except Exception:
+                                pass
+
+                        seen_cids.add(best_h2_ch.chunk_id)
+                        injected.append(
+                            FusedCandidate(
+                                chunk_id=best_h2_ch.chunk_id,
+                                chunk=best_h2_ch,
+                                rrf_score=top_sc * 0.86,
+                                final_score=top_sc * 0.86,
+                                channel_scores={"hop2_bridge": round(best_h2_sc, 4)},
+                                channel_ranks={},
+                                matched_signals=["hop2_bridge"],
+                            )
+                        )
+
+        if not injected:
+            return top
+        # Place Hop-2 recovered chunks right after top[0] so both Synthesizer and Head 6 see both hops!
+        merged = [top[0]] + injected + list(top[1:])
+        return merged[: max(top_k + len(injected), min(8, len(merged)))]
 
     @staticmethod
     def verify_evidence(
