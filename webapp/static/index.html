@@ -45,7 +45,7 @@
   </script>
   <link rel="icon" type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2'%3E%3Cpolygon points='12 2 2 7 12 12 22 7 12 2'/%3E%3Cpolyline points='2 17 12 22 22 17'/%3E%3Cpolyline points='2 12 12 17 22 12'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/styles.css?v=29" />
+  <link rel="stylesheet" href="/static/styles.css?v=30" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 
@@ -1040,9 +1040,10 @@
                   <p class="bench-card-sub">Thấp hơn là tốt hơn • Di chuột lên điểm đo để xem chi tiết từng mốc Step</p>
                 </div>
                 <div class="chart-head-right">
-                  <div class="chart-legend">
-                    <span><i class="legend-dot base"></i>BaselineHOPE</span>
-                    <span><i class="legend-dot struct"></i>StructHOPE</span>
+                  <div id="pplSeriesToggle" class="scale-toggle series-toggle" role="group" aria-label="Chọn mô hình hiển thị Val PPL">
+                    <button type="button" class="scale-btn active" data-series="both">Cả hai</button>
+                    <button type="button" class="scale-btn series-base" data-series="base" title="Chỉ xem đường di chuyển của BaselineHOPE (Bản gốc)"><i class="legend-dot base"></i>Bản gốc</button>
+                    <button type="button" class="scale-btn series-struct" data-series="struct" title="Chỉ xem đường di chuyển của StructHOPE (Bản cải tiến)"><i class="legend-dot struct"></i>Cải tiến</button>
                   </div>
                   <div class="scale-toggle" role="group" aria-label="Thang đo trục tung">
                     <button id="pplScaleLogBtn" type="button" class="scale-btn active">Log</button>
@@ -1060,15 +1061,19 @@
               <div class="bench-card-head">
                 <div>
                   <h3 class="bench-card-title">Quỹ đạo Training Loss theo Tokens (M)</h3>
-                  <p id="benchLossSub" class="bench-card-sub">Mẫu log thực tế dọc theo tiến trình huấn luyện</p>
+                  <p id="benchLossSub" class="bench-card-sub">Mẫu log thực tế dọc theo tiến trình huấn luyện • Di chuột để xem từng mốc</p>
                 </div>
-                <div class="chart-legend">
-                  <span><i class="legend-dot base"></i>BaselineHOPE</span>
-                  <span><i class="legend-dot struct"></i>StructHOPE</span>
+                <div class="chart-head-right">
+                  <div id="lossSeriesToggle" class="scale-toggle series-toggle" role="group" aria-label="Chọn mô hình hiển thị Training Loss">
+                    <button type="button" class="scale-btn active" data-series="both">Cả hai</button>
+                    <button type="button" class="scale-btn series-base" data-series="base" title="Chỉ xem đường di chuyển của BaselineHOPE (Bản gốc)"><i class="legend-dot base"></i>Bản gốc</button>
+                    <button type="button" class="scale-btn series-struct" data-series="struct" title="Chỉ xem đường di chuyển của StructHOPE (Bản cải tiến)"><i class="legend-dot struct"></i>Cải tiến</button>
+                  </div>
                 </div>
               </div>
               <div class="svg-chart-wrap">
                 <div id="chartTrainLoss" class="svg-chart-host"></div>
+                <div id="chartLossTooltip" class="chart-tooltip hidden"></div>
               </div>
             </section>
           </div>
@@ -1163,7 +1168,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=33"></script>
+  <script src="/static/app.js?v=34"></script>
 </body>
 
 </html>

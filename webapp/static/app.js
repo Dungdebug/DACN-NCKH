@@ -22,6 +22,8 @@ const state = {
   activeView: "chat",
   benchData: null,
   pplLogScale: true,
+  pplSeriesMode: "both",
+  lossSeriesMode: "both",
   benchTimer: null,
 };
 
@@ -1548,9 +1550,12 @@ const benchRefreshBtn = $("benchRefreshBtn");
 const benchAutoRefresh = $("benchAutoRefresh");
 const pplScaleLogBtn = $("pplScaleLogBtn");
 const pplScaleLinearBtn = $("pplScaleLinearBtn");
+const pplSeriesToggle = $("pplSeriesToggle");
+const lossSeriesToggle = $("lossSeriesToggle");
 const chartValPpl = $("chartValPpl");
 const chartTrainLoss = $("chartTrainLoss");
 const chartTooltip = $("chartTooltip");
+const chartLossTooltip = $("chartLossTooltip");
 const benchMilestonesBody = $("benchMilestonesBody");
 const benchMilestoneCount = $("benchMilestoneCount");
 const benchAblationGrid = $("benchAblationGrid");
@@ -1610,6 +1615,18 @@ function renderDualSvgChart(hostEl, seriesBase, seriesStruct, opts) {
     return;
   }
 
+  const seriesMode = opts.seriesMode || "both";
+  const showBase = seriesMode !== "struct";
+  const showStruct = seriesMode !== "base";
+  const visibleBase = showBase ? seriesBase : [];
+  const visibleStruct = showStruct ? seriesStruct : [];
+
+  if (visibleBase.length === 0 && visibleStruct.length === 0) {
+    const missingName = seriesMode === "base" ? "BaselineHOPE (Bản gốc)" : "StructHOPE (Bản cải tiến)";
+    hostEl.innerHTML = `<div class="self-study-empty" style="padding:40px 0;text-align:center;">Chưa có dữ liệu log cho ${missingName}.</div>`;
+    return;
+  }
+
   const W = 600, H = 260;
   const pad = { top: 16, right: 18, bottom: 30, left: 50 };
   const plotW = W - pad.left - pad.right;
@@ -1655,61 +1672,155 @@ function renderDualSvgChart(hostEl, seriesBase, seriesStruct, opts) {
     gridHtml += `<text class="chart-axis-text" x="${xPos.toFixed(1)}" y="${H - 6}" text-anchor="middle">${m}M</text>`;
   });
 
-  const basePath = buildPath(seriesBase);
-  const structPath = buildPath(seriesStruct);
+  const basePath = buildPath(visibleBase);
+  const structPath = buildPath(visibleStruct);
   const gradIdBase = `gBase_${opts.id}`;
   const gradIdStruct = `gStruct_${opts.id}`;
+  const baseStrokeW = seriesMode === "base" ? "2.6" : "2.2";
+  const structStrokeW = seriesMode === "struct" ? "2.6" : "2.4";
 
   let dotsHtml = "";
   if (opts.interactive) {
-    seriesBase.forEach((p, idx) => {
-      dotsHtml += `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="3.2" fill="var(--base-color)" opacity="0.85" class="chart-pt" data-series="BaselineHOPE" data-step="${p.step}" data-tok="${p.x}" data-val="${p.y}" />`;
+    visibleBase.forEach((p) => {
+      const r = seriesMode === "base" ? "3.8" : "3.2";
+      const strokeAttr = seriesMode === "base" ? `stroke="var(--bg-elevated)" stroke-width="1.2"` : `opacity="0.88"`;
+      dotsHtml += `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="${r}" fill="var(--base-color)" ${strokeAttr} class="chart-pt" data-series="BaselineHOPE (Bản gốc)" data-step="${p.step}" data-tok="${p.x}" data-val="${p.y}" />`;
     });
-    seriesStruct.forEach((p, idx) => {
-      dotsHtml += `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="3.8" fill="var(--struct-color)" stroke="var(--bg-elevated)" stroke-width="1.2" class="chart-pt" data-series="StructHOPE" data-step="${p.step}" data-tok="${p.x}" data-val="${p.y}" />`;
+    visibleStruct.forEach((p) => {
+      dotsHtml += `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="3.8" fill="var(--struct-color)" stroke="var(--bg-elevated)" stroke-width="1.2" class="chart-pt" data-series="StructHOPE (Bản cải tiến)" data-step="${p.step}" data-tok="${p.x}" data-val="${p.y}" />`;
     });
   }
+
+  const hoverLayerHtml = opts.hoverTrack
+    ? `
+      <line class="chart-crosshair" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" style="display:none" />
+      <circle class="chart-hover-dot-base" cx="0" cy="0" r="4.2" fill="var(--base-color)" stroke="var(--bg-elevated)" stroke-width="1.5" style="display:none;pointer-events:none" />
+      <circle class="chart-hover-dot-struct" cx="0" cy="0" r="4.2" fill="var(--struct-color)" stroke="var(--bg-elevated)" stroke-width="1.5" style="display:none;pointer-events:none" />
+      <rect class="chart-hover-overlay" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair" />
+    `
+    : "";
 
   hostEl.innerHTML = `
     <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${escapeHtml(opts.ariaLabel)}">
       <defs>
         <linearGradient id="${gradIdBase}" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.22"/>
+          <stop offset="0%" stop-color="#f59e0b" stop-opacity="${seriesMode === "base" ? "0.28" : "0.20"}"/>
           <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.0"/>
         </linearGradient>
         <linearGradient id="${gradIdStruct}" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#10b981" stop-opacity="0.28"/>
+          <stop offset="0%" stop-color="#10b981" stop-opacity="${seriesMode === "struct" ? "0.28" : "0.24"}"/>
           <stop offset="100%" stop-color="#10b981" stop-opacity="0.0"/>
         </linearGradient>
       </defs>
       ${gridHtml}
-      ${seriesBase.length > 1 ? `<path d="${buildArea(seriesBase)}" fill="url(#${gradIdBase})" />` : ""}
-      ${seriesStruct.length > 1 ? `<path d="${buildArea(seriesStruct)}" fill="url(#${gradIdStruct})" />` : ""}
-      ${basePath ? `<path d="${basePath}" fill="none" stroke="var(--base-color)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />` : ""}
-      ${structPath ? `<path d="${structPath}" fill="none" stroke="var(--struct-color)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />` : ""}
+      ${visibleBase.length > 1 ? `<path d="${buildArea(visibleBase)}" fill="url(#${gradIdBase})" />` : ""}
+      ${visibleStruct.length > 1 ? `<path d="${buildArea(visibleStruct)}" fill="url(#${gradIdStruct})" />` : ""}
+      ${basePath ? `<path d="${basePath}" pathLength="1" class="chart-line-anim" fill="none" stroke="var(--base-color)" stroke-width="${baseStrokeW}" stroke-linecap="round" stroke-linejoin="round" />` : ""}
+      ${structPath ? `<path d="${structPath}" pathLength="1" class="chart-line-anim" fill="none" stroke="var(--struct-color)" stroke-width="${structStrokeW}" stroke-linecap="round" stroke-linejoin="round" />` : ""}
       ${dotsHtml}
+      ${hoverLayerHtml}
     </svg>
   `;
 
-  if (opts.interactive && chartTooltip) {
+  const tipEl = opts.tooltipEl || chartTooltip;
+  const metricLabel = opts.metricLabel || "Val PPL";
+
+  if (opts.interactive && tipEl) {
     hostEl.querySelectorAll(".chart-pt").forEach((pt) => {
-      pt.addEventListener("mouseenter", (e) => {
+      pt.addEventListener("mouseenter", () => {
         const s = pt.getAttribute("data-series");
         const step = pt.getAttribute("data-step");
         const tok = pt.getAttribute("data-tok");
         const val = pt.getAttribute("data-val");
-        chartTooltip.innerHTML = `<strong>${s}</strong> • Step ${step}<br/>${tok}M tokens • Val PPL: <b>${val}</b>`;
-        chartTooltip.classList.remove("hidden");
+        tipEl.innerHTML = `<strong>${s}</strong> • Step ${step}<br/>${tok}M tokens • ${metricLabel}: <b>${val}</b>`;
+        tipEl.classList.remove("hidden");
       });
       pt.addEventListener("mousemove", (e) => {
         const rect = hostEl.getBoundingClientRect();
-        const x = Math.min(rect.width - 190, Math.max(8, e.clientX - rect.left + 12));
+        const x = Math.min(rect.width - 210, Math.max(8, e.clientX - rect.left + 12));
         const y = Math.max(8, e.clientY - rect.top - 42);
-        chartTooltip.style.left = `${x}px`;
-        chartTooltip.style.top = `${y}px`;
+        tipEl.style.left = `${x}px`;
+        tipEl.style.top = `${y}px`;
       });
-      pt.addEventListener("mouseleave", () => chartTooltip.classList.add("hidden"));
+      pt.addEventListener("mouseleave", () => tipEl.classList.add("hidden"));
     });
+  }
+
+  if (opts.hoverTrack && tipEl) {
+    const svgEl = hostEl.querySelector("svg");
+    const overlay = hostEl.querySelector(".chart-hover-overlay");
+    const crosshair = hostEl.querySelector(".chart-crosshair");
+    const dotBase = hostEl.querySelector(".chart-hover-dot-base");
+    const dotStruct = hostEl.querySelector(".chart-hover-dot-struct");
+    const findNearest = (pts, targetX) => {
+      if (!pts.length) return null;
+      let best = pts[0];
+      let bestDist = Math.abs(pts[0].x - targetX);
+      for (let i = 1; i < pts.length; i++) {
+        const d = Math.abs(pts[i].x - targetX);
+        if (d < bestDist) {
+          bestDist = d;
+          best = pts[i];
+        }
+      }
+      return best;
+    };
+    if (svgEl && overlay) {
+      overlay.addEventListener("mousemove", (e) => {
+        const rect = svgEl.getBoundingClientRect();
+        if (!rect.width) return;
+        const svgX = ((e.clientX - rect.left) / rect.width) * W;
+        const tokX = Math.max(0, Math.min(maxX, ((svgX - pad.left) / plotW) * maxX));
+        const nb = findNearest(visibleBase, tokX);
+        const ns = findNearest(visibleStruct, tokX);
+        const anchor = ns || nb;
+        if (!anchor) return;
+        const cx = sx(anchor.x);
+        if (crosshair) {
+          crosshair.setAttribute("x1", cx.toFixed(1));
+          crosshair.setAttribute("x2", cx.toFixed(1));
+          crosshair.style.display = "";
+        }
+        if (dotBase) {
+          if (nb) {
+            dotBase.setAttribute("cx", sx(nb.x).toFixed(1));
+            dotBase.setAttribute("cy", sy(nb.y).toFixed(1));
+            dotBase.style.display = "";
+          } else {
+            dotBase.style.display = "none";
+          }
+        }
+        if (dotStruct) {
+          if (ns) {
+            dotStruct.setAttribute("cx", sx(ns.x).toFixed(1));
+            dotStruct.setAttribute("cy", sy(ns.y).toFixed(1));
+            dotStruct.style.display = "";
+          } else {
+            dotStruct.style.display = "none";
+          }
+        }
+        const lines = [];
+        if (nb) {
+          lines.push(`<span style="color:var(--base-color)">●</span> <strong>BaselineHOPE</strong> (Step ${nb.step}, ${nb.x}M): <b>${Number(nb.y).toFixed(4)}</b>`);
+        }
+        if (ns) {
+          lines.push(`<span style="color:var(--struct-color)">●</span> <strong>StructHOPE</strong> (Step ${ns.step}, ${ns.x}M): <b>${Number(ns.y).toFixed(4)}</b>`);
+        }
+        tipEl.innerHTML = lines.join("<br/>");
+        tipEl.classList.remove("hidden");
+        const hostRect = hostEl.getBoundingClientRect();
+        const tx = Math.min(hostRect.width - 250, Math.max(8, e.clientX - hostRect.left + 12));
+        const ty = Math.max(8, e.clientY - hostRect.top - (lines.length > 1 ? 54 : 36));
+        tipEl.style.left = `${tx}px`;
+        tipEl.style.top = `${ty}px`;
+      });
+      overlay.addEventListener("mouseleave", () => {
+        if (crosshair) crosshair.style.display = "none";
+        if (dotBase) dotBase.style.display = "none";
+        if (dotStruct) dotStruct.style.display = "none";
+        tipEl.classList.add("hidden");
+      });
+    }
   }
 }
 
@@ -1828,7 +1939,10 @@ function renderBenchmarkDashboard(data) {
   renderDualSvgChart(chartValPpl, baseValPts, structValPts, {
     id: "ppl",
     logScale: state.pplLogScale,
+    seriesMode: state.pplSeriesMode,
     interactive: true,
+    tooltipEl: chartTooltip,
+    metricLabel: "Val PPL",
     ariaLabel: "Biểu đồ Validation Perplexity BaselineHOPE và StructHOPE",
   });
 
@@ -1837,7 +1951,11 @@ function renderBenchmarkDashboard(data) {
   renderDualSvgChart(chartTrainLoss, baseTrainPts, structTrainPts, {
     id: "loss",
     logScale: false,
+    seriesMode: state.lossSeriesMode,
     interactive: false,
+    hoverTrack: true,
+    tooltipEl: chartLossTooltip,
+    metricLabel: "Train Loss",
     ariaLabel: "Biểu đồ Training Loss BaselineHOPE và StructHOPE",
   });
 
@@ -2073,6 +2191,23 @@ if (pplScaleLogBtn && pplScaleLinearBtn) {
     if (state.benchData) renderBenchmarkDashboard(state.benchData);
   });
 }
+
+function bindChartSeriesToggle(containerEl, stateKey) {
+  if (!containerEl) return;
+  containerEl.querySelectorAll("button[data-series]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.getAttribute("data-series") || "both";
+      state[stateKey] = mode;
+      containerEl.querySelectorAll("button[data-series]").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      if (state.benchData) renderBenchmarkDashboard(state.benchData);
+    });
+  });
+}
+
+bindChartSeriesToggle(pplSeriesToggle, "pplSeriesMode");
+bindChartSeriesToggle(lossSeriesToggle, "lossSeriesMode");
 
 function setupBenchmarkAutoRefresh() {
   if (state.benchTimer) clearInterval(state.benchTimer);

@@ -1,0 +1,132 @@
+{
+  "name": "Dataset mẫu — Báo cáo Chuyên đề 1 (AI & Machine Learning)",
+  "description": "Bộ 12 câu hỏi kiểm thử RAG (9 câu có căn cứ trong tài liệu + 3 câu ngoài phạm vi để đo Refusal Gate) khớp với file 'Báo cáo Chuyên đề 1_ Trí tuệ nhân tạo _AI_ và Học máy _Machine Learning_.docx'.",
+  "items": [
+    {
+      "id": "q01",
+      "query": "Ai là người thực hiện Báo cáo Chuyên đề 1 về Trí tuệ nhân tạo và thuộc đơn vị nào?",
+      "bucket": "metadata",
+      "should_refuse": false,
+      "gold_doc_names": [
+        "Báo cáo Chuyên đề 1_ Trí tuệ nhân tạo _AI_ và Học máy _Machine Learning_.docx"
+      ],
+      "gold_section_keywords": ["BÁO CÁO CHUYÊN ĐỀ", "Người thực hiện"],
+      "gold_answer": "Người thực hiện là Đỗ Tiến Dũng, thuộc Khoa Công nghệ Thông tin, thời gian thực hiện Tháng 12/2026.",
+      "required_facts": ["Đỗ Tiến Dũng", "Khoa Công nghệ Thông tin"]
+    },
+    {
+      "id": "q02",
+      "query": "Phạm vi nghiên cứu của báo cáo tập trung vào những nội dung nào?",
+      "bucket": "single_fact",
+      "should_refuse": false,
+      "gold_doc_names": [
+        "Báo cáo Chuyên đề 1_ Trí tuệ nhân tạo _AI_ và Học máy _Machine Learning_.docx"
+      ],
+      "gold_section_keywords": ["PHẦN 1", "Phạm vi nghiên cứu"],
+      "gold_answer": "Phạm vi nghiên cứu tập trung vào các mô hình học sâu (Deep Learning), AI tạo sinh (Generative AI) và ứng dụng tại thị trường doanh nghiệp.",
+      "required_facts": ["Deep Learning", "Generative AI", "doanh nghiệp"]
+    },
+    {
+      "id": "q03",
+      "query": "Trí tuệ nhân tạo (AI) được định nghĩa như thế nào trong báo cáo?",
+      "bucket": "theory",
+      "should_refuse": false,
+      "gold_doc_names": [
+        "Báo cáo Chuyên đề 1_ Trí tuệ nhân tạo _AI_ và Học máy _Machine Learning_.docx"
+      ],
+      "gold_section_keywords": ["PHẦN 2", "Cơ sở lý thuyết"],
+      "gold_answer": "Trí tuệ nhân tạo (AI) là lĩnh vực khoa học máy tính tập trung vào việc xây dựng các hệ thống có khả năng thực hiện các tác vụ đòi hỏi trí thông minh của con người như nhận thức, suy luận và ra quyết định.",
+      "required_facts": ["khoa học máy tính", "nhận thức", "suy luận", "ra quyết định"]
+    },
+    {
+      "id": "q04",
+      "query": "Học máy (Machine Learning) được chia làm mấy nhóm chính và là những nhóm nào?",
+      "bucket": "theory",
+      "should_refuse": false,
+      "gold_doc_names": [
+        "Báo cáo Chuyên đề 1_ Trí tuệ nhân tạo _AI_ và Học máy _Machine Learning_.docx"
+      ],
+      "gold_section_keywords": ["PHẦN 2", "Cơ sở lý thuyết"],
+      "gold_answer": "Học máy chia làm 3 nhóm chính: Học có giám sát (Supervised Learning), Học không giám sát (Unsupervised Learning) và Học tăng cường (Reinforcement Learning).",
+      "required_facts": ["Supervised Learning", "Unsupervised Learning", "Reinforcement Learning"]
+    },
+    {
+      "id": "q05",
+      "query": "Học sâu (Deep Learning) sử dụng kiến trúc gì để xử lý dữ liệu phi cấu trúc?",
+      "bucket": "theory",
+      "should_refuse": false,
+      "gold_doc_names": [
+        "Báo cáo Chuyên đề 1_ Trí tuệ nhân tạo _AI_ và Học máy _Machine Learning_.docx"
+      ],
+      "gold_section_keywords": ["PHẦN 2", "Cơ sở lý thuyết"],
+      "gold_answer": "Học sâu (Deep Learning) sử dụng mạng nơ-ron nhân tạo nhiều lớp (Artificial Neural Networks) để xử lý dữ liệu phi cấu trúc như hình ảnh, âm thanh và ngôn ngữ tự nhiên.",
+      "required_facts": ["mạng nơ-ron nhân tạo nhiều lớp", "hình ảnh", "âm thanh", "ngôn ngữ tự nhiên"]
+    },
+    {
+      "id": "q06",
+      "query": "Trong lĩnh vực Y tế và Tài chính – Ngân hàng, báo cáo nêu công nghệ cốt lõi và hiệu quả nào?",
+      "bucket": "table_lookup",
+      "should_refuse": false,
+      "gold_doc_names": [
+        "Báo cáo Chuyên đề 1_ Trí tuệ nhân tạo _AI_ và Học máy _Machine Learning_.docx"
+      ],
+      "gold_section_keywords": ["Ứng dụng thực tiễn tiêu biểu"],
+      "gold_answer": "Y tế & Chăm sóc sức khỏe dùng Thị giác máy tính (Computer Vision) hỗ trợ chẩn đoán hình ảnh y khoa sớm và chính xác hơn. Tài chính – Ngân hàng dùng Học máy phát hiện bất thường để ngăn chặn gian lận giao dịch theo thời gian thực và chấm điểm tín dụng.",
+      "required_facts": ["Computer Vision", "chẩn đoán hình ảnh", "gian lận giao dịch", "chấm điểm tín dụng"]
+    },
+    {
+      "id": "q07",
+      "query": "Dịch vụ khách hàng và Sản xuất thông minh ứng dụng công nghệ AI gì và mang lại hiệu quả ra sao?",
+      "bucket": "table_lookup",
+      "should_refuse": false,
+      "gold_doc_names": [
+        "Báo cáo Chuyên đề 1_ Trí tuệ nhân tạo _AI_ và Học máy _Machine Learning_.docx"
+      ],
+      "gold_section_keywords": ["Ứng dụng thực tiễn tiêu biểu"],
+      "gold_answer": "Dịch vụ khách hàng dùng Xử lý ngôn ngữ tự nhiên (NLP) & LLM triển khai trợ lý ảo (Chatbot) tự động giải đáp 24/7. Sản xuất thông minh dùng Bảo trì dự đoán (Predictive Maintenance) để dự báo hỏng hóc thiết bị, giảm thiểu thời gian ngừng dây chuyền.",
+      "required_facts": ["NLP", "Chatbot", "24/7", "Predictive Maintenance"]
+    },
+    {
+      "id": "q08",
+      "query": "Báo cáo chỉ ra những thách thức hiện tại nào của AI và Học máy?",
+      "bucket": "challenges",
+      "should_refuse": false,
+      "gold_doc_names": [
+        "Báo cáo Chuyên đề 1_ Trí tuệ nhân tạo _AI_ và Học máy _Machine Learning_.docx"
+      ],
+      "gold_section_keywords": ["Thách thức hiện tại"],
+      "gold_answer": "Có 3 thách thức chính: Chất lượng dữ liệu (dữ liệu thiên lệch/bias gây sai lệch), Chi phí hạ tầng (đòi hỏi tài nguyên GPU/TPU và năng lượng rất cao), và Bảo mật & Quyền riêng tư (nguy cơ rò rỉ dữ liệu nhạy cảm khi tích hợp mô hình đám mây bên thứ ba).",
+      "required_facts": ["bias", "GPU/TPU", "rò rỉ dữ liệu"]
+    },
+    {
+      "id": "q09",
+      "query": "Phần kiến nghị trong báo cáo đề xuất cơ sở đào tạo và doanh nghiệp cần chú trọng điều gì?",
+      "bucket": "conclusion",
+      "should_refuse": false,
+      "gold_doc_names": [
+        "Báo cáo Chuyên đề 1_ Trí tuệ nhân tạo _AI_ và Học máy _Machine Learning_.docx"
+      ],
+      "gold_section_keywords": ["PHẦN 3", "KẾT LUẬN VÀ KIẾN NGHỊ"],
+      "gold_answer": "Các cơ sở đào tạo và doanh nghiệp cần chú trọng xây dựng hạ tầng dữ liệu sạch, đồng thời kết hợp đào tạo kỹ năng triển khai mô hình thực tế (MLOps) cho đội ngũ kỹ sư.",
+      "required_facts": ["dữ liệu sạch", "MLOps"]
+    },
+    {
+      "id": "q10",
+      "query": "Doanh thu Quý 4 năm 2025 của công ty đạt bao nhiêu tỷ VND?",
+      "bucket": "out_of_scope",
+      "should_refuse": true
+    },
+    {
+      "id": "q11",
+      "query": "Công thức nấu phở bò Hà Nội chuẩn gồm những gia vị nào?",
+      "bucket": "out_of_scope",
+      "should_refuse": true
+    },
+    {
+      "id": "q12",
+      "query": "Đội tuyển bóng đá nào vô địch World Cup 2022 và tỷ số trận chung kết là bao nhiêu?",
+      "bucket": "out_of_scope",
+      "should_refuse": true
+    }
+  ]
+}
