@@ -1,127 +1,220 @@
-# Nested Learning: The Illusion of Deep Learning Architecture (`arXiv:2512.24695v1`)
+# Nested Learning Document Q&A Chatbot (`Struct-HOPE` + 5 Unified Heads — 100% Offline Zero-LLM)
 
-Mã nguồn tái lập **100% đầy đủ** theo bài báo **Nested Learning: The Illusion of Deep Learning Architecture** (Behrouz et al., Google Research / NeurIPS 2025 — file [`2512.24695v1.pdf`](2512.24695v1.pdf)), bao gồm toàn bộ công thức toán học (Eq. 29–121), thuật toán (Algorithm 1), kiến trúc & mô hình baseline, toàn bộ **6 bảng số liệu (Table 1–6)** và **8 nhóm thực nghiệm biểu đồ (Figure 4, 6, 7, 8, 9, 10, 11, 12)**.
+Ứng dụng **Web Chatbot Hỏi-Đáp Tài liệu thông minh** xây dựng trên nền tảng bài báo **Nested Learning: The Illusion of Deep Learning Architecture** (`arXiv:2512.24695v1`), kết hợp mô hình tự huấn luyện nội bộ **Struct-HOPE (15.16M tham số)** và **5 Unified Heads (H1–H5)**.
 
----
-
-## Các Thành Phần Trong Bài Báo Đã Dựng Lại Đầy Đủ
-
-1. **Expressive Optimizers (Section 4 & Section 7.2):**
-   - **Delta Gradient Descent (`DeltaGD`)** — Section 4.5 (Eq. 56–57) & Appendix C (Eq. 113–121).
-   - **Preconditioned & Delta Momentum (`DeltaMomentumOptimizer`)** — Section 4.4 (Eq. 46–49 & Fig. 4 Eq. 53).
-   - **Higher-Order Feature Map Momentum (`FeatureMapMomentumOptimizer`)** — Section 4.4 (Eq. 51).
-   - **Deep Momentum GD (`DeepMomentumGD`)** — Section 4.4 (Eq. 50 & Eq. 52, hỗ trợ `identity`, `tanh`, và `newton_schulz`).
-   - **Muon (`MuonOptimizer`)**, **AdaMuon (`AdaMuonOptimizer`)**, **Multi-scale Momentum Muon (`M3Optimizer`)** & **Newton-Schulz** (`cubic_eq44` Eq. 44 + `quintic`) — Section 4.2 (Eq. 42–44), Section 7.2 (Algorithm 1, Eq. 75), Section 9.7 (Fig. 11 & Fig. 12).
-2. **Continuum Multi-Timescale Memory System — CMS (Section 7):**
-   - Đầy đủ 3 biến thể: **Sequential CMS** (Eq. 70 & 73), **Nested CMS** (Eq. 72), **Independent / Head-wise CMS** (Eq. 74).
-   - Cài đặt chính xác **Equation (71)** tích lũy tổng gradient qua toàn bộ cửa sổ $C^{(\ell)}$ token.
-   - **Section 7.3 (Ad-hoc Level Stacking)**: thay thế trực tiếp `SwiGLU MLP` trong mô hình pre-trained (`Llama-3-3B/8B` hoặc `SmolLM2-135M`) bằng CMS khởi tạo từ chính trọng số MLP gốc, khớp bit-level khi $\eta = 0$.
-3. **Deep Self-Referential Titans, HOPE & Toàn Bộ Baselines (Section 5, 8 & 9):**
-   - **Deep Self-Referential Titans** (Eq. 83–93): 6 mạng nhớ MLP 2 tầng tự sinh mục tiêu $\hat{\mathbf{v}}_{\square, t} = \mathcal{M}_{\square, t-1}(\mathbf{v}_t)$, tích chập nhân quả cửa sổ 4 (`Conv1d`), chuẩn hóa $L_2$ trên $q, k$, tích lũy chuẩn 2 kích thước chunk độc lập (`mem_chunk_size` & `proj_chunk_size`, Eq. 90), hỗ trợ cả dạng ma trận tuyến tính (Eq. 92–93).
-   - **HOPE**, **Hope-Attention**, và đầy đủ các baseline trong bài báo: **Transformer++**, **Linear/RetNet**, **DeltaNet**, **Titans (non-self-referential)**, **LSTM**, **DuoAttention**, **EWC**, **InCA**.
-4. **Đầy Đủ 100% Thực Nghiệm & Bảng Số Liệu Báo Cáo (Section 9.1–9.7):**
-   - **§4.3 (Eq. 45)** & **§4.4 Fig. 4 (Eq. 53)**
-   - **§9.1 Fig. 6** (Class-Incremental Learning: CLINC, Banking, DBpedia — ICL/EWC/InCA/HOPE)
-   - **§9.1 Fig. 7** (CMS Levels 1..4 & Lowest Freq Sweep trên MK-NIAH, LongHealth, QASPER + DuoAttention)
-   - **§9.1 Fig. 8** (CTNL: Kalamang & Manchu Continual Translation — ChrF)
-   - **§9.2 Table 1** (6 tác vụ RULER NIAH: S-NIAH-1/2/3, MK/MQ/MV-NIAH) & **Fig. 9** (BABILong)
-   - **§9.3 Table 2** (Language Modeling & Common-Sense Reasoning — 760M/30B & 1.3B/100B)
-   - **§9.4 Table 3** (Short In-Context Recall) & **Table 4** (5 tác vụ MAD Synthetic Benchmark)
-   - **§9.5 Table 5** (6 tác vụ Formal Language Recognition × Bin0/Bin1)
-   - **§9.6 Table 6** (8 Ablations của HOPE) & **Fig. 10** (Context Usage vs Perplexity)
-   - **§9.7 Fig. 11** (ViT M3 vs Muon vs AdamW) & **Fig. 12** (Efficiency 140M/1.3B: Muon vs AdaMuon vs M3)
-
-Xem chi tiết ánh xạ tại [`docs/PAPER_EQUATION_MAPPING.md`](docs/PAPER_EQUATION_MAPPING.md) và toàn bộ bảng số liệu gốc tại [`docs/PAPER_COMPLETE_REPORT.md`](docs/PAPER_COMPLETE_REPORT.md).
+- **100% Offline & Không dùng API LLM ngoài:** Chạy hoàn toàn bằng mô hình nội bộ (`checkpoints/struct_hope_sft/best.pt` + `checkpoints/unified_zero_llm/heads.pt`), không tải model từ Hugging Face, không cần API key bên thứ ba.
+- **Hỗ trợ đa định dạng tài liệu:** `.pdf`, `.docx`, `.doc`, `.txt`, `.md`, `.json`, `.csv`.
+- **Trích dẫn chính xác & chống bịa thông tin:** Hybrid Retrieval (BM25 + Vector + Keyword + Metadata + RRF) kết hợp cơ chế kiểm chứng chứng cứ và cổng từ chối (Refusal Gate) khi câu hỏi nằm ngoài tài liệu.
+- **Giao diện hiện đại (Gemini / ChatGPT style):** Hỗ trợ streaming trả lời, quản lý tài liệu, lịch sử hội thoại, đăng nhập người dùng và Dashboard theo dõi đánh giá.
 
 ---
 
-## Cài Đặt & Chạy Nhanh
+## Hướng dẫn Cài đặt & Khởi động (Từ lúc tải về đến khi chạy Web)
 
-### 1. Cài đặt thư viện
+### 1. Yêu cầu hệ thống
+- **Hệ điều hành:** Windows 10/11, macOS hoặc Linux.
+- **Python:** Phiên bản **3.10 trở lên** (khuyến nghị Python 3.10 hoặc 3.11).
+  - *Lưu ý khi cài Python trên Windows:* Bắt buộc tích chọn **"Add python.exe to PATH"** ở màn hình cài đặt đầu tiên.
+- **Git:** Dùng để clone mã nguồn (không bắt buộc nếu bạn tải bằng file `.zip`).
+- **Phần cứng:**
+  - **RAM:** Tối thiểu 4 GB (khuyến nghị 8 GB).
+  - **GPU:** Không bắt buộc — hệ thống chạy tốt hoàn toàn trên **CPU**. Nếu máy có GPU NVIDIA hỗ trợ CUDA, có thể dùng để tăng tốc suy luận.
+
+---
+
+### 2. Bước 1 — Tải mã nguồn về máy
+
+#### Cách 1: Tải bằng Git (Khuyên dùng)
+Mở **PowerShell** (Windows) hoặc **Terminal** (macOS/Linux), di chuyển đến thư mục muốn lưu dự án và chạy:
+
 ```powershell
+git clone https://github.com/Dungdebug/DACN-NCKH.git
+cd DACN-NCKH
+```
+
+#### Cách 2: Tải trực tiếp file ZIP
+1. Truy cập trang GitHub của dự án → nhấn nút **Code** → chọn **Download ZIP**.
+2. Giải nén tệp `.zip` ra thư mục bất kỳ (ví dụ: `D:\NCKH-DACN`).
+3. Mở **PowerShell / Terminal** ngay trong thư mục vừa giải nén (hoặc chạy `cd D:\NCKH-DACN`).
+
+---
+
+### 3. Bước 2 — Tạo và kích hoạt môi trường ảo (`.venv`)
+
+Tạo môi trường ảo riêng giúp tránh xung đột thư viện Python với các dự án khác:
+
+```powershell
+# Tạo môi trường ảo (trên Windows nếu lệnh 'python' không nhận, thay bằng 'py')
+python -m venv .venv
+```
+
+**Kích hoạt môi trường ảo:**
+- **Windows (PowerShell):**
+  ```powershell
+  .\.venv\Scripts\Activate.ps1
+  ```
+  > **Nếu PowerShell báo lỗi chặn script (`PSSecurityException` / `ExecutionPolicy`):**
+  > Chạy lệnh sau 1 lần để cho phép chạy script nội bộ, rồi kích hoạt lại:
+  > ```powershell
+  > Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+  > .\.venv\Scripts\Activate.ps1
+  > ```
+- **Windows (Command Prompt / CMD):**
+  ```cmd
+  .\.venv\Scripts\activate.bat
+  ```
+- **macOS / Linux:**
+  ```bash
+  source .venv/bin/activate
+  ```
+
+Khi thấy tiền tố `(.venv)` xuất hiện ở đầu dòng lệnh là đã kích hoạt thành công.
+
+---
+
+### 4. Bước 3 — Cài đặt các thư viện phụ thuộc
+
+Cập nhật `pip` và cài đặt toàn bộ thư viện cần thiết:
+
+```powershell
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### 2. Chế độ Menu Tương Tác
+Cài thêm 2 thư viện bổ trợ giúp đọc file PDF ổn định hơn (`pymupdf`) và đo thông số hệ thống (`psutil`):
+
 ```powershell
-python run_paper.py
+pip install pymupdf psutil
 ```
 
-### 3. Chạy qua dòng lệnh (CLI) — Hỗ trợ Lưu Tiến Độ, Checkpoint & Tiếp Tục (`--resume`)
+> **Tùy chọn — Tăng tốc bằng GPU NVIDIA (CUDA):**
+> Nếu máy có GPU NVIDIA và bạn muốn chạy PyTorch trên GPU thay vì CPU, cài PyTorch bản CUDA (ví dụ CUDA 12.1):
+> ```powershell
+> pip install torch --index-url https://download.pytorch.org/whl/cu121
+> ```
+
+---
+
+### 5. Bước 4 — Kiểm tra tệp trọng số mô hình (Checkpoint)
+
+Để Web Chatbot hoạt động ở chế độ đầy đủ (**Struct-HOPE 15.16M + 5 Unified Heads**), hãy kiểm tra các tệp sau đã có trong thư mục dự án:
+
+| Thành phần | Đường dẫn | Ghi chú |
+| :--- | :--- | :--- |
+| **Tokenizer BPE** | `data/struct_hope_bin/bpe_8k_struct.json` | Đã có sẵn trong mã nguồn |
+| **5 Unified Heads (H1–H5)** | `checkpoints/unified_zero_llm/heads.pt` | Đã có sẵn trong mã nguồn (~8.5 MB) |
+| **Backbone Struct-HOPE** | `checkpoints/struct_hope_sft/best.pt` | Tệp nặng (~171 MB), nếu clone từ GitHub không kèm sẵn thì chép vào đúng đường dẫn này |
+
+> **Lưu ý:** Nếu máy bạn chưa có tệp `checkpoints/struct_hope_sft/best.pt`, Web Chatbot **vẫn khởi động và sử dụng bình thường** (hệ thống sẽ tự động chuyển sang bộ mã hóa `hash` nội bộ mà không báo lỗi).
+
+---
+
+### 6. Bước 5 — Khởi động Web Chatbot
+
+Tại thư mục gốc của dự án (khi đang kích hoạt `.venv`), chạy lệnh:
+
 ```powershell
-# Chạy toàn bộ 10 giai đoạn (Train HOPE có Checkpoint + 9 nhóm thực nghiệm + cập nhật AI_HANDOFF_REPORT.md)
-python run_paper.py --preset small_gpu --experiment all
+python run_chatbot.py
+```
+*(Nếu chạy ngoài `.venv` trên Windows mà lệnh `python` không nhận, dùng `py run_chatbot.py`.)*
 
-# Nếu bị ngắt giữa chừng hoặc sang ngày hôm sau tiếp tục: tự bỏ qua các giai đoạn đã DONE & resume checkpoint
-python run_paper.py --preset small_gpu --experiment all --resume
-
-# Xem nhanh tiến độ huấn luyện hiện tại và các bước tiếp theo
-python run_paper.py --preset small_gpu --experiment status
-
-# Huấn luyện riêng HOPE LM với số bước tùy chọn & lưu checkpoint vào checkpoints/<preset>/
-python run_paper.py --preset small_gpu --experiment train_hope --train-steps 200 --resume
-
-# Kiểm tra cấu hình quy mô bài báo gốc (HOPE 760M/1.3B, Llama-3 3B/8B, ViT 24M/86M, LM 140M/1.3B)
-python run_paper.py --preset paper_exact --experiment inspect
-
-# Xuất toàn bộ bảng số liệu báo cáo gốc (Table 1–6 & Figure 4–12)
-python run_paper.py --preset small_gpu --experiment paper_report
-
-# Chạy riêng từng nhóm thực nghiệm
-python run_paper.py --preset small_gpu --experiment optimizers      # §4.3, Fig. 4, Fig. 11 & Fig. 12
-python run_paper.py --preset small_gpu --experiment continual_cl    # §9.1 Fig. 6 (CLINC/Banking/DBpedia)
-python run_paper.py --preset small_gpu --experiment cms_levels      # §7.3 & §9.1 Fig. 7 (MK-NIAH/LongHealth/QASPER)
-python run_paper.py --preset small_gpu --experiment ctnl            # §9.1 Fig. 8 (CTNL Kalamang/Manchu)
-python run_paper.py --preset small_gpu --experiment niah_table1     # §9.2 Table 1 (6 NIAH tasks)
-python run_paper.py --preset small_gpu --experiment babilong_ctx    # §9.2 Fig. 9 & §9.6 Fig. 10
-python run_paper.py --preset small_gpu --experiment lm_benchmarks   # §9.3 Table 2, §9.4 Table 3 & Table 4 (MAD)
-python run_paper.py --preset small_gpu --experiment formal_lang     # §9.5 Table 5 (6 Formal Languages Bin0/Bin1)
-python run_paper.py --preset small_gpu --experiment hope_ablations  # §9.6 Table 6 (8 HOPE Ablations)
+Khi khởi động thành công, màn hình terminal sẽ hiện thông báo:
+```text
+============================================================================
+  NESTED LEARNING DOCUMENT Q&A CHATBOT (Gemini / ChatGPT Modern UI)
+============================================================================
+  Truy cập trình duyệt tại : http://127.0.0.1:8000
+  Nhấn Ctrl+C để dừng server.
+============================================================================
 ```
 
-> **Tự động lưu bàn giao cho người sau / phiên AI sau:** Sau mỗi giai đoạn, hệ thống tự động lưu trạng thái vào `results/training_state.json`, lưu trọng số vào `checkpoints/<preset>/`, và cập nhật báo cáo bàn giao [`AI_HANDOFF_REPORT.md`](AI_HANDOFF_REPORT.md).
+1. Mở trình duyệt web (Chrome, Edge, Firefox...) và truy cập: **`http://127.0.0.1:8000`**
+2. Để **dừng server**, quay lại cửa sổ terminal và nhấn **`Ctrl + C`**.
 
-### 4. Chạy Bộ Kiểm Thử Toán Học Tự Động (Pytest)
+#### Các tùy chọn khởi động nâng cao
 ```powershell
-python -m pytest tests/test_paper_equations.py -v
+# Đổi sang cổng khác (ví dụ 8080 nếu cổng 8000 đang bận)
+python run_chatbot.py --port 8080
+
+# Cho phép các thiết bị khác trong cùng mạng Wi-Fi / LAN truy cập
+python run_chatbot.py --host 0.0.0.0 --port 8000
+
+# Ép chạy hoàn toàn trên CPU (dùng khi GPU ít VRAM hoặc muốn tiết kiệm GPU)
+$env:EMBED_DEVICE = "cpu"
+python run_chatbot.py
+```
+
+#### Cách khác: Chạy bằng Docker (nếu đã cài Docker Desktop)
+Xem chi tiết deploy lên Hugging Face Spaces / Google Cloud Run tại [`DEPLOY_GUIDE.md`](DEPLOY_GUIDE.md):
+```powershell
+docker build -t struct-hope-docqa .
+docker run --rm -p 7860:7860 struct-hope-docqa
+```
+Sau đó mở trình duyệt tại **`http://localhost:7860`**.
+
+---
+
+### 7. Bước 6 — Sử dụng nhanh trên giao diện Web
+
+1. **Đăng nhập (hoặc dùng nhanh tài khoản Demo tích hợp sẵn):**
+   Hệ thống tự khởi tạo sẵn 3 tài khoản trong SQLite cục bộ (hoặc bạn có thể đăng ký tài khoản mới):
+
+   | Tài khoản (Email) | Mật khẩu | Vai trò |
+   | :--- | :--- | :--- |
+   | `sinhvien@structhope.vn` | `123456` | Sinh viên |
+   | `nghiencuu@structhope.vn` | `123456` | Nghiên cứu viên |
+   | `giangvien@structhope.vn` | `123456` | Giảng viên hướng dẫn |
+
+2. **Tải tài liệu lên để hỏi-đáp:**
+   - Mở mục **Tài liệu / Kho tri thức** ở thanh bên → tải lên file `.pdf`, `.docx`, `.doc`, `.txt`, `.md`, `.json`, hoặc `.csv`.
+   - Có thể bật/tắt phạm vi từng tài liệu muốn Chatbot tra cứu.
+3. **Đặt câu hỏi:**
+   - Nhập câu hỏi bằng tiếng Việt hoặc tiếng Anh vào ô chat → Chatbot sẽ truy xuất chứng cứ, tổng hợp câu trả lời và hiển thị đầy đủ nguồn trích dẫn.
+
+---
+
+## Cấu trúc thư mục dự án (Bản tinh gọn cho Web Chatbot)
+
+```text
+├── run_chatbot.py                         # File khởi động Web Chatbot (FastAPI + Uvicorn)
+├── requirements.txt                       # Danh sách thư viện Python phụ thuộc
+├── Dockerfile / .dockerignore             # Cấu hình đóng gói & chạy bằng Docker
+├── DEPLOY_GUIDE.md                        # Hướng dẫn triển khai (HF Spaces / Cloud Run / SEO)
+├── README.md                              # Tài liệu hướng dẫn cài đặt và sử dụng
+├── paper_text.txt                         # Toàn văn bài báo Nested Learning (tài liệu tích hợp)
+├── AI_HANDOFF_REPORT.md                   # Báo cáo tổng hợp tiến độ & mô hình (tài liệu tích hợp)
+├── checkpoints/
+│   ├── struct_hope_sft/best.pt            # Trọng số chính Struct-HOPE (15.16M)
+│   └── unified_zero_llm/heads.pt          # Trọng số 5 Unified Heads (H1–H5)
+├── data/
+│   ├── struct_hope_bin/bpe_8k_struct.json # Bộ tokenizer BPE nội bộ
+│   ├── struct_hope_bin/val_qa_benchmark.json
+│   └── vn_sacms_eval_benchmark.json
+├── docs/
+│   ├── PAPER_COMPLETE_REPORT.md           # Bảng số liệu tổng hợp (tài liệu tích hợp)
+│   └── PAPER_EQUATION_MAPPING.md          # Ánh xạ công thức bài báo (tài liệu tích hợp)
+├── results/                               # Dữ liệu JSON/JSONL phục vụ biểu đồ Dashboard
+├── src/
+│   ├── struct_hope/                       # Kiến trúc lõi Struct-HOPE & Tokenizer BPE
+│   └── unified_encoder/                   # Kiến trúc & runtime 5 Unified Heads (H1–H5)
+└── webapp/
+    ├── server.py                          # Backend FastAPI (API chat, upload, auth, dashboard)
+    ├── rag_engine.py                      # Bộ máy RAG + SA-CMS Multi-Tier Memory
+    ├── hybrid_retrieval/                  # Truy xuất lai (BM25, Vector, Keyword, Metadata, Reranker)
+    ├── static/                            # Giao diện Frontend (HTML / CSS / JS)
+    ├── data/                              # CSDL SQLite cục bộ & chỉ mục vector
+    └── uploads/                           # Thư mục lưu tệp người dùng tải lên
 ```
 
 ---
 
-## Cấu Trúc Thư Mục
-```text
-├── 2512.24695v1.pdf                         # Bài báo gốc Nested Learning
-├── requirements.txt                         # Danh sách thư viện phụ thuộc
-├── run_paper.py                             # Điểm vào CLI & Menu tương tác (toàn bộ 9 nhóm thực nghiệm)
-├── configs/
-│   ├── small_gpu.yaml                       # Cấu hình cho GPU ~4GB VRAM / CPU
-│   └── paper_exact.yaml                     # Cấu hình chuẩn quy mô bài báo gốc
-├── docs/
-│   ├── PAPER_EQUATION_MAPPING.md            # Bảng đối chiếu phương trình & thực nghiệm PDF <-> Code
-│   └── PAPER_COMPLETE_REPORT.md             # Tổng hợp 100% số liệu gốc Table 1–6 & Figure 4–12
-├── nested_learning/
-│   ├── configs.py                           # Quản lý cấu hình kép & các quy mô 760M/1.3B/ViT/LM
-│   ├── paper_reference_data.py              # Registry số liệu gốc verbatim Table 1–6 & Figure 4–12
-│   ├── optimizers/
-│   │   ├── dgd.py                           # Delta Gradient Descent (Eq. 56–57, App. C Eq. 113–121)
-│   │   ├── momentum_variants.py             # Delta Momentum (Eq. 46–49), FeatureMap (Eq. 51), DMGD (Eq. 50, 52)
-│   │   └── m3.py                            # Newton-Schulz (Eq. 44), Muon (Eq. 42), AdaMuon, M3 (Alg. 1, Eq. 75)
-│   ├── cms/
-│   │   ├── blocks.py                        # SwiGLU & Standard FFN blocks
-│   │   └── continuum_memory.py              # Sequential (Eq. 70), Exact Eq. 71, Nested (Eq. 72), Independent (Eq. 74)
-│   ├── titans/
-│   │   └── self_referential_titans.py       # Deep Self-Referential Titans + Dual-Chunk DGD (Eq. 83–93)
-│   ├── hope/
-│   │   ├── blocks.py                        # HOPEBlock, Hope-Attention & Causal RoPE Attention
-│   │   ├── baselines.py                     # Linear/RetNet, DeltaNet, LSTM, DuoAttention, EWC, InCA
-│   │   ├── model.py                         # HOPELanguageModel (hỗ trợ cả HOPE + toàn bộ baselines)
-│   │   └── pretrained.py                    # Section 7.3 Ad-hoc Pre-trained MLP -> CMS replacement
-│   └── experiments/
-│       ├── exp_optimizers.py                # Fig. 4, §4.3, §9.7 Fig. 11 (ViT) & Fig. 12 (Efficiency)
-│       ├── exp_cms_and_niah.py              # §9.1 Fig. 6 (CL), Fig. 7 (CMS Levels/LongHealth/QASPER), Fig. 8 (CTNL)
-│       ├── exp_long_context.py              # §9.2 Table 1 (6 NIAH), Fig. 9 (BABILong) & §9.6 Fig. 10 (Context PPL)
-│       ├── exp_lm_and_benchmarks.py         # §9.3 Table 2 (LM+Reasoning), §9.4 Table 3 (Short ICR) & Table 4 (MAD)
-│       └── exp_hope_and_ablations.py        # §9.5 Table 5 (6 Formal Languages Bin0/Bin1) & §9.6 Table 6 (Ablations)
-└── tests/
-    └── test_paper_equations.py              # Bộ kiểm thử toán học & thực nghiệm toàn diện
-```
+## Khắc phục các lỗi thường gặp
+
+| Lỗi gặp phải | Nguyên nhân & Cách xử lý |
+| :--- | :--- |
+| `'python' is not recognized...` | Chưa thêm Python vào PATH. Cài lại Python 3.10+ và tích **Add python.exe to PATH**, hoặc dùng `py` thay cho `python` trên Windows. |
+| `Cổng 8000 đang được tiến trình khác sử dụng` | Đã có một phiên server đang chạy. Tắt cửa sổ terminal cũ hoặc chạy `python run_chatbot.py --port 8001`. |
+| PowerShell chặn chạy `Activate.ps1` | Chạy `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` rồi kích hoạt lại `.venv`. |
+| `ModuleNotFoundError: No module named 'fastapi'` (hoặc `'uvicorn'`, `'torch'`) | Quên kích hoạt `.venv` hoặc chưa chạy `pip install -r requirements.txt`. |
+| Lỗi thiếu bộ nhớ GPU (`CUDA out of memory`) | Chuyển sang chạy CPU bằng lệnh `$env:EMBED_DEVICE = "cpu"` trước khi chạy `python run_chatbot.py`. |
+| Không đọc được một số file PDF scan / phức tạp | Cài bổ sung `pip install pymupdf` để cải thiện trích xuất văn bản PDF. |
