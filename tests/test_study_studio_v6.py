@@ -292,3 +292,43 @@ def test_qa_regressions_no_cloze_leak_no_heading_echo_and_clean_chat_summary():
         assert "`[" not in f["text"], f"Raw backtick citation left in summary: {f['text']}"
         if "135 tín chỉ" in f["text"]:
             assert "Quy_che_2025" in f["doc_name"], f"Wrong doc attribution for 2025 fact: {f}"
+
+
+def test_natural_language_chat_summary_intent_and_no_recursion():
+    from webapp.studio import detect_chat_summary_intent
+
+    # Must match natural Vietnamese & English conversation-summary requests
+    assert detect_chat_summary_intent("tóm gọn lại cuộc trò chuyện này giúp tôi", has_history=True) is True
+    assert detect_chat_summary_intent("tóm tắt những gì nãy giờ mình hỏi đi", has_history=True) is True
+    assert detect_chat_summary_intent("tóm gọn lại đi", has_history=True) is True
+    assert detect_chat_summary_intent("summarize our conversation", has_history=False) is True
+
+    # Must NOT hijack document summary or normal Q&A
+    assert detect_chat_summary_intent("tóm tắt cả 2 tài liệu này", has_history=True) is False
+    assert detect_chat_summary_intent("tóm tắt chương 2 của file PDF", has_history=True) is False
+    assert detect_chat_summary_intent("Quy chế 2023 yêu cầu bao nhiêu tín chỉ?", has_history=True) is False
+
+    # Repeated chat summary turns must be skipped (no recursive self-summarization)
+    engine = _make_mock_engine()
+    msgs = [
+        {"role": "user", "content": "Quy chế 2023 yêu cầu bao nhiêu tín chỉ?"},
+        {
+            "role": "assistant",
+            "content": "Chương trình cử nhân chuẩn yêu cầu tối thiểu 120 tín chỉ tích lũy trong 4 năm.",
+            "citations": [{"doc_id": "doc_qc_2023", "doc_name": "Quy_che_2023.md", "section": "1. Khối lượng tín chỉ"}],
+            "telemetry": {"refused": False},
+        },
+        {"role": "user", "content": "tóm gọn lại cuộc trò chuyện này"},
+        {
+            "role": "assistant",
+            "content": "# Ghi chú Ôn tập từ Phiên Hỏi Đáp (Struct-HOPE Zero-LLM)\n- Tổng lượt hỏi: 1",
+            "citations": [],
+            "telemetry": {"refused": False, "studio_task": "chat_summary"},
+        },
+    ]
+    cs = summarize_chat_session(msgs, engine=engine, active_doc_ids=["doc_qc_2023"], max_bullets=6)
+    assert cs["turn_count"] == 1
+    assert cs["answered_count"] == 1
+    assert cs["citations"] and cs["citations"][0]["index"] == 1
+    assert isinstance(cs["citations"][0]["relevance_pct"], (int, float))
+    assert "latency_sec" in cs["telemetry"] and cs["telemetry"]["engine"].startswith("Struct-HOPE")

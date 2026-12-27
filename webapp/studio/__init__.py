@@ -6,7 +6,7 @@ import hashlib
 from typing import List, Optional
 
 from webapp.studio.algorithm_map import build_algorithm_lineage_payload
-from webapp.studio.chat_summary import summarize_chat_session
+from webapp.studio.chat_summary import detect_chat_summary_intent, summarize_chat_session
 from webapp.studio.compare import compare_two_documents
 from webapp.studio.mindmap import build_document_mindmap
 from webapp.studio.multidoc_ai import (
@@ -30,6 +30,7 @@ __all__ = [
     "compare_two_documents",
     "generate_grounded_quiz_or_exam",
     "grade_exam_submission",
+    "detect_chat_summary_intent",
     "summarize_chat_session",
     "build_algorithm_lineage_payload",
     "detect_multidoc_studio_intent",

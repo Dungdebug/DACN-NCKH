@@ -2465,6 +2465,44 @@ class DocumentRAGEngine:
             else {d.doc_id for d in self.documents.values() if d.enabled}
         )
 
+        # --- Natural-Language Chat-Session Summarization (Homegrown Zero-LLM: Head 3 + Head 5 + Head 1 MMR) ---
+        if norm_mode != "full_context":
+            try:
+                from webapp.studio.chat_summary import detect_chat_summary_intent, summarize_chat_session
+
+                if detect_chat_summary_intent(query, has_history=bool(history)):
+                    ordered_allowed_cs = [
+                        did for did in (active_doc_ids if active_doc_ids is not None else list(self.documents.keys()))
+                        if did in allowed_ids
+                    ]
+                    cs = summarize_chat_session(
+                        messages=history or [],
+                        engine=self,
+                        active_doc_ids=ordered_allowed_cs or None,
+                        max_bullets=10,
+                    )
+                    gates = self._compute_gate_activations(query, [], mode=norm_mode)
+                    tel_cs = dict(cs.get("telemetry") or {})
+                    tel_cs.update(
+                        {
+                            "refused": False,
+                            "studio_task": "chat_summary",
+                            "turn_count": cs.get("turn_count", 0),
+                            "answered_count": cs.get("answered_count", 0),
+                            "unanswered_count": cs.get("unanswered_count", 0),
+                        }
+                    )
+                    return {
+                        "answer": cs["export_markdown"],
+                        "citations": cs.get("citations") or [],
+                        "resolution": resolution,
+                        "context_fusion": ContextFusion.fuse(query, resolution, conv_state, user_ctx, []),
+                        "telemetry": tel_cs,
+                        "gate_activations": gates,
+                    }
+            except Exception:
+                pass
+
         # --- Multi-Document Summary & Q&A Generator (Homegrown Zero-LLM: SA-CMS + H1/H3/H5/H6) ---
         if norm_mode != "full_context" and allowed_ids:
             try:

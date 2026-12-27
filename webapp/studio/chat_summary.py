@@ -24,6 +24,79 @@ import numpy as np
 from webapp.studio._text_utils import clean_span_badge, strip_markdown_inline
 
 
+_CHAT_SUM_VERBS = (
+    "tom tat",
+    "tom gon",
+    "tong hop lai",
+    "tong ket",
+    "nhac lai",
+    "diem lai",
+    "summarize",
+    "summarise",
+    "summary of",
+    "recap",
+)
+_CHAT_SUM_TARGETS = (
+    "cuoc tro chuyen",
+    "doan chat",
+    "phien chat",
+    "hoi thoai",
+    "lich su chat",
+    "lich su hoi",
+    "nhung gi nay gio",
+    "nhung gi vua",
+    "nhung gi da hoi",
+    "nay gio",
+    "vua hoi",
+    "da hoi",
+    "da trao doi",
+    "cac cau hoi tren",
+    "o tren",
+    "this chat",
+    "our chat",
+    "the chat",
+    "conversation",
+    "chat history",
+)
+_DOC_SCOPE_CUES = (
+    "tai lieu",
+    "file",
+    "van ban",
+    "chuong",
+    "muc ",
+    "phan ",
+    "bao cao",
+    "pdf",
+    "docx",
+    "document",
+    "paper",
+    "ca 2",
+    "tat ca",
+)
+
+
+def _fold_vi(text: str) -> str:
+    s = unicodedata.normalize("NFD", str(text or "").lower().replace("đ", "d"))
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def detect_chat_summary_intent(query: str, has_history: bool = True) -> bool:
+    """Detects when a user asks in DocChat to summarize/recap the ongoing conversation."""
+    folded = _fold_vi(query)
+    if not folded:
+        return False
+    has_verb = any(v in folded for v in _CHAT_SUM_VERBS)
+    if not has_verb:
+        return False
+    if any(t in folded for t in _CHAT_SUM_TARGETS):
+        return True
+    if has_history and len(folded.split()) <= 8 and not any(c in folded for c in _DOC_SCOPE_CUES):
+        if any(k in folded for k in ("tom gon", "tom tat lai", "tong ket lai", "recap")):
+            return True
+    return False
+
+
 _SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _REFUSAL_MARKERS = (
     "khong tim thay",
@@ -105,7 +178,7 @@ def summarize_chat_session(
     except Exception:
         runtime = None
 
-    # Pair user -> assistant turns cleanly
+    # Pair user -> assistant turns cleanly (skip meta chat-summary turns to prevent recursive self-summarization)
     turns: List[Dict[str, Any]] = []
     pending_q: Optional[str] = None
     for msg in messages or []:
@@ -116,6 +189,14 @@ def summarize_chat_session(
         if role == "user":
             pending_q = content
         elif role == "assistant":
+            is_meta_summary = (
+                (pending_q and detect_chat_summary_intent(pending_q, has_history=True))
+                or content.lstrip().startswith("# Ghi chú Ôn tập từ Phiên Hỏi Đáp")
+                or content.lstrip().startswith("# Tóm tắt phiên hỏi đáp")
+            )
+            if is_meta_summary:
+                pending_q = None
+                continue
             turns.append(
                 {
                     "query": pending_q or "(Câu hỏi phiên chat)",
@@ -182,10 +263,15 @@ def summarize_chat_session(
                 ck = f"{did}::{c.get('chunk_id') or sec}"
                 if ck not in all_citations:
                     all_citations[ck] = {
+                        "index": len(all_citations) + 1,
                         "doc_id": did,
                         "doc_name": str(c.get("doc_name") or did).split(" (")[0],
                         "section": sec,
                         "chunk_id": str(c.get("chunk_id") or ""),
+                        "page_number": c.get("page_number") or c.get("page_start") or 1,
+                        "relevance_pct": c.get("relevance_pct") if c.get("relevance_pct") is not None else 95,
+                        "source_type": c.get("source_type") or "local",
+                        "text": str(c.get("text") or ""),
                     }
 
         raw_sents: List[str] = []
@@ -383,6 +469,8 @@ def summarize_chat_session(
         "suggested_sections": suggested_sections,
         "export_markdown": "\n".join(md_lines),
         "telemetry": {
+            "engine": "Struct-HOPE Chat Summarizer (Head 3 + Head 5 + Head 1 MMR)",
+            "mode": "chat_summary",
             "algorithm": "Head 3 Query-Conditioned Salience + Head 5 Factoid Span + Head 1 MMR Deduplication",
             "provenance": {
                 "neural": heads_used,
@@ -391,6 +479,7 @@ def summarize_chat_session(
             "history_words": history_words,
             "summary_words": summary_words,
             "compression_ratio": compression_ratio,
+            "latency_sec": round(latency_ms / 1000.0, 3),
             "latency_ms": latency_ms,
         },
     }

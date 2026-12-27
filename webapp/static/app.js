@@ -1141,6 +1141,16 @@ async function streamAnswer(query, sess, opts = {}) {
     Array.isArray(opts.activeDocIds) && opts.activeDocIds.length > 0
       ? opts.activeDocIds
       : state.documents.filter((d) => d.enabled).map((d) => d.doc_id);
+  const priorChatMessages = (sess.messages || [])
+    .slice(0, -2)
+    .slice(-30)
+    .filter((m) => m && m.content)
+    .map((m) => ({
+      role: m.role,
+      content: m.content,
+      citations: m.citations || [],
+      telemetry: m.telemetry || {},
+    }));
 
   try {
     const res = await fetch("/api/chat/stream", {
@@ -1155,6 +1165,7 @@ async function streamAnswer(query, sess, opts = {}) {
         allow_online: false,
         use_hybrid_retrieval: true,
         conversation_id: sess.id,
+        chat_messages: priorChatMessages,
         ui_context: {
           selected_text: (window.getSelection?.()?.toString() || "").trim().slice(0, 300),
           active_doc_id: activeDocIds.length === 1 ? activeDocIds[0] : "",

@@ -194,6 +194,7 @@ class ChatRequest(BaseModel):
     conversation_id: str = "default"
     snapshot_id: Optional[str] = None
     ui_context: Optional[Dict[str, Any]] = None
+    chat_messages: Optional[List[Dict[str, Any]]] = None
 
 
 class StudioCompareRequest(BaseModel):
@@ -1079,7 +1080,16 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
 
     def _prepare_chat():
         uid_local = _resolve_user_id(authorization)
-        hist = storage_l0.list_chat_history(user_id=uid_local, conversation_id=req.conversation_id, limit=8)
+        from webapp.studio.chat_summary import detect_chat_summary_intent
+
+        is_cs = detect_chat_summary_intent(q, has_history=True)
+        hist = storage_l0.list_chat_history(
+            user_id=uid_local,
+            conversation_id=req.conversation_id,
+            limit=40 if is_cs else 8,
+        )
+        if is_cs and req.chat_messages and len(req.chat_messages) >= len(hist):
+            hist = req.chat_messages[-40:]
         c_state = storage_l0.get_conversation_state(mem_conv_id, user_id=uid_local)
         u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=mem_conv_id)
         ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=mem_conv_id)
@@ -1136,7 +1146,16 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
 
     def _prepare_stream():
         uid_local = _resolve_user_id(authorization)
-        hist = storage_l0.list_chat_history(user_id=uid_local, conversation_id=req.conversation_id, limit=8)
+        from webapp.studio.chat_summary import detect_chat_summary_intent
+
+        is_cs = detect_chat_summary_intent(q, has_history=True)
+        hist = storage_l0.list_chat_history(
+            user_id=uid_local,
+            conversation_id=req.conversation_id,
+            limit=40 if is_cs else 8,
+        )
+        if is_cs and req.chat_messages and len(req.chat_messages) >= len(hist):
+            hist = req.chat_messages[-40:]
         c_state = storage_l0.get_conversation_state(mem_conv_id, user_id=uid_local)
         u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=mem_conv_id)
         ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=mem_conv_id)
