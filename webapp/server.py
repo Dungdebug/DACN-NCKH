@@ -19,6 +19,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import asyncio
+import hashlib
 import html
 import json
 import os
@@ -185,6 +186,7 @@ class ChatRequest(BaseModel):
     mode: str = "hybrid_sa_cms"  # "pure_sa_cms" | "hybrid_sa_cms"
     top_k: int = 5
     active_doc_ids: Optional[List[str]] = None
+    scope_mode: str = "all"  # "all" | "single" | "compare"
     allow_online: bool = False  # Ignored for document Q&A (100% internal)
     detail_level: str = "detailed"  # "concise" | "detailed"
     use_hybrid_retrieval: Optional[bool] = None  # Toggle Hybrid Retrieval module ON/OFF for A/B comparison
@@ -192,6 +194,39 @@ class ChatRequest(BaseModel):
     conversation_id: str = "default"
     snapshot_id: Optional[str] = None
     ui_context: Optional[Dict[str, Any]] = None
+
+
+class StudioCompareRequest(BaseModel):
+    doc_a_id: str
+    doc_b_id: str
+    max_sections: int = 16
+
+
+class StudioQuizRequest(BaseModel):
+    doc_ids: Optional[List[str]] = None
+    num_questions: int = 8
+    mode: str = "quiz"  # "quiz" | "exam"
+    include_true_false: bool = True
+    seed: int = 42
+
+
+class StudioExamGradeRequest(BaseModel):
+    questions: List[Dict[str, Any]]
+    user_answers: Dict[str, Any]
+
+
+class StudioChatSummaryRequest(BaseModel):
+    conversation_id: str = "default"
+    messages: Optional[List[Dict[str, Any]]] = None
+    active_doc_ids: Optional[List[str]] = None
+    max_bullets: int = 8
+
+
+class StudioMultiDocRequest(BaseModel):
+    doc_ids: Optional[List[str]] = None
+    num_questions: int = 8
+    bullets_per_doc: int = 4
+    include_cross_doc: bool = True
 
 
 class RetrievalConfigUpdateRequest(BaseModel):
@@ -967,13 +1002,20 @@ async def consolidate_document_self_study(doc_id: str) -> Dict[str, Any]:
     return res
 
 
+from webapp.studio import scoped_memory_conv_id as _scoped_memory_conv_id
+
+
 @app.get("/api/evidence/search")
-def search_evidence(q: str, top_k: int = 5) -> Dict[str, Any]:
+def search_evidence(q: str, top_k: int = 5, active_doc_ids: Optional[str] = None) -> Dict[str, Any]:
     if not q.strip():
         raise HTTPException(status_code=400, detail="Thiếu truy vấn tìm chứng cứ.")
-    allowed = {d.doc_id for d in engine.documents.values() if d.enabled}
+    if active_doc_ids is not None and active_doc_ids.strip():
+        requested = {x.strip() for x in active_doc_ids.split(",") if x.strip()}
+        allowed = {d.doc_id for d in engine.documents.values() if d.doc_id in requested}
+    else:
+        allowed = {d.doc_id for d in engine.documents.values() if d.enabled}
     hits = engine.vector_store.search(query=q.strip(), top_k=top_k, allowed_doc_ids=allowed)
-    return {"backend": engine.vector_store.backend, "hits": hits}
+    return {"backend": engine.vector_store.backend, "allowed_doc_ids": sorted(allowed), "hits": hits}
 
 
 def _persist_context_memory(
@@ -1033,12 +1075,14 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
     if not q:
         raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
 
+    mem_conv_id = _scoped_memory_conv_id(req.conversation_id, req.active_doc_ids)
+
     def _prepare_chat():
         uid_local = _resolve_user_id(authorization)
         hist = storage_l0.list_chat_history(user_id=uid_local, conversation_id=req.conversation_id, limit=8)
-        c_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid_local)
-        u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=req.conversation_id)
-        ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=req.conversation_id)
+        c_state = storage_l0.get_conversation_state(mem_conv_id, user_id=uid_local)
+        u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=mem_conv_id)
+        ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=mem_conv_id)
         storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
         return uid_local, hist, c_state, u_ctx, ep_boosts
 
@@ -1067,7 +1111,7 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
         )
 
     def _finish_chat():
-        _persist_context_memory(uid, req.conversation_id, q, res, req.active_doc_ids)
+        _persist_context_memory(uid, mem_conv_id, q, res, req.active_doc_ids)
         storage_l0.append_chat(
             "assistant",
             res["answer"],
@@ -1088,12 +1132,14 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
     if not q:
         raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
 
+    mem_conv_id = _scoped_memory_conv_id(req.conversation_id, req.active_doc_ids)
+
     def _prepare_stream():
         uid_local = _resolve_user_id(authorization)
         hist = storage_l0.list_chat_history(user_id=uid_local, conversation_id=req.conversation_id, limit=8)
-        c_state = storage_l0.get_conversation_state(req.conversation_id, user_id=uid_local)
-        u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=req.conversation_id)
-        ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=req.conversation_id)
+        c_state = storage_l0.get_conversation_state(mem_conv_id, user_id=uid_local)
+        u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=mem_conv_id)
+        ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=mem_conv_id)
         storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
         return uid_local, hist, c_state, u_ctx, ep_boosts
 
@@ -1125,7 +1171,7 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
                 )
 
             def _finish_stream():
-                _persist_context_memory(uid, req.conversation_id, q, result, req.active_doc_ids)
+                _persist_context_memory(uid, mem_conv_id, q, result, req.active_doc_ids)
                 storage_l0.append_chat(
                     "assistant",
                     result["answer"],
@@ -1520,6 +1566,153 @@ def benchmark_compare() -> Dict[str, Any]:
         "multidoc_longctx": multidoc_longctx,
         "edge_pareto": edge_pareto,
     }
+
+
+# =============================================================================
+# Struct-HOPE Study Studio v6.0 (NotebookLM Offline — 100% Zero-LLM) & Algorithm Map APIs
+# =============================================================================
+@app.get("/api/benchmark/algorithm-map")
+def benchmark_algorithm_map() -> Dict[str, Any]:
+    """Returns verified Baseline vs Group Algorithm Lineage + Head-by-Head Ablation + Studio Eval Matrix."""
+    from webapp.studio import build_algorithm_lineage_payload
+
+    return build_algorithm_lineage_payload(WORKSPACE_ROOT)
+
+
+@app.get("/api/studio/mindmap/{doc_id}")
+async def studio_mindmap(
+    doc_id: str,
+    max_depth: int = 3,
+    max_sections: int = 24,
+    max_concepts: int = 3,
+) -> Dict[str, Any]:
+    from webapp.studio import build_document_mindmap
+
+    async with _HEAVY_SEM:
+        try:
+            return await asyncio.to_thread(
+                partial(
+                    build_document_mindmap,
+                    engine,
+                    doc_id=doc_id,
+                    max_depth=max(1, min(max_depth, 4)),
+                    max_sections=max(4, min(max_sections, 40)),
+                    max_concepts_per_section=max(0, min(max_concepts, 5)),
+                )
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/studio/compare")
+async def studio_compare_docs(req: StudioCompareRequest) -> Dict[str, Any]:
+    from webapp.studio import compare_two_documents
+
+    async with _HEAVY_SEM:
+        try:
+            return await asyncio.to_thread(
+                partial(
+                    compare_two_documents,
+                    engine,
+                    doc_a_id=req.doc_a_id,
+                    doc_b_id=req.doc_b_id,
+                    max_sections=max(4, min(req.max_sections, 32)),
+                )
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/studio/quiz")
+async def studio_generate_quiz(req: StudioQuizRequest) -> Dict[str, Any]:
+    from webapp.studio import generate_grounded_quiz_or_exam
+
+    async with _HEAVY_SEM:
+        try:
+            return await asyncio.to_thread(
+                partial(
+                    generate_grounded_quiz_or_exam,
+                    engine,
+                    doc_ids=req.doc_ids,
+                    num_questions=req.num_questions,
+                    mode=req.mode,
+                    include_true_false=req.include_true_false,
+                    seed=req.seed,
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/studio/exam/grade")
+def studio_grade_exam(req: StudioExamGradeRequest) -> Dict[str, Any]:
+    from webapp.studio import grade_exam_submission
+
+    return grade_exam_submission(req.questions, req.user_answers)
+
+
+@app.post("/api/studio/chat-summary")
+async def studio_chat_summary(
+    req: StudioChatSummaryRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    from webapp.studio import summarize_chat_session
+
+    msgs = req.messages
+    if not msgs:
+        uid = _resolve_user_id(authorization)
+        msgs = await asyncio.to_thread(
+            partial(storage_l0.list_chat_history, user_id=uid, conversation_id=req.conversation_id, limit=40)
+        )
+    async with _HEAVY_SEM:
+        return await asyncio.to_thread(
+            partial(
+                summarize_chat_session,
+                messages=msgs or [],
+                engine=engine,
+                active_doc_ids=req.active_doc_ids,
+                max_bullets=max(3, min(req.max_bullets, 16)),
+            )
+        )
+
+
+@app.post("/api/studio/multidoc-summary")
+async def studio_multidoc_summary(req: StudioMultiDocRequest) -> Dict[str, Any]:
+    from webapp.studio import synthesize_multidoc_summary
+
+    async with _HEAVY_SEM:
+        try:
+            return await asyncio.to_thread(
+                partial(
+                    synthesize_multidoc_summary,
+                    engine,
+                    doc_ids=req.doc_ids,
+                    bullets_per_doc=max(2, min(req.bullets_per_doc, 8)),
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/studio/multidoc-qa")
+async def studio_multidoc_qa(req: StudioMultiDocRequest) -> Dict[str, Any]:
+    from webapp.studio import generate_multidoc_qa
+
+    async with _HEAVY_SEM:
+        try:
+            return await asyncio.to_thread(
+                partial(
+                    generate_multidoc_qa,
+                    engine,
+                    doc_ids=req.doc_ids,
+                    num_questions=max(2, min(req.num_questions, 20)),
+                    include_cross_doc=req.include_cross_doc,
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
 
 # =============================================================================

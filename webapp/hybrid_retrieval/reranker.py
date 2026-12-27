@@ -311,7 +311,12 @@ class HybridReranker:
             or len(mentioned_doc_ids) >= 2
             or any(
                 kw in norm_query
-                for kw in ("tat ca", "toan bo", "cac tai lieu", "cac file", "nhieu file", "tong hop", "so sanh", "compare", "all docs", "all files")
+                for kw in (
+                    "tat ca", "toan bo", "cac tai lieu", "cac file", "nhieu file", "nhieu tai lieu",
+                    "ca 2", "ca hai", "2 tai lieu", "hai tai lieu", "2 file", "hai file",
+                    "2 van ban", "hai van ban", "cac van ban", "tong hop", "so sanh",
+                    "compare", "both", "all docs", "all files",
+                )
             )
             or (wants_all and len(req.allowed_doc_ids) >= 2 and not chap_nums and len(mentioned_doc_ids) != 1)
         )
@@ -455,7 +460,12 @@ class HybridReranker:
                         best_matched_t = matched_t
 
         asks_all_files = any(
-            kw in norm_query for kw in ("cac tai lieu", "cac file", "nhieu file", "all docs", "all files")
+            kw in norm_query
+            for kw in (
+                "cac tai lieu", "cac file", "nhieu file", "nhieu tai lieu",
+                "ca 2", "ca hai", "2 tai lieu", "hai tai lieu", "2 file", "hai file",
+                "2 van ban", "hai van ban", "both docs", "both files", "all docs", "all files",
+            )
         )
         multi_doc_overview = (
             len(req.allowed_doc_ids) >= 2

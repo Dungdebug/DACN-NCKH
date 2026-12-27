@@ -1,0 +1,159 @@
+{
+  "suite": "Struct-HOPE Study Studio v6.0 — NotebookLM Offline Evaluation Matrix",
+  "data_origin": "measured_run",
+  "git_head": "259c945",
+  "seed": 42,
+  "corpus_stats": {
+    "docs": 24,
+    "doc_pairs": 12,
+    "domains": 4,
+    "zero_leakage": true
+  },
+  "hardware": {
+    "device": "cuda",
+    "peak_vram_mb": 104.3,
+    "total_eval_sec": 38.07
+  },
+  "tasks": [
+    {
+      "task_id": "mindmap_hierarchy",
+      "task_name": "1. Sơ đồ tư duy (Mindmap Hierarchy)",
+      "metric_name": "Structural Hierarchy F1",
+      "n_samples": 24,
+      "baseline": 0.0,
+      "proposed": 0.8571,
+      "baseline_display": "0.00% (Flat)",
+      "proposed_display": "85.71% (SA-CMS+H2+H1)",
+      "delta_display": "+85.71 pp",
+      "sig_display": "95% CI [85.7, 85.7] pp • p=0.0002",
+      "p50_ms": 243.9,
+      "p95_ms": 254.8,
+      "stats": {
+        "delta": 0.8571,
+        "ci_low": 0.8571,
+        "ci_high": 0.8571,
+        "p_value": 0.0002
+      }
+    },
+    {
+      "task_id": "compare_two_docs",
+      "task_name": "2. So sánh 2 Tài liệu (Diff & Conflict)",
+      "metric_name": "Conflict Detection F1 (Align F1)",
+      "n_samples": 12,
+      "baseline": 0.0,
+      "proposed": 0.9278,
+      "baseline_display": "0.00% (Align 97.6%)",
+      "proposed_display": "92.78% (Align 100.0%)",
+      "delta_display": "+92.78 pp",
+      "sig_display": "95% CI [84.5, 100.0] pp • p=0.0010",
+      "p50_ms": 40.1,
+      "p95_ms": 78.6,
+      "stats": {
+        "delta": 0.9278,
+        "ci_low": 0.8445,
+        "ci_high": 1.0,
+        "p_value": 0.001
+      }
+    },
+    {
+      "task_id": "grounded_quiz_exam",
+      "task_name": "3. Trắc nghiệm & Đề kiểm tra Grounded",
+      "metric_name": "Hard-Distractor Quality (N=43 câu, 100% Verbatim)",
+      "n_samples": 43,
+      "baseline": 0.1727,
+      "proposed": 0.7477,
+      "baseline_display": "17.27% (Phủ 75%)",
+      "proposed_display": "74.77% (Phủ 69%)",
+      "delta_display": "+57.50 pp",
+      "sig_display": "95% CI [42.3, 70.9] pp • p=0.0016",
+      "p50_ms": 447.7,
+      "p95_ms": 776.5,
+      "stats": {
+        "delta": 0.575,
+        "ci_low": 0.4227,
+        "ci_high": 0.7093,
+        "p_value": 0.0016
+      }
+    },
+    {
+      "task_id": "chat_session_summary",
+      "task_name": "4. Tóm tắt phiên Chat (Study Digest)",
+      "metric_name": "Grounded Fact Retention (0% OOS Leak)",
+      "n_samples": 24,
+      "baseline": 0.0069,
+      "proposed": 0.5556,
+      "baseline_display": "0.69% (OOS Leak 100%)",
+      "proposed_display": "55.56% (OOS Leak 0%)",
+      "delta_display": "+54.86 pp",
+      "sig_display": "95% CI [44.5, 64.6] pp • p=0.0002",
+      "p50_ms": 265.5,
+      "p95_ms": 276.5,
+      "stats": {
+        "delta": 0.5486,
+        "ci_low": 0.4445,
+        "ci_high": 0.6458,
+        "p_value": 0.0002
+      }
+    },
+    {
+      "task_id": "strict_focus_lock",
+      "task_name": "5. Focus 1 Tài liệu (0% Cross-Doc Leak)",
+      "metric_name": "Zero-Leakage Purity Rate (Twin Docs)",
+      "n_samples": 24,
+      "baseline": 0.0,
+      "proposed": 1.0,
+      "baseline_display": "0.00% (Unscoped)",
+      "proposed_display": "100.00% (Focus Lock)",
+      "delta_display": "+100.00 pp",
+      "sig_display": "95% CI [100.0, 100.0] pp • p=0.0002",
+      "p50_ms": 13.5,
+      "p95_ms": 19.5,
+      "stats": {
+        "delta": 1.0,
+        "ci_low": 1.0,
+        "ci_high": 1.0,
+        "p_value": 0.0002
+      }
+    }
+  ],
+  "detailed_ablations": {
+    "mindmap": {
+      "baseline_flat": 0.0,
+      "wo_head2": 0.8571,
+      "full_proposed": 0.8571
+    },
+    "compare": {
+      "baseline_lexical_no_rules": {
+        "conflict_f1": 0.0,
+        "align_f1": 0.9762
+      },
+      "wo_head1": {
+        "conflict_f1": 0.9278,
+        "align_f1": 0.9762
+      },
+      "wo_head6": {
+        "conflict_f1": 0.9167,
+        "align_f1": 1.0
+      },
+      "full_proposed": {
+        "conflict_f1": 0.9278,
+        "align_f1": 1.0
+      }
+    },
+    "quiz_exam": {
+      "baseline_random": {
+        "hard_distractor_rate": 0.1727,
+        "chapter_cov": 0.75
+      },
+      "wo_head1_distractors": {
+        "hard_distractor_rate": 0.112,
+        "chapter_cov": 0.6667
+      },
+      "full_proposed": {
+        "hard_distractor_rate": 0.7477,
+        "chapter_cov": 0.6875,
+        "questions_generated": 43
+      }
+    }
+  }
+}

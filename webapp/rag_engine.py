@@ -774,7 +774,7 @@ class DocumentRAGEngine:
 
     def _load_persisted_uploads(self) -> None:
         for fpath in sorted(self.uploads_dir.iterdir()):
-            if fpath.is_file() and fpath.suffix.lower() in SUPPORTED_UPLOAD_EXTENSIONS:
+            if fpath.is_file() and not fpath.name.startswith(".") and fpath.suffix.lower() in SUPPORTED_UPLOAD_EXTENSIONS:
                 try:
                     rep = extract_file_report(fpath)
                     if not rep.text.strip():
@@ -1858,7 +1858,12 @@ class DocumentRAGEngine:
             or len(mentioned_doc_ids) >= 2
             or any(
                 kw in norm_query
-                for kw in ("tat ca", "toan bo", "cac tai lieu", "cac file", "nhieu file", "tong hop", "so sanh", "compare", "all docs", "all files")
+                for kw in (
+                    "tat ca", "toan bo", "cac tai lieu", "cac file", "nhieu file", "nhieu tai lieu",
+                    "ca 2", "ca hai", "2 tai lieu", "hai tai lieu", "2 file", "hai file",
+                    "2 van ban", "hai van ban", "cac van ban", "tong hop", "so sanh",
+                    "compare", "both", "all docs", "all files",
+                )
             )
             or (wants_all and len(allowed_ids) >= 2 and not chap_nums and len(mentioned_doc_ids) != 1)
         )
@@ -2459,6 +2464,45 @@ class DocumentRAGEngine:
             if active_doc_ids is not None
             else {d.doc_id for d in self.documents.values() if d.enabled}
         )
+
+        # --- Multi-Document Summary & Q&A Generator (Homegrown Zero-LLM: SA-CMS + H1/H3/H5/H6) ---
+        if norm_mode != "full_context" and allowed_ids:
+            try:
+                from webapp.studio.multidoc_ai import (
+                    detect_multidoc_studio_intent,
+                    generate_multidoc_qa,
+                    synthesize_multidoc_summary,
+                )
+
+                ordered_allowed = [
+                    did for did in (active_doc_ids if active_doc_ids is not None else list(self.documents.keys()))
+                    if did in allowed_ids
+                ]
+                studio_intent = detect_multidoc_studio_intent(query, len(ordered_allowed))
+                if studio_intent == "multidoc_summary":
+                    s_res = synthesize_multidoc_summary(self, doc_ids=ordered_allowed, query=query)
+                    gates = self._compute_gate_activations(query, [], mode=norm_mode)
+                    return {
+                        "answer": s_res["answer"],
+                        "citations": s_res["citations"],
+                        "resolution": resolution,
+                        "context_fusion": ContextFusion.fuse(query, resolution, conv_state, user_ctx, []),
+                        "telemetry": s_res["telemetry"],
+                        "gate_activations": gates,
+                    }
+                if studio_intent == "multidoc_qa":
+                    q_res = generate_multidoc_qa(self, doc_ids=ordered_allowed, num_questions=8, include_cross_doc=True)
+                    gates = self._compute_gate_activations(query, [], mode=norm_mode)
+                    return {
+                        "answer": q_res["answer"],
+                        "citations": q_res["citations"],
+                        "resolution": resolution,
+                        "context_fusion": ContextFusion.fuse(query, resolution, conv_state, user_ctx, []),
+                        "telemetry": q_res["telemetry"],
+                        "gate_activations": gates,
+                    }
+            except Exception:
+                pass
 
         # --- RQ3 Mode 0: Full Context (explicit baseline mode preserved for RQ3 evaluation & tests) ---
         if norm_mode == "full_context":

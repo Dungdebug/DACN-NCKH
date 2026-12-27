@@ -413,13 +413,15 @@ async function fetchHealthAndDocs() {
   }
 }
 
-function renderDocuments() {
-  docList.innerHTML = "";
+function updateDocumentCountersUI() {
   const enabledCount = state.documents.filter((d) => d.enabled).length;
   docCountBadge.textContent = `${enabledCount}/${state.documents.length}`;
   composerScopeInfo.textContent = `Đang tra cứu trên ${enabledCount} tài liệu • Nhấn Enter để gửi, Shift+Enter xuống dòng`;
   if (typeof window._syncRagEvalDocChecklist === "function") {
     window._syncRagEvalDocChecklist();
+  }
+  if (window._hopeStudyStudio && typeof window._hopeStudyStudio.syncStudioDocs === "function") {
+    window._hopeStudyStudio.syncStudioDocs();
   }
 
   const hasUploads = state.documents.some((d) => d.category === "uploaded");
@@ -427,6 +429,11 @@ function renderDocuments() {
   if (uncheckAllDocsBtn) uncheckAllDocsBtn.classList.toggle("hidden", enabledCount === 0);
   clearAllDocsBtn.classList.toggle("hidden", state.documents.length === 0);
   restoreDocsBtn.classList.toggle("hidden", !state.hasHiddenBuiltins);
+}
+
+function renderDocuments() {
+  docList.innerHTML = "";
+  updateDocumentCountersUI();
 
   if (state.documents.length === 0) {
     const empty = document.createElement("div");
@@ -445,7 +452,7 @@ function renderDocuments() {
     cb.checked = doc.enabled;
     cb.addEventListener("change", async () => {
       doc.enabled = cb.checked;
-      renderDocuments();
+      updateDocumentCountersUI();
       await fetch(`/api/documents/${encodeURIComponent(doc.doc_id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -464,6 +471,20 @@ function renderDocuments() {
 
     const actionsWrap = document.createElement("div");
     actionsWrap.className = "doc-item-actions";
+
+    const focusBtn = document.createElement("button");
+    focusBtn.type = "button";
+    const isFocused = window._hopeStudyStudio && window._hopeStudyStudio.getFocusDocId && window._hopeStudyStudio.getFocusDocId() === doc.doc_id;
+    focusBtn.className = `doc-focus-btn${isFocused ? " active" : ""}`;
+    focusBtn.title = `Focus chỉ hỏi trên tài liệu "${doc.name}" (khóa 0% rò rỉ)`;
+    focusBtn.textContent = "Focus";
+    focusBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (window._hopeStudyStudio && typeof window._hopeStudyStudio.focusSingleDocument === "function") {
+        window._hopeStudyStudio.focusSingleDocument(doc.doc_id);
+      }
+    });
+    actionsWrap.appendChild(focusBtn);
 
     if (doc.category === "uploaded") {
       const upd = document.createElement("button");
@@ -768,13 +789,36 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+function formatOfflineMath(expr) {
+  let m = String(expr || "");
+  m = m.replace(/\\(?:mathrm|text|mathbf|operatorname)\{([^}]+)\}/g, "$1");
+  m = m.replace(/\\cdots|\\dots/g, "⋯").replace(/\\cdot/g, "·").replace(/\\times/g, "×");
+  m = m.replace(/\\ell/g, "ℓ").replace(/\\theta/g, "θ").replace(/\\alpha/g, "α").replace(/\\beta/g, "β");
+  m = m.replace(/\\gamma/g, "γ").replace(/\\lambda/g, "λ").replace(/\\Delta/g, "Δ").replace(/\\Sigma/g, "Σ");
+  m = m.replace(/\\eta/g, "η").replace(/\\le\b/g, "≤").replace(/\\ge\b/g, "≥").replace(/\\approx/g, "≈").replace(/\\in\b/g, "∈");
+  m = m.replace(/\^\{([^}]+)\}/g, "<sup>$1</sup>").replace(/_\{([^}]+)\}/g, "<sub>$1</sub>");
+  m = m.replace(/\^([a-zA-Z0-9])/g, "<sup>$1</sup>").replace(/_([a-zA-Z0-9])/g, "<sub>$1</sub>");
+  return `<span class="inline-math">${m}</span>`;
+}
+
 function renderInlineMarkdown(text) {
   let s = escapeHtml(text);
-  // Inline code
-  s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+  // Inline code (protect code spans first)
+  const codeHolders = [];
+  s = s.replace(/`([^`]+)`/g, (_, inner) => {
+    const idx = codeHolders.length;
+    codeHolders.push(`<code>${inner}</code>`);
+    return `@@ICODE_${idx}@@`;
+  });
+  // Clean offline inline LaTeX ($...$ and stray $$)
+  s = s.replace(/\$\$([^$]+)\$\$/g, (_, expr) => formatOfflineMath(expr));
+  s = s.replace(/\$([^$\n]{1,140})\$/g, (_, expr) => formatOfflineMath(expr));
+  s = s.replace(/\$\$/g, "");
   // Bold + italic
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  // Restore code spans
+  s = s.replace(/@@ICODE_(\d+)@@/g, (_, i) => codeHolders[Number(i)] || "");
   return s;
 }
 
@@ -1057,7 +1101,7 @@ function setStreamingUI(streaming) {
   sendBtn.title = streaming ? "Dừng tạo" : "Gửi câu hỏi";
 }
 
-async function sendPrompt(text) {
+async function sendPrompt(text, opts = {}) {
   const query = text.trim();
   if (!query || state.isStreaming) return;
 
@@ -1075,10 +1119,10 @@ async function sendPrompt(text) {
 
   promptInput.value = "";
   autoResizeTextarea();
-  await streamAnswer(query, sess);
+  await streamAnswer(query, sess, opts);
 }
 
-async function streamAnswer(query, sess) {
+async function streamAnswer(query, sess, opts = {}) {
   const assistantMsg = {
     role: "assistant",
     content: "",
@@ -1093,7 +1137,10 @@ async function streamAnswer(query, sess) {
   setStreamingUI(true);
   state.abortController = new AbortController();
 
-  const activeDocIds = state.documents.filter((d) => d.enabled).map((d) => d.doc_id);
+  const activeDocIds =
+    Array.isArray(opts.activeDocIds) && opts.activeDocIds.length > 0
+      ? opts.activeDocIds
+      : state.documents.filter((d) => d.enabled).map((d) => d.doc_id);
 
   try {
     const res = await fetch("/api/chat/stream", {
@@ -3098,17 +3145,25 @@ function initRagEvalDashboard() {
 
   if (!benchRagPanel || !datasetSelect) return;
 
+  const benchAlgoPanel = $("benchAlgoPanel");
+
   function setBenchSubtab(tab) {
-    ragEvalState.subtab = tab === "train" ? "train" : "rag";
+    ragEvalState.subtab = tab === "train" ? "train" : (tab === "algo" ? "algo" : "rag");
     const isRag = ragEvalState.subtab === "rag";
+    const isAlgo = ragEvalState.subtab === "algo";
+    const isTrain = ragEvalState.subtab === "train";
     benchRagPanel.classList.toggle("hidden", !isRag);
-    if (benchTrainPanel) benchTrainPanel.classList.toggle("hidden", isRag);
+    if (benchAlgoPanel) benchAlgoPanel.classList.toggle("hidden", !isAlgo);
+    if (benchTrainPanel) benchTrainPanel.classList.toggle("hidden", !isTrain);
     subtabBtns.forEach((b) => {
       const act = b.getAttribute("data-bench-subtab") === ragEvalState.subtab;
       b.classList.toggle("active", act);
       b.setAttribute("aria-selected", String(act));
     });
-    if (!isRag) fetchBenchmarkCompare();
+    if (isTrain) fetchBenchmarkCompare();
+    if (isAlgo && window._hopeStudyStudio && typeof window._hopeStudyStudio.loadDashboardAlgorithmMap === "function") {
+      window._hopeStudyStudio.loadDashboardAlgorithmMap();
+    }
   }
 
   subtabBtns.forEach((btn) => {
@@ -4391,4 +4446,14 @@ fetchSnapshots();
 fetchBenchmarkCompare();
 setupBenchmarkAutoRefresh();
 initRagEvalDashboard();
+window._hopeStudioHooks = {
+  getState: () => state,
+  getActiveSession,
+  sendPrompt,
+  fetchHealthAndDocs,
+  showToast,
+  renderDocuments,
+  renderInlineMarkdown,
+};
+
 setActiveView('chat');
