@@ -224,7 +224,7 @@ def summarize_chat_session(
 
     answered_turns: List[Dict[str, Any]] = []
     unanswered_gaps: List[Dict[str, Any]] = []
-    allowed_scope: Optional[Set[str]] = set(active_doc_ids) if active_doc_ids else None
+    allowed_scope: Optional[Set[str]] = set(active_doc_ids) if active_doc_ids is not None else None
     skipped_out_of_scope_turns = 0
     for t in turns:
         if _is_refused_answer(t["answer"], t.get("telemetry")):
@@ -268,8 +268,8 @@ def summarize_chat_session(
                         "doc_name": str(c.get("doc_name") or did).split(" (")[0],
                         "section": sec,
                         "chunk_id": str(c.get("chunk_id") or ""),
-                        "page_number": c.get("page_number") or c.get("page_start") or 1,
-                        "relevance_pct": c.get("relevance_pct") if c.get("relevance_pct") is not None else 95,
+                        "page_number": c.get("page_number") or c.get("page_start"),
+                        "relevance_pct": c.get("relevance_pct"),
                         "source_type": c.get("source_type") or "local",
                         "text": str(c.get("text") or ""),
                     }

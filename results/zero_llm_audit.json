@@ -1,0 +1,25 @@
+{
+  "root": "D:\\DACN-NCKH-baseline-hoan-chinh",
+  "scanned_py_files": 50,
+  "status": "PASS",
+  "syntax_errors": [],
+  "zero_llm_audit": {
+    "enforced": true,
+    "compliant": true,
+    "findings_count": 0,
+    "findings": []
+  },
+  "reproducibility_audit": {
+    "files_with_seeding": 3,
+    "stochastic_files_without_local_seed": 4,
+    "sample_unseeded_files": [
+      "src/struct_hope/sft_dataset.py",
+      "src/unified_encoder/dataset_builder.py",
+      "webapp/rag_eval.py",
+      "webapp/studio/quiz_exam.py"
+    ],
+    "hardcoded_abs_paths_count": 0,
+    "hardcoded_abs_paths_sample": []
+  },
+  "symbol_cross_ref": null
+}

@@ -266,7 +266,7 @@ def _select_doc_key_sentences(
                     "section": c["section"],
                     "chunk_id": c["chunk_id"],
                     "text": c["text"],
-                    "relevance_pct": min(99, max(72, int(round(c["salience"] * 100)))),
+                    "relevance_pct": min(99, max(1, int(round(float(c["salience"]) * 100)))),
                     "source_type": "local",
                 }
             )
@@ -285,10 +285,12 @@ def synthesize_multidoc_summary(
     plus a cross-document synthesis / conflict comparison section (100% Homegrown Zero-LLM).
     """
     t0 = time.perf_counter()
-    if doc_ids:
-        target_ids = [did for did in doc_ids if did in engine.documents][:max_docs]
+    if doc_ids is not None:
+        all_valid_ids = [did for did in doc_ids if did in engine.documents]
     else:
-        target_ids = [d.doc_id for d in engine.documents.values() if d.enabled][:max_docs]
+        all_valid_ids = [d.doc_id for d in engine.documents.values() if d.enabled]
+    target_ids = all_valid_ids[:max_docs]
+    requested_doc_count = len(all_valid_ids)
     if not target_ids:
         raise ValueError("Chưa có tài liệu nào đang bật để tóm tắt.")
 
@@ -389,6 +391,8 @@ def synthesize_multidoc_summary(
     return {
         "answer": "\n".join(md_parts).strip(),
         "doc_count": len(per_doc_summaries),
+        "requested_doc_count": requested_doc_count,
+        "coverage_truncated": requested_doc_count > len(per_doc_summaries),
         "per_doc_summaries": per_doc_summaries,
         "cross_doc": cross_doc,
         "citations": all_citations,
@@ -400,6 +404,7 @@ def synthesize_multidoc_summary(
             "latency_ms": latency_ms,
             "heads_used": heads_used,
             "docs_covered": [d["doc_id"] for d in per_doc_summaries],
+            "requested_doc_count": requested_doc_count,
         },
     }
 
@@ -492,6 +497,7 @@ def generate_multidoc_qa(
                                 "section": row["doc_a"]["section"],
                                 "chunk_id": row["doc_a"]["chunk_id"],
                                 "text": row["doc_a"]["excerpt"],
+                                "relevance_pct": min(99, max(1, int(round(float(row.get("similarity", 0.0)) * 100)))),
                             },
                             {
                                 "doc_id": db,
@@ -499,6 +505,7 @@ def generate_multidoc_qa(
                                 "section": row["doc_b"]["section"],
                                 "chunk_id": row["doc_b"]["chunk_id"],
                                 "text": row["doc_b"]["excerpt"],
+                                "relevance_pct": min(99, max(1, int(round(float(row.get("similarity", 0.0)) * 100)))),
                             },
                         ],
                         key_span=row["reason"][:72],
@@ -560,6 +567,7 @@ def generate_multidoc_qa(
                         "section": sec,
                         "chunk_id": b["chunk_id"],
                         "text": b["text"],
+                        "relevance_pct": min(99, max(1, int(round(float(b.get("salience", 0.0)) * 100)))) if b.get("salience") is not None else None,
                     }
                 ],
                 key_span=span_val,
@@ -594,7 +602,7 @@ def generate_multidoc_qa(
                     "section": c["section"],
                     "chunk_id": c.get("chunk_id", ""),
                     "text": c.get("text", ""),
-                    "relevance_pct": 95,
+                    "relevance_pct": c.get("relevance_pct"),
                     "source_type": "local",
                 }
             )

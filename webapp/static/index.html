@@ -45,7 +45,7 @@
   </script>
   <link rel="icon" type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2'%3E%3Cpolygon points='12 2 2 7 12 12 22 7 12 2'/%3E%3Cpolyline points='2 17 12 22 22 17'/%3E%3Cpolyline points='2 12 12 17 22 12'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/styles.css?v=32" />
+  <link rel="stylesheet" href="/static/styles.css?v=34" />
 </head>
 
 <body>
@@ -157,18 +157,6 @@
         </div>
       </div>
 
-      <div class="auth-divider"><span>hoặc</span></div>
-
-      <button id="googleLoginBtn" type="button" class="auth-google-btn">
-        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-          <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-          <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.04 21.19 7.21 24 12 24Z" />
-          <path fill="#FBBC05" d="M5.03 14.04c-.25-.74-.39-1.54-.39-2.36 0-.82.14-1.62.39-2.36V6.18H1.03C.37 7.5 0 9 0 11.68c0 2.68.37 4.18 1.03 5.5l4-3.14Z" />
-          <path fill="#EA4335" d="M12 4.75c1.8 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.04 2.81 1.03 6.86l4 3.14c.98-2.94 3.73-5.25 6.97-5.25Z" />
-        </svg>
-        <span>Đăng nhập bằng Google</span>
-      </button>
-
       <div class="auth-footer-switch">
         <span id="authSwitchPrefix">Chưa có tài khoản?</span>
         <button id="authSwitchBtn" type="button" class="auth-link-bold">Đăng ký ngay</button>
@@ -217,6 +205,19 @@
           </div>
         </div>
 
+        <!-- Multi-Notebook Selector (v7.0) -->
+        <div id="notebookBar" class="notebook-bar" aria-label="Sổ tay học tập">
+          <div class="notebook-bar-head">
+            <span class="notebook-bar-lbl">Sổ tay học tập</span>
+            <div class="notebook-bar-actions">
+              <button id="newNotebookBtn" type="button" class="mini-action-btn primary" title="Tạo sổ tay mới theo môn học">+ Mới</button>
+              <button id="saveNotebookDocsBtn" type="button" class="mini-action-btn" title="Lưu danh sách tài liệu đang bật vào sổ tay hiện tại">Lưu nguồn</button>
+              <button id="delNotebookBtn" type="button" class="mini-action-btn danger" title="Xóa sổ tay hiện tại" disabled>Xóa</button>
+            </div>
+          </div>
+          <select id="notebookSelect" class="rag-input notebook-select" aria-label="Chọn sổ tay"></select>
+        </div>
+
         <button id="newChatBtn" class="new-chat-btn" type="button">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
             stroke-linecap="round" stroke-linejoin="round">
@@ -227,19 +228,7 @@
         </button>
       </div>
 
-      <!-- Chat History Section -->
-      <div class="sidebar-section history-section">
-        <div class="section-label">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-          </svg>
-          <span>Gần đây</span>
-        </div>
-        <div id="chatHistoryList" class="chat-history-list"></div>
-      </div>
-
-      <!-- Knowledge Base Section -->
+      <!-- Knowledge Base Section (Primary NotebookLM Sources Pane) -->
       <div class="sidebar-section docs-section">
         <div class="section-header">
           <div class="section-label">
@@ -248,21 +237,22 @@
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
               <polyline points="14 2 14 8 20 8" />
             </svg>
-            <span>Kho tài liệu (<span id="docCountBadge">0</span>)</span>
+            <span>Nguồn tài liệu (<span id="docCountBadge">0</span>)</span>
           </div>
-          <div class="doc-toolbar">
-            <button id="sidebarUploadBtn" class="mini-action-btn primary" type="button" title="Tải thêm tài liệu">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+          <div class="nb-add-source-row">
+            <button id="sidebarUploadBtn" class="nb-add-source-btn" type="button" title="Tải thêm tài liệu PDF, DOCX, MD, TXT">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
                 stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="17 8 12 3 7 8" />
-                <line x1="12" y1="3" x2="12" y2="15" />
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
               </svg>
-              <span>Tải lên</span>
+              <span>Thêm nguồn</span>
             </button>
             <button id="sidebarFolderBtn" class="mini-action-btn" type="button" title="Tải lên toàn bộ thư mục tài liệu (8–20+ file)">
               <span>+ Thư mục</span>
             </button>
+          </div>
+          <div class="doc-toolbar">
             <button id="onlyUploadedDocsBtn" class="mini-action-btn hidden" type="button"
               title="Chỉ bật các tệp bạn vừa tải lên (tắt tài liệu mặc định chống nhiễu)">
               <span>Chỉ tải lên</span>
@@ -287,6 +277,18 @@
           </div>
         </div>
         <div id="docList" class="doc-list"></div>
+      </div>
+
+      <!-- Chat History Section (Compact Lower Drawer) -->
+      <div class="sidebar-section history-section">
+        <div class="section-label">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          </svg>
+          <span>Cuộc trò chuyện gần đây</span>
+        </div>
+        <div id="chatHistoryList" class="chat-history-list"></div>
       </div>
 
       <!-- Sidebar Footer: Live Hardware & Chunk Telemetry -->
@@ -430,80 +432,34 @@
 
       <!-- Scrollable Chat Viewport -->
       <div id="chatViewport" class="chat-viewport">
-        <!-- Empty Welcome Screen -->
+        <!-- Dynamic NotebookLM Briefing & Verified Starter Questions (v7.0 — Zero Hardcoded Prompts) -->
         <section id="welcomeHero" class="welcome-hero">
           <div class="hero-badge">
             <span class="hero-badge-dot"></span>
-            <span>Nested Learning • arXiv:2512.24695v1</span>
+            <span id="briefingNotebookBadge">Struct-HOPE NotebookLM Offline • 100% Zero-LLM</span>
           </div>
-          <h1 class="hero-title">Tra cứu tài liệu với bộ nhớ phân cấp</h1>
-          <p class="hero-subtitle">
-            Hỏi đáp có trích dẫn trực tiếp trên bài báo Nested Learning, bảng số liệu Table 1–6, báo cáo thực nghiệm GPU
-            và các tệp PDF/Markdown bạn tải lên.
+          <h1 id="briefingNotebookTitle" class="hero-title">Sổ tay mặc định</h1>
+          <p id="briefingNotebookMeta" class="hero-subtitle">
+            Đang tổng hợp tổng quan và sinh câu hỏi gợi ý từ các tài liệu đang bật trong sổ tay...
           </p>
 
-          <div class="suggestion-grid">
-            <button class="suggestion-card" type="button"
-              data-prompt="So sánh kết quả của HOPE, Titans và Transformer++ ở Table 2 (760M và 1.3B)?">
-              <div class="sug-icon">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                  stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="3" y="3" width="18" height="18" rx="2" />
-                  <path d="M3 9h18M9 21V9" />
-                </svg>
+          <div id="notebookBriefingCard" class="briefing-card">
+            <div class="briefing-card-head">
+              <span class="briefing-card-title">Tổng quan tự động (SA-CMS + Head 3/5/1)</span>
+              <div class="briefing-card-actions">
+                <button id="briefingRefreshBtn" type="button" class="mini-action-btn">Làm mới</button>
+                <button id="briefingMindmapBtn" type="button" class="mini-action-btn">Sơ đồ tư duy</button>
+                <button id="briefingQuizBtn" type="button" class="mini-action-btn">Tạo đề ôn</button>
+                <button id="briefingAudioBtn" type="button" class="mini-action-btn primary">Nghe tổng quan</button>
               </div>
-              <div class="sug-body">
-                <div class="sug-title">Bảng số liệu Table 2</div>
-                <div class="sug-desc">So sánh HOPE, Titans và Transformer++ ở quy mô 760M &amp; 1.3B</div>
-              </div>
-            </button>
-
-            <button class="suggestion-card" type="button"
-              data-prompt="Giải thích Continuum Memory System (CMS) và các phương trình Eq. 70, 71, 72, 74?">
-              <div class="sug-icon">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                  stroke-linecap="round" stroke-linejoin="round">
-                  <polygon points="12 2 2 7 12 12 22 7 12 2" />
-                  <polyline points="2 17 12 22 22 17" />
-                  <polyline points="2 12 12 17 22 12" />
-                </svg>
-              </div>
-              <div class="sug-body">
-                <div class="sug-title">Continuum Memory System</div>
-                <div class="sug-desc">Cơ chế cập nhật đa tần số (Eq. 70–74) &amp; Ad-hoc Level Stacking</div>
-              </div>
-            </button>
-
-            <button class="suggestion-card" type="button"
-              data-prompt="Tiến độ huấn luyện GPU hiện tại là gì? Đã lưu những checkpoint và kết quả nào?">
-              <div class="sug-icon">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                  stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-                </svg>
-              </div>
-              <div class="sug-body">
-                <div class="sug-title">Tiến độ &amp; Checkpoint GPU</div>
-                <div class="sug-desc">Tra cứu báo cáo huấn luyện, cấu hình và checkpoint thực tế trong kho</div>
-              </div>
-            </button>
-
-            <button class="suggestion-card" type="button"
-              data-prompt="Bảng Ablation Study (Table 6) trên HOPE cho thấy thành phần nào quan trọng nhất?">
-              <div class="sug-icon">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                  stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="10" />
-                  <line x1="12" y1="8" x2="12" y2="12" />
-                  <line x1="12" y1="16" x2="12.01" y2="16" />
-                </svg>
-              </div>
-              <div class="sug-body">
-                <div class="sug-title">Ablation Study (Table 6)</div>
-                <div class="sug-desc">Đóng góp của DGD, Momentum, CMS và inner-projections k, v, q</div>
-              </div>
-            </button>
+            </div>
+            <div id="briefingBulletsHost" class="briefing-bullets">
+              <div class="studio-loading">Đang đọc cấu trúc tài liệu đang bật...</div>
+            </div>
           </div>
+
+          <div class="briefing-starters-head">Câu hỏi gợi ý bám trực tiếp tài liệu đang bật</div>
+          <div id="dynamicStarterGrid" class="suggestion-grid"></div>
         </section>
 
         <!-- Messages Container -->
@@ -534,6 +490,17 @@
             </button>
           </div>
           <div class="competition-tools-bar" role="group" aria-label="Công cụ học tập & xuất báo cáo">
+            <button id="drawMindmapChatBtn" type="button" class="tool-chip-btn accent-chip"
+              title="Yêu cầu AI vẽ trực tiếp sơ đồ tư duy tương tác ngay trong khung chat (SA-CMS + Head 2 + Head 1)">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="5" cy="12" r="2.5" />
+                <circle cx="19" cy="6" r="2.5" />
+                <circle cx="19" cy="18" r="2.5" />
+                <path d="M7.5 11.2C11.5 11.2 12.5 6 16.5 6" />
+                <path d="M7.5 12.8C11.5 12.8 12.5 18 16.5 18" />
+              </svg>
+              <span>Vẽ sơ đồ tư duy</span>
+            </button>
             <button id="summarizeChatBtn" type="button" class="tool-chip-btn"
               title="Tóm tắt các câu hỏi đã hỏi trong phiên thành ghi chú ôn tập (Head 3 + Head 5 + MMR)">Tóm tắt Chat</button>
             <button id="exportAuditBtn" type="button" class="tool-chip-btn"
@@ -553,7 +520,7 @@
             </svg>
           </button>
 
-          <textarea id="promptInput" rows="1" placeholder="Nhập câu hỏi về tài liệu đang bật..." aria-label="Câu hỏi"
+          <textarea id="promptInput" rows="1" placeholder="Hỏi về tài liệu đang bật hoặc gõ 'vẽ sơ đồ tư duy'..." aria-label="Câu hỏi"
             autocomplete="off"></textarea>
 
           <button id="sendBtn" type="submit" class="send-btn" title="Gửi câu hỏi" aria-label="Gửi câu hỏi" disabled>
@@ -1196,11 +1163,56 @@
         </button>
       </div>
 
-      <div class="studio-tabs" role="tablist" aria-label="Công cụ Study Studio">
-        <button type="button" class="studio-tab-btn active" data-studio-tab="mindmap" role="tab" aria-selected="true">Sơ đồ</button>
-        <button type="button" class="studio-tab-btn" data-studio-tab="compare" role="tab" aria-selected="false">So sánh 2 TL</button>
-        <button type="button" class="studio-tab-btn" data-studio-tab="quiz" role="tab" aria-selected="false">Trắc nghiệm</button>
-        <button type="button" class="studio-tab-btn" data-studio-tab="summary" role="tab" aria-selected="false">Tóm tắt Chat</button>
+      <div class="studio-tabs nb-studio-tiles" role="tablist" aria-label="Công cụ Study Studio">
+        <button type="button" class="studio-tab-btn nb-tile tile-mindmap active" data-studio-tab="mindmap" role="tab" aria-selected="true">
+          <span class="nb-tile-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="5" cy="12" r="2.5" /><circle cx="19" cy="6" r="2.5" /><circle cx="19" cy="18" r="2.5" />
+              <path d="M7.5 11.2C11.5 11.2 12.5 6 16.5 6" /><path d="M7.5 12.8C11.5 12.8 12.5 18 16.5 18" />
+            </svg>
+          </span>
+          <span class="nb-tile-lbl">Sơ đồ tư duy</span>
+        </button>
+        <button type="button" class="studio-tab-btn nb-tile tile-audio" data-studio-tab="summary" role="tab" aria-selected="false">
+          <span class="nb-tile-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 18v-6a9 9 0 0 1 18 0v6" /><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
+            </svg>
+          </span>
+          <span class="nb-tile-lbl">Audio &amp; Tóm tắt</span>
+        </button>
+        <button type="button" class="studio-tab-btn nb-tile tile-quiz" data-studio-tab="quiz" role="tab" aria-selected="false">
+          <span class="nb-tile-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+            </svg>
+          </span>
+          <span class="nb-tile-lbl">Trắc nghiệm</span>
+        </button>
+        <button type="button" class="studio-tab-btn nb-tile tile-compare" data-studio-tab="compare" role="tab" aria-selected="false">
+          <span class="nb-tile-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="7" height="16" rx="1.5" /><rect x="14" y="4" width="7" height="16" rx="1.5" />
+            </svg>
+          </span>
+          <span class="nb-tile-lbl">So sánh 2 TL</span>
+        </button>
+        <button type="button" class="studio-tab-btn nb-tile tile-source" data-studio-tab="source" role="tab" aria-selected="false">
+          <span class="nb-tile-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+            </svg>
+          </span>
+          <span class="nb-tile-lbl">Nguồn trích dẫn</span>
+        </button>
+        <button type="button" class="studio-tab-btn nb-tile tile-notes" data-studio-tab="notes" role="tab" aria-selected="false">
+          <span class="nb-tile-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+            </svg>
+          </span>
+          <span class="nb-tile-lbl">Ghi chú ghim</span>
+        </button>
       </div>
 
       <div class="studio-body">
@@ -1261,18 +1273,57 @@
           </div>
         </section>
 
-        <!-- Tab 4: Chat & Multi-Doc Summarizer -->
+        <!-- Tab 4: Chat, Multi-Doc Summarizer & Offline Audio Overview -->
         <section class="studio-tab-pane hidden" data-studio-pane="summary">
           <div class="studio-controls">
             <div class="studio-btn-row">
-              <button id="studioSummaryRunBtn" type="button" class="mini-action-btn primary">Tóm tắt phiên Chat</button>
-              <button id="studioMultiDocSumBtn" type="button" class="mini-action-btn primary">Tóm tắt tất cả TL bật</button>
-              <button id="studioSummaryCopyBtn" type="button" class="mini-action-btn" disabled>Copy ghi chú</button>
+              <button id="studioSummaryRunBtn" type="button" class="mini-action-btn primary">Tóm tắt Chat</button>
+              <button id="studioMultiDocSumBtn" type="button" class="mini-action-btn primary">Tóm tắt TL bật</button>
+              <button id="studioAudioRunBtn" type="button" class="mini-action-btn">Audio Overview</button>
+            </div>
+            <div class="studio-btn-row">
+              <button id="studioSummaryCopyBtn" type="button" class="mini-action-btn" disabled>Copy Markdown</button>
+              <button id="studioSummaryPinBtn" type="button" class="mini-action-btn" disabled>Ghim Ghi chú</button>
+            </div>
+          </div>
+          <div id="studioAudioPlayerBar" class="audio-player-box hidden">
+            <div class="audio-player-head">
+              <span id="studioAudioStatus">Kịch bản Audio Ngoại tuyến (Local OS TTS)</span>
+            </div>
+            <div class="studio-btn-row" style="margin-top:6px;">
+              <button id="studioAudioPlayBtn" type="button" class="mini-action-btn primary">▶ Phát cục bộ</button>
+              <button id="studioAudioStopBtn" type="button" class="mini-action-btn">■ Dừng</button>
+              <button id="studioAudioDownloadBtn" type="button" class="mini-action-btn">Tải .md</button>
             </div>
           </div>
           <div id="studioSummaryTelemetry" class="studio-telemetry"></div>
           <div id="studioSummaryOutput" class="studio-output">
-            <div class="studio-empty">Tổng hợp toàn bộ câu hỏi đã trao đổi thành <b>Ghi chú ôn tập có trích dẫn</b> (Head 3 + Head 5 + MMR) và gợi ý các mục SA-CMS chưa đọc.</div>
+            <div class="studio-empty">Tổng hợp phiên Chat, tóm tắt đa tài liệu, hoặc tạo <b>Kịch bản Audio Overview ngoại tuyến</b> có trích dẫn nguồn gốc.</div>
+          </div>
+        </section>
+
+        <!-- Tab 5: Source Highlight Viewer (Click [1] -> Jump & Highlight) -->
+        <section class="studio-tab-pane hidden" data-studio-pane="source">
+          <div id="sourceViewerMeta" class="studio-telemetry"></div>
+          <div id="sourceViewerActions" class="studio-btn-row hidden" style="margin-bottom:8px;">
+            <button id="sourceViewerPinBtn" type="button" class="mini-action-btn primary">Ghim trích dẫn</button>
+            <button id="sourceViewerAskBtn" type="button" class="mini-action-btn">Hỏi tiếp mục này</button>
+          </div>
+          <div id="sourceViewerOutput" class="studio-output">
+            <div class="studio-empty">Bấm vào bất kỳ thẻ trích dẫn <b>[1]</b>, <b>[2]</b> nào trong câu trả lời hoặc Bản tổng quan để mở đúng ngữ cảnh nguồn và tô vàng nguyên văn câu bằng chứng.</div>
+          </div>
+        </section>
+
+        <!-- Tab 6: Pinned Studio Notes (SQLite per Notebook, Isolated from RAG Index) -->
+        <section class="studio-tab-pane hidden" data-studio-pane="notes">
+          <div class="studio-controls">
+            <input id="personalNoteTitle" type="text" class="rag-input" placeholder="Tiêu đề ghi chú cá nhân..." />
+            <textarea id="personalNoteBody" class="rag-input" rows="2" placeholder="Viết ghi chú tự học (lưu theo sổ tay, tách biệt với kho trích dẫn AI)..."></textarea>
+            <button id="addPersonalNoteBtn" type="button" class="mini-action-btn primary" style="width:100%;">Lưu ghi chú cá nhân</button>
+          </div>
+          <div id="studioNotesTelemetry" class="studio-telemetry"></div>
+          <div id="studioNotesOutput" class="studio-output">
+            <div class="studio-empty">Chưa có ghi chú nào trong sổ tay này. Nhấn <b>Ghim</b> ở bất kỳ câu trả lời hay bản tóm tắt nào để lưu lại ôn tập.</div>
           </div>
         </section>
       </div>
@@ -1319,8 +1370,9 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=37"></script>
-  <script src="/static/studio.js?v=4"></script>
+  <script src="/static/mindmap_canvas.js?v=1"></script>
+  <script src="/static/app.js?v=39"></script>
+  <script src="/static/studio.js?v=6"></script>
 </body>
 
 </html>

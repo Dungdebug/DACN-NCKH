@@ -568,4 +568,7 @@ def build_model(arch: str, cfg: HopeConfig) -> HopeLanguageModel:
         cfg.use_asymmetric_lite = True
         cfg.use_elastic_anchor = False
         return HopeLanguageModel(cfg)
+    if key == "struct_hope_stream":
+        cfg.per_stream_cms = True
+        return HopeLanguageModel(cfg)
     raise ValueError(f"Unknown architecture: {arch}")

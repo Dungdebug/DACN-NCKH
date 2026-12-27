@@ -1,0 +1,41 @@
+{
+  "benchmark": "grounded_v7",
+  "protocol": "Controlled 0-Head Raw Frozen Backbone Dense Retrieval + Tokenization A/B (No Head Mismatch)",
+  "default_sft_en95": {
+    "name": "default_sft_en95",
+    "checkpoint": "checkpoints/struct_hope_sft/best.pt",
+    "checkpoint_sha256": "0fdb1d84398beb20",
+    "tokenizer_sha256": "58a64c45e16ebfdb",
+    "vi_doc_tokens": 2916,
+    "en_doc_tokens": 868,
+    "vi_query_tokens": 1772,
+    "en_query_tokens": 491,
+    "raw_dense_vi_mrr": 0.7731,
+    "raw_dense_vi_r3": 0.8889,
+    "raw_dense_en_mrr": 0.8869,
+    "raw_dense_en_r3": 1.0,
+    "elapsed_sec": 2.99
+  },
+  "bilingual_100m_vi50": {
+    "name": "bilingual_100m_vi50",
+    "checkpoint": ".research/bilingual_100m_vi50/checkpoints/struct_hope_stream/best.pt",
+    "checkpoint_sha256": "bd035b5627fe9da1",
+    "tokenizer_sha256": "534fcfb70f28b29a",
+    "vi_doc_tokens": 1962,
+    "en_doc_tokens": 863,
+    "vi_query_tokens": 1210,
+    "en_query_tokens": 498,
+    "raw_dense_vi_mrr": 0.7903,
+    "raw_dense_vi_r3": 0.9444,
+    "raw_dense_en_mrr": 0.8869,
+    "raw_dense_en_r3": 1.0,
+    "elapsed_sec": 3.11
+  },
+  "comparison": {
+    "vi_doc_tokens_delta_pct": -32.72,
+    "en_doc_tokens_delta_pct": -0.58,
+    "raw_dense_vi_mrr_delta": 0.0172,
+    "raw_dense_en_mrr_delta": 0.0,
+    "recommendation": "Keep default_sft_en95 as active production backbone with trained H1-H6 until full 6-head retraining on VI50 is commissioned; VI50 reduces Vietnamese token count significantly while keeping tokenizer SHA-256 strictly isolated."
+  }
+}

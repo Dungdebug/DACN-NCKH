@@ -197,11 +197,16 @@ function showToast(msg) {
 
 function openCitationModal(cit) {
   const isWeb = cit.source_type === "web";
+  if (!isWeb && cit.doc_id && window._hopeStudyStudio && typeof window._hopeStudyStudio.openSourceViewer === "function") {
+    window._hopeStudyStudio.openSourceViewer(cit);
+    return;
+  }
   modalDocName.textContent = `[${cit.index}] ${isWeb ? "🌐 " : "📄 "}${cit.doc_name}`;
   const chunkTag = cit.chunk_id ? ` • Mã đoạn: ${cit.chunk_id}` : "";
+  const relTag = cit.relevance_pct != null ? ` • Điểm xếp hạng ${cit.relevance_pct}%` : "";
   modalSection.textContent = isWeb
     ? `${cit.section} • Nguồn Web${cit.url ? " • " + cit.url : ""}`
-    : `${cit.section}${cit.page_number ? " • Trang " + cit.page_number : ""}${chunkTag} • Độ khớp ${cit.relevance_pct}%`;
+    : `${cit.section}${cit.page_number ? " • Trang " + cit.page_number : ""}${chunkTag}${relTag}`;
   modalContent.textContent = cit.text;
   citationModal.classList.remove("hidden");
 }
@@ -305,8 +310,13 @@ function getActiveSession() {
 }
 
 function createNewSession(initialTitle = "Cuộc trò chuyện mới") {
+  const activeNb =
+    window._hopeStudyStudio && typeof window._hopeStudyStudio.getActiveNotebookId === "function"
+      ? window._hopeStudyStudio.getActiveNotebookId()
+      : "default";
   const sess = {
     id: "chat_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+    notebookId: activeNb || "default",
     title: initialTitle,
     createdAt: Date.now(),
     messages: [],
@@ -321,15 +331,20 @@ function createNewSession(initialTitle = "Cuộc trò chuyện mới") {
 
 function renderHistory() {
   chatHistoryList.innerHTML = "";
-  if (state.sessions.length === 0) {
+  const activeNb =
+    window._hopeStudyStudio && typeof window._hopeStudyStudio.getActiveNotebookId === "function"
+      ? window._hopeStudyStudio.getActiveNotebookId()
+      : "default";
+  const scopedSessions = state.sessions.filter((s) => (s.notebookId || "default") === (activeNb || "default"));
+  if (scopedSessions.length === 0) {
     const empty = document.createElement("div");
     empty.style.cssText = "font-size:12px;color:var(--text-muted);padding:6px;";
-    empty.textContent = "Chưa có lịch sử trò chuyện";
+    empty.textContent = "Chưa có lịch sử trong sổ tay này";
     chatHistoryList.appendChild(empty);
     return;
   }
 
-  state.sessions.forEach((sess) => {
+  scopedSessions.forEach((sess) => {
     const row = document.createElement("div");
     row.className = "history-item" + (sess.id === state.activeSessionId ? " active" : "");
 
@@ -994,6 +1009,27 @@ function createMessageNode(msg, msgIdx) {
   }
   body.appendChild(mdDiv);
 
+  // Inline Interactive NotebookLM Mind Map Canvas (when AI draws a mindmap in chat!)
+  if (msg.mindmap && Array.isArray(msg.mindmap.nodes) && msg.mindmap.nodes.length > 0 && window.HopeMindmapCanvas) {
+    const mmHost = document.createElement("div");
+    mmHost.className = "inline-mindmap-host";
+    body.appendChild(mmHost);
+    window.HopeMindmapCanvas.mount(mmHost, msg.mindmap, {
+      mode: "inline",
+      height: 410,
+      onNodeClick: (node, askPrompt) => {
+        if (!askPrompt || state.isStreaming) return;
+        const scopedId = node && node.doc_id && node.doc_id !== "__multi__" ? node.doc_id : "";
+        sendPrompt(askPrompt, scopedId ? { activeDocIds: [scopedId] } : {});
+      },
+      onOpenStudio: (mmData) => {
+        if (window._hopeStudyStudio && typeof window._hopeStudyStudio.showMindmap === "function") {
+          window._hopeStudyStudio.showMindmap(mmData);
+        }
+      },
+    });
+  }
+
   // Inline Gate Activation bar (RQ2) under each assistant reply
   if (msg.gate_activations) {
     const g = msg.gate_activations;
@@ -1024,9 +1060,10 @@ function createMessageNode(msg, msgIdx) {
         <span class="cit-source-tag ${isWeb ? "web" : "local"}">${isWeb ? "Web" : "Tài liệu"}</span>
         <span class="cit-label">${escapeHtml(cit.section)}</span>
       `;
+      const relSuffix = cit.relevance_pct != null ? ` (${cit.relevance_pct}%)` : "";
       chip.title = isWeb
         ? `Nguồn Web: ${cit.doc_name} — ${cit.section}`
-        : `Tài liệu: ${cit.doc_name} — ${cit.section}${cit.chunk_id ? " • Mã đoạn: " + cit.chunk_id : ""} (${cit.relevance_pct}%)`;
+        : `Tài liệu: ${cit.doc_name} — ${cit.section}${cit.chunk_id ? " • Mã đoạn: " + cit.chunk_id : ""}${relSuffix}`;
       chip.addEventListener("click", () => openCitationModal(cit));
       bar.appendChild(chip);
     });
@@ -1047,6 +1084,27 @@ function createMessageNode(msg, msgIdx) {
       showToast("Đã sao chép câu trả lời");
     });
     actions.appendChild(copyBtn);
+
+    const pinBtn = document.createElement("button");
+    pinBtn.type = "button";
+    pinBtn.className = "msg-action-btn";
+    pinBtn.textContent = "Ghim";
+    pinBtn.title = "Ghim câu trả lời này vào Ghi chú của sổ tay";
+    pinBtn.addEventListener("click", () => {
+      const sess = getActiveSession();
+      const prevUser = msgIdx > 0 && sess ? sess.messages[msgIdx - 1] : null;
+      const qTitle = (prevUser && prevUser.role === "user" ? prevUser.content : msg.content).slice(0, 96);
+      if (window._hopeStudyStudio && typeof window._hopeStudyStudio.pinNote === "function") {
+        window._hopeStudyStudio.pinNote({
+          title: qTitle,
+          content: msg.content,
+          note_type: "answer_note",
+          source_query: prevUser && prevUser.role === "user" ? prevUser.content : "",
+          citations: msg.citations || [],
+        });
+      }
+    });
+    actions.appendChild(pinBtn);
 
     if (msgIdx > 0) {
       const regenBtn = document.createElement("button");
@@ -1127,6 +1185,7 @@ async function streamAnswer(query, sess, opts = {}) {
     role: "assistant",
     content: "",
     citations: [],
+    mindmap: null,
     telemetry: null,
     gate_activations: null,
     loading: true,
@@ -1165,6 +1224,10 @@ async function streamAnswer(query, sess, opts = {}) {
         allow_online: false,
         use_hybrid_retrieval: true,
         conversation_id: sess.id,
+        notebook_id:
+          (window._hopeStudyStudio && typeof window._hopeStudyStudio.getActiveNotebookId === "function"
+            ? window._hopeStudyStudio.getActiveNotebookId()
+            : "default") || "default",
         chat_messages: priorChatMessages,
         ui_context: {
           selected_text: (window.getSelection?.()?.toString() || "").trim().slice(0, 300),
@@ -1213,10 +1276,18 @@ async function streamAnswer(query, sess, opts = {}) {
         } else if (payload.type === "meta") {
           assistantMsg.citations = payload.citations || [];
           assistantMsg.telemetry = payload.telemetry || null;
+          assistantMsg.mindmap = payload.mindmap || null;
           assistantMsg.gate_activations = payload.gate_activations || null;
           assistantMsg.loading = false;
           if (payload.gate_activations) {
             renderGateVisualizer(payload.gate_activations);
+          }
+          if (
+            payload.mindmap &&
+            window._hopeStudyStudio &&
+            typeof window._hopeStudyStudio.syncMindmapFromChat === "function"
+          ) {
+            window._hopeStudyStudio.syncMindmapFromChat(payload.mindmap);
           }
         } else if (payload.type === "delta") {
           assistantMsg.loading = false;
@@ -1294,6 +1365,22 @@ document.querySelectorAll(".suggestion-card").forEach((card) => {
     if (prompt) sendPrompt(prompt);
   });
 });
+
+const drawMindmapChatBtn = document.getElementById("drawMindmapChatBtn");
+if (drawMindmapChatBtn) {
+  drawMindmapChatBtn.addEventListener("click", () => {
+    const enabledCount = state.documents.filter((d) => d.enabled).length;
+    if (enabledCount === 0) {
+      showToast("Hãy bật hoặc tải lên ít nhất 1 tài liệu ở cột Nguồn để vẽ sơ đồ tư duy.");
+      return;
+    }
+    const prompt =
+      enabledCount === 1
+        ? "Vẽ sơ đồ tư duy chi tiết cho tài liệu đang bật"
+        : "Vẽ sơ đồ tư duy tổng hợp các tài liệu đang bật";
+    sendPrompt(prompt);
+  });
+}
 
 // ==========================================================================
 // SA-CMS Inspector: Gate Visualizer (RQ2), Mode Switcher (RQ3), Self-Study QA
@@ -2352,7 +2439,6 @@ async function initAuthUI() {
   const switchBtn = document.getElementById("authSwitchBtn");
   const quickBox = document.getElementById("authQuickBox");
   const quickBtns = quickBox ? Array.from(quickBox.querySelectorAll(".auth-quick-btn")) : [];
-  const googleBtn = document.getElementById("googleLoginBtn");
   const guestBtn = document.getElementById("authGuestBtn");
   const userBtn = document.getElementById("authUserBtn");
   const userAvatar = document.getElementById("authUserAvatar");
@@ -2519,95 +2605,6 @@ async function initAuthUI() {
       sessionStorage.setItem(AUTH_GUEST_KEY, "1");
       overlay.classList.add("hidden");
       updateUserPill(null);
-    });
-  }
-
-  let googleClientId = "";
-  let googleTokenClient = null;
-  let gsiReady = false;
-
-  async function completeGoogleAuth(payload) {
-    showErr("");
-    try {
-      const res = await _nativeFetch("/api/auth/google", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || "Xác thực Google thất bại.");
-      }
-      applyLoginSession(data);
-    } catch (err) {
-      showErr(err.message || "Không thể đăng nhập bằng Google.");
-    }
-  }
-
-  function tryInitGsi() {
-    if (!googleClientId || !window.google || !window.google.accounts) return false;
-    if (!googleTokenClient && window.google.accounts.oauth2) {
-      googleTokenClient = window.google.accounts.oauth2.initTokenClient({
-        client_id: googleClientId,
-        scope: "openid email profile",
-        callback: (tokenResp) => {
-          if (tokenResp && tokenResp.access_token) {
-            completeGoogleAuth({ access_token: tokenResp.access_token });
-          } else if (tokenResp && tokenResp.error) {
-            showErr(`Lỗi Google OAuth: ${tokenResp.error}`);
-          }
-        },
-        error_callback: (err) => {
-          showErr(`Không thể mở cửa sổ Google (${(err && err.type) || "popup_error"}).`);
-        },
-      });
-    }
-    if (!gsiReady && window.google.accounts.id) {
-      window.google.accounts.id.initialize({
-        client_id: googleClientId,
-        callback: (resp) => {
-          if (resp && resp.credential) {
-            completeGoogleAuth({ credential: resp.credential });
-          }
-        },
-        auto_select: false,
-      });
-      gsiReady = true;
-    }
-    return Boolean(googleTokenClient || gsiReady);
-  }
-
-  (async () => {
-    try {
-      const cfgRes = await _nativeFetch("/api/auth/config");
-      if (cfgRes.ok) {
-        const cfg = await cfgRes.json();
-        googleClientId = (cfg && cfg.google_client_id) || "";
-        if (!tryInitGsi() && googleClientId) {
-          let tries = 0;
-          const timer = setInterval(() => {
-            tries += 1;
-            if (tryInitGsi() || tries >= 15) clearInterval(timer);
-          }, 400);
-          window.addEventListener("load", tryInitGsi, { once: true });
-        }
-      }
-    } catch (_) {}
-  })();
-
-  if (googleBtn) {
-    googleBtn.addEventListener("click", () => {
-      showErr("");
-      tryInitGsi();
-      if (googleTokenClient) {
-        googleTokenClient.requestAccessToken({ prompt: "select_account" });
-        return;
-      }
-      if (gsiReady && window.google && window.google.accounts && window.google.accounts.id) {
-        window.google.accounts.id.prompt();
-        return;
-      }
-      showErr("Không tải được Google Sign-In. Vui lòng kiểm tra kết nối mạng hoặc tắt trình chặn script trên trình duyệt.");
     });
   }
 
@@ -4465,6 +4462,13 @@ window._hopeStudioHooks = {
   showToast,
   renderDocuments,
   renderInlineMarkdown,
+  openCitationModal,
+  onNotebookSwitched: (nbId) => {
+    const scoped = state.sessions.filter((s) => (s.notebookId || "default") === (nbId || "default"));
+    state.activeSessionId = scoped.length ? scoped[0].id : null;
+    renderHistory();
+    renderActiveSession();
+  },
 };
 
 setActiveView('chat');

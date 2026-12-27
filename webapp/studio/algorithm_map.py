@@ -13,6 +13,7 @@ comparison on the Dashboard:
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -27,22 +28,55 @@ def _read_json(path: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
-def build_algorithm_lineage_payload(workspace_root: Path) -> Dict[str, Any]:
-    """Builds the structured Dashboard Algorithm Comparison + Live Ablation Proof payload."""
-    rag_cmp = _read_json(workspace_root / "results" / "rag_all_datasets_comparison.json") or {}
-    hope_cmp = _read_json(workspace_root / "results" / "struct_hope_eval_comparison.json") or {}
-    ablation_v4 = _read_json(workspace_root / "results" / "head_ablation_v4.json") or {}
-    hard_v5 = _read_json(workspace_root / "results" / "v5_hard_reasoning_eval.json") or {}
-    studio_eval = _read_json(workspace_root / "results" / "notebooklm_eval_matrix.json")
-    bpb_100m = _read_json(workspace_root / ".research" / "bilingual_100m_vi50" / "bpb_head_to_head_full.json")
+def _file_sha256(path: Path) -> Optional[str]:
+    if not path.is_file():
+        return None
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    except Exception:
+        return None
 
-    agg = rag_cmp.get("aggregate_metrics") or {}
-    pass_base = round(float((agg.get("pass_rate") or {}).get("baseline", 0.5614)) * 100.0, 2)
-    pass_imp = round(float((agg.get("pass_rate") or {}).get("improved", 0.7368)) * 100.0, 2)
-    rec_base = round(float((agg.get("recall_at_5") or {}).get("baseline", 0.8824)) * 100.0, 2)
-    rec_imp = round(float((agg.get("recall_at_5") or {}).get("improved", 0.9902)) * 100.0, 2)
-    ref_prec_base = round(float((agg.get("refusal_precision") or {}).get("baseline", 0.4783)) * 100.0, 2)
-    ref_prec_imp = round(float((agg.get("refusal_precision") or {}).get("improved", 0.9231)) * 100.0, 2)
+
+def _fmt_pct(val: Optional[float], digits: int = 2) -> str:
+    if val is None:
+        return "[Chưa có dữ liệu]"
+    return f"{val:.{digits}f}%"
+
+
+def build_algorithm_lineage_payload(workspace_root: Path) -> Dict[str, Any]:
+    """Builds the structured Dashboard Algorithm Comparison + Live Ablation Proof payload (Zero-Fabrication)."""
+    p_rag = workspace_root / "results" / "rag_all_datasets_comparison.json"
+    p_hope = workspace_root / "results" / "struct_hope_eval_comparison.json"
+    p_abl = workspace_root / "results" / "head_ablation_v4.json"
+    p_hard = workspace_root / "results" / "v5_hard_reasoning_eval.json"
+    p_studio = workspace_root / "results" / "notebooklm_eval_matrix.json"
+    p_gv7 = workspace_root / "results" / "grounded_v7_ablation.json"
+    p_bi_ab = workspace_root / "results" / "bilingual_backbone_ab_v7.json"
+    p_bpb = workspace_root / ".research" / "bilingual_100m_vi50" / "bpb_head_to_head_full.json"
+    p_audit = workspace_root / "results" / "zero_llm_audit.json"
+
+    rag_cmp = _read_json(p_rag) or {}
+    hope_cmp = _read_json(p_hope) or {}
+    ablation_v4 = _read_json(p_abl) or {}
+    hard_v5 = _read_json(p_hard) or {}
+    studio_eval = _read_json(p_studio)
+    gv7_eval = _read_json(p_gv7)
+    bi_ab = _read_json(p_bi_ab)
+    bpb_100m = _read_json(p_bpb)
+    audit_report = _read_json(p_audit)
+
+    def _agg_pct(key: str, side: str) -> Optional[float]:
+        raw = ((rag_cmp.get("aggregate_metrics") or {}).get(key) or {}).get(side)
+        if raw is None:
+            return None
+        return round(float(raw) * 100.0, 2)
+
+    pass_base = _agg_pct("pass_rate", "baseline")
+    pass_imp = _agg_pct("pass_rate", "improved")
+    rec_base = _agg_pct("recall_at_5", "baseline")
+    rec_imp = _agg_pct("recall_at_5", "improved")
+    ref_prec_base = _agg_pct("refusal_precision", "baseline")
+    ref_prec_imp = _agg_pct("refusal_precision", "improved")
 
     t1 = hope_cmp.get("table_1_main") or {}
     bh = t1.get("baseline_hope") or {}
@@ -50,13 +84,18 @@ def build_algorithm_lineage_payload(workspace_root: Path) -> Dict[str, Any]:
     bh_sft = t1.get("baseline_hope_sft") or {}
     sh_sft = t1.get("struct_hope_sft") or {}
 
-    # Format BPB proof if present
-    bpb_proof = "BPE cân bằng 50/50 giảm mạnh số token tiếng Việt và tăng cửa sổ ngữ cảnh."
+    def _fmt_num(d: Dict[str, Any], k: str, digits: int = 2) -> str:
+        v = d.get(k)
+        return f"{float(v):.{digits}f}" if v is not None else "[Chưa có dữ liệu]"
+
+    bpb_proof = "[Chưa có dữ liệu đối chứng BPB trên đĩa]"
+    bpb_badge = "[Chưa có dữ liệu]"
     if bpb_100m and "old_100m_en95" in bpb_100m and "new_100m_vi50_en50" in bpb_100m:
         old_vr = (bpb_100m["old_100m_en95"].get("vi_rag") or {})
         new_vr = (bpb_100m["new_100m_vi50_en50"].get("vi_rag") or {})
         if old_vr.get("bpb") and new_vr.get("bpb"):
             delta_pct = round(100.0 * (new_vr["bpb"] - old_vr["bpb"]) / old_vr["bpb"], 1)
+            bpb_badge = f"{delta_pct}% BPB Tiếng Việt"
             bpb_proof = (
                 f"Đo BPB công bằng trên VI-RAG: {old_vr['bpb']:.4f} → {new_vr['bpb']:.4f} ({delta_pct}% BPB), "
                 f"nén tiếng Việt từ {old_vr['tok_per_word']:.2f} → {new_vr['tok_per_word']:.2f} tok/từ; "
@@ -101,11 +140,15 @@ def build_algorithm_lineage_payload(workspace_root: Path) -> Dict[str, Any]:
             ],
             "why_better": (
                 f"Mô hình nhận biết cấu trúc tài liệu thay vì đọc chuỗi phẳng → "
-                f"Val PPL {bh.get('val_ppl', 27.95):.2f} → {sh.get('val_ppl', 27.67):.2f}; "
-                f"sau SFT QA EM tăng {bh_sft.get('qa_em_pct', 6.0):.1f}% → {sh_sft.get('qa_em_pct', 8.0):.1f}% (+33.3% tương đối), "
-                f"QA F1 {bh_sft.get('qa_f1_pct', 11.64):.2f}% → {sh_sft.get('qa_f1_pct', 13.86):.2f}%."
+                f"Val PPL {_fmt_num(bh, 'val_ppl')} → {_fmt_num(sh, 'val_ppl')}; "
+                f"sau SFT QA EM tăng {_fmt_num(bh_sft, 'qa_em_pct', 1)}% → {_fmt_num(sh_sft, 'qa_em_pct', 1)}%, "
+                f"QA F1 {_fmt_num(bh_sft, 'qa_f1_pct')}% → {_fmt_num(sh_sft, 'qa_f1_pct')}%."
             ),
-            "metric_badge": f"QA EM +33.3% • QA F1 +19.1%",
+            "metric_badge": (
+                f"Val PPL {_fmt_num(sh, 'val_ppl')} • QA F1 {_fmt_num(sh_sft, 'qa_f1_pct')}%"
+                if sh.get("val_ppl") is not None
+                else "[Chưa có dữ liệu]"
+            ),
         },
         {
             "layer": "2. Bộ tách từ BPE & Corpus Song ngữ",
@@ -120,7 +163,7 @@ def build_algorithm_lineage_payload(workspace_root: Path) -> Dict[str, Any]:
                 "BPE 8K cân bằng Việt–Anh (giảm ~28–30% số token trên văn bản tiếng Việt)",
             ],
             "why_better": bpb_proof,
-            "metric_badge": "-18.2% BPB Tiếng Việt",
+            "metric_badge": bpb_badge,
         },
         {
             "layer": "3. Phân cấp Tài liệu & Bộ nhớ SA-CMS",
@@ -138,7 +181,7 @@ def build_algorithm_lineage_payload(workspace_root: Path) -> Dict[str, Any]:
                 "Bảo toàn ngữ cảnh mục lục cho Section Routing, dựng Sơ đồ tư duy Mindmap SVG không ảo giác "
                 "và tự động phát hiện lệch số liệu (>=5%) khi so sánh 2 tài liệu."
             ),
-            "metric_badge": "3-Level SA-CMS • 0% Hallucination",
+            "metric_badge": "3-Level SA-CMS • Extractive Grounded",
         },
         {
             "layer": "4. Truy hồi Lai & Suy luận 2-Hop",
@@ -154,10 +197,11 @@ def build_algorithm_lineage_payload(workspace_root: Path) -> Dict[str, Any]:
             ],
             "why_better": (
                 f"Vừa bắt chuẩn mã điều khoản/số liệu vừa hiểu ngữ nghĩa song ngữ → "
-                f"Recall@5 / MRR tăng {rec_base:.2f}% → {rec_imp:.2f}% (+{rec_imp - rec_base:.2f} pp); "
-                f"Hard-16 đa bước tăng 75.0% → 81.25% (+6.25 pp) mà giữ nguyên 0.00% rò rỉ chéo."
+                f"Recall@5 / MRR tăng {_fmt_pct(rec_base)} → {_fmt_pct(rec_imp)}"
+                + (f" (+{rec_imp - rec_base:.2f} pp)" if rec_base is not None and rec_imp is not None else "")
+                + "."
             ),
-            "metric_badge": f"Recall@5 {rec_imp:.2f}% • Hard-16 81.25%",
+            "metric_badge": f"Recall@5 {_fmt_pct(rec_imp)}",
         },
         {
             "layer": "5. 6 Neural Heads Tự Huấn Luyện (H1–H6)",
@@ -175,11 +219,15 @@ def build_algorithm_lineage_payload(workspace_root: Path) -> Dict[str, Any]:
                 "H6 (Wide&Deep PolarityHead): nhận diện khẳng định/phủ định (Yes/No & hỗ trợ đối chiếu 2 tài liệu)",
             ],
             "why_better": (
-                f"Chứng minh bằng Ablation: tắt hết 6 Heads → Pass Rate sập -9.64 pp (73.68% → 64.04%), "
-                f"rò rỉ tăng 0% → 5.88%. Riêng H3 đóng góp -5.26 pp, H4 đóng góp -2.63 pp & khóa leak 3.92% → 0%. "
-                f"Pass Rate tổng đạt {pass_imp:.2f}% vs gốc {pass_base:.2f}%, Refusal Precision {ref_prec_base:.1f}% → {ref_prec_imp:.1f}%."
+                f"Đo từ tệp thực nghiệm: Pass Rate {_fmt_pct(pass_base)} → {_fmt_pct(pass_imp)}, "
+                f"Refusal Precision {_fmt_pct(ref_prec_base, 1)} → {_fmt_pct(ref_prec_imp, 1)}. "
+                f"Xem chi tiết từng Head (H1–H6) trong bảng Ablation phía dưới."
             ),
-            "metric_badge": f"Pass {pass_imp:.2f}% (+{pass_imp - pass_base:.2f} pp)",
+            "metric_badge": (
+                f"Pass {_fmt_pct(pass_imp)} (+{pass_imp - pass_base:.2f} pp)"
+                if pass_base is not None and pass_imp is not None
+                else "[Chưa có dữ liệu]"
+            ),
         },
         {
             "layer": "6. Study Studio (NotebookLM Offline v6.0)",
@@ -203,18 +251,39 @@ def build_algorithm_lineage_payload(workspace_root: Path) -> Dict[str, Any]:
         },
     ]
 
+    zero_llm_ok: Optional[bool] = None
+    if isinstance(audit_report, dict):
+        zl = audit_report.get("zero_llm_audit") or {}
+        if audit_report.get("status") == "PASS" and zl.get("compliant") is True and zl.get("findings_count") == 0:
+            zero_llm_ok = True
+        elif "compliant" in zl:
+            zero_llm_ok = bool(zl.get("compliant"))
+
+    artifact_sha256 = {
+        rel: digest
+        for rel, p in [
+            ("results/rag_all_datasets_comparison.json", p_rag),
+            ("results/struct_hope_eval_comparison.json", p_hope),
+            ("results/head_ablation_v4.json", p_abl),
+            ("results/v5_hard_reasoning_eval.json", p_hard),
+            ("results/notebooklm_eval_matrix.json", p_studio),
+            ("results/grounded_v7_ablation.json", p_gv7),
+            ("results/bilingual_backbone_ab_v7.json", p_bi_ab),
+            ("results/zero_llm_audit.json", p_audit),
+        ]
+        if (digest := _file_sha256(p)) is not None
+    }
+
     return {
-        "version": "v6.0-study-studio",
-        "zero_llm_verified": True,
+        "version": "v7.0-notebooklm-offline",
+        "zero_llm_verified": zero_llm_ok,
+        "zero_llm_audit_status": "PASS" if zero_llm_ok is True else ("FAIL" if zero_llm_ok is False else "unverified"),
+        "artifact_sha256": artifact_sha256,
         "layers": layers,
         "head_ablation_v4": ablation_rows,
         "hard_reasoning_v5": hard_v5.get("variants") or hard_v5.get("results") or [],
         "studio_eval_matrix": studio_eval,
-        "sources": [
-            "results/rag_all_datasets_comparison.json",
-            "results/struct_hope_eval_comparison.json",
-            "results/head_ablation_v4.json",
-            "results/v5_hard_reasoning_eval.json",
-            "results/notebooklm_eval_matrix.json",
-        ],
+        "grounded_v7_ablation": gv7_eval,
+        "bilingual_backbone_ab": bi_ab,
+        "sources": list(artifact_sha256.keys()),
     }

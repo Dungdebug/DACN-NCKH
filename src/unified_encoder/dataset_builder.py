@@ -2147,6 +2147,33 @@ def load_benchmark_exclusion_index(repo_root: Path = REPO_ROOT) -> Dict[str, Any
             for para in re.split(r"\n\s*\n", txt):
                 _add_passage(para)
 
+    # 1b. tests/benchmarks/grounded_v7_benchmark.json (strict Zero-Leakage against Grounded-v7)
+    p1b = repo_root / "tests" / "benchmarks" / "grounded_v7_benchmark.json"
+    if p1b.is_file():
+        sources_scanned.append(str(p1b.relative_to(repo_root)).replace("\\", "/"))
+        gv7 = json.loads(p1b.read_text(encoding="utf-8"))
+        for qrow in gv7.get("items") or []:
+            q = _norm_key(qrow.get("query") or "")
+            if q:
+                questions.add(q)
+            for did in qrow.get("gold_doc_ids") or []:
+                nd = _norm_key(str(did))
+                if nd:
+                    doc_ids.add(nd)
+        for doc in gv7.get("documents") or []:
+            if doc.get("doc_id"):
+                doc_ids.add(_norm_key(str(doc["doc_id"])))
+            if doc.get("name"):
+                _add_title(str(doc["name"]))
+                _add_title(Path(str(doc["name"])).stem)
+            dtxt = str(doc.get("text") or "")
+            for raw_ln in dtxt.splitlines():
+                s = raw_ln.strip()
+                if s.startswith("#"):
+                    _add_title(s.lstrip("#").strip())
+            for para in re.split(r"\n\s*\n", dtxt):
+                _add_passage(para)
+
     # 2. data/vn_sacms_eval_benchmark.json
     p2 = repo_root / "data" / "vn_sacms_eval_benchmark.json"
     if p2.is_file():
@@ -2925,6 +2952,46 @@ def _load_sft_en_corpus(
                                     )
                                 )
 
+                # 7b. Head 6 v5 Per-Claim EN Polarity Expansion (strictly from non-benchmark train/val sentences)
+                en_pol_cap = 1500 if sp == "train" else 360
+                if len(polarity_by_split[sp]) < en_pol_cap and ans_norm not in ("yes", "no") and d["ans_idxs"]:
+                    h2_e, para_e = secs[d["ans_idxs"][0]]
+                    en_sents = [s.strip() for s in _SENT_SPLIT_RE.split(para_e.strip()) if 35 <= len(s.strip()) <= 260]
+                    for es in en_sents[:1]:
+                        m_en_is = re.match(
+                            r"^([A-Z][A-Za-z0-9\-'\s]{2,42}?)\s+(is|was|are|were)\s+(a|an|the)?\s*([^.,;]{8,90})[.,;]",
+                            es,
+                        )
+                        if not m_en_is:
+                            continue
+                        e_subj, e_verb, e_art, e_pred = (
+                            m_en_is.group(1).strip(),
+                            m_en_is.group(2).strip(),
+                            (m_en_is.group(3) or "").strip(),
+                            m_en_is.group(4).strip(),
+                        )
+                        if any(nw in e_pred.lower().split() for nw in ("not", "never", "no")):
+                            continue
+                        art_sp = f"{e_art} " if e_art else ""
+                        q_en_yes = f"{e_verb.capitalize()} {e_subj} {art_sp}{e_pred}?"
+                        if _row_overlaps_benchmark(question=q_en_yes, titles=[], doc_id=did, passages=[es], excl=excl) is None:
+                            polarity_by_split[sp].append(PolaritySample(q_en_yes, es, 1, did, sp, "en"))
+                            # Hard NO via explicit negation in evidence or year/number perturbation
+                            en_nums = re.findall(r"\b(?:18|19|20)\d{2}\b|\b\d+(?:\.\d+)?\b", e_pred)
+                            if en_nums:
+                                orig_en = en_nums[0]
+                                fake_en = str(int(orig_en) + 17) if orig_en.isdigit() else f"{float(orig_en) + 11.5:.1f}"
+                                q_en_no = f"{e_verb.capitalize()} {e_subj} {art_sp}{e_pred.replace(orig_en, fake_en, 1)}?"
+                                polarity_by_split[sp].append(PolaritySample(q_en_no, es, 0, did, sp, "en"))
+                            else:
+                                neg_ev = f"{e_subj} {e_verb} not {art_sp}{e_pred}."
+                                polarity_by_split[sp].append(PolaritySample(q_en_yes, neg_ev, 0, did, sp, "en"))
+                            # Paired NEUTRAL from another section/doc
+                            if d["neg_idxs"]:
+                                _h2n, p_neg = secs[d["neg_idxs"][0]]
+                                if len(p_neg) >= 40:
+                                    polarity_by_split[sp].append(PolaritySample(q_en_yes, p_neg[:320], 2, did, sp, "en"))
+
                 # 6. Head 5 (v3.0) Extractive Sub-Span Sample from exact verbatim answer substring
                 ans_raw = d["answer"].strip()
                 if ans_norm not in ("yes", "no") and 2 <= len(ans_raw) <= 120:
@@ -3081,7 +3148,7 @@ def _build_vi_polarity_samples(
     each split's own non-benchmark Vietnamese passages (`passages_by_split`).
     """
     if max_per_split is None:
-        max_per_split = {"train": 240, "val": 72}
+        max_per_split = {"train": 1500, "val": 360}
     out: Dict[str, List[PolaritySample]] = {"train": [], "val": []}
 
     for sp in ("train", "val"):

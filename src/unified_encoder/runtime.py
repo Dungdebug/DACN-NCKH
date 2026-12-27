@@ -477,6 +477,75 @@ class UnifiedEncoderRuntime:
         )
         return span, float(conf)
 
+    def extract_answer_spans_batch(
+        self,
+        query: str,
+        texts: Sequence[str],
+        max_span_tokens: int = 24,
+    ) -> List[Dict[str, Any]]:
+        """
+        Batched Head 5 (`AnswerSpanHead`) extraction over multiple candidate evidence sentences.
+        Returns one dict per input text with exact Unicode char offsets:
+          `{"text": span, "start_char": int, "end_char": int, "confidence": float}`.
+        """
+        from src.unified_encoder.model import decode_answer_span_with_char_offsets
+
+        clean_texts = [str(t or "") for t in texts]
+        empty_out = [{"text": "", "start_char": 0, "end_char": 0, "confidence": 0.0} for _ in clean_texts]
+        if not (query or "").strip() or not clean_texts:
+            return empty_out
+        if not getattr(self.heads, "has_answer_span_head", False):
+            return empty_out
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self.extract_answer_spans_batch, query, clean_texts, max_span_tokens)
+
+        non_empty_idx = [i for i, t in enumerate(clean_texts) if t.strip()]
+        if not non_empty_idx:
+            return empty_out
+        sub_texts = [clean_texts[i] for i in non_empty_idx]
+
+        q_vec = self.encoder.encode_query(query, max_length=self.max_length)  # (384,)
+        hidden_np, mask_np, char_spans_list = self.encoder.encode_token_hidden_states(
+            sub_texts,
+            max_length=self.max_length,
+            batch_size=min(16, len(sub_texts)),
+        )
+        with self._infer_lock, torch.inference_mode():
+            h_t = torch.from_numpy(hidden_np).to(device=self.device, dtype=torch.float32)
+            m_t = torch.from_numpy(mask_np).to(device=self.device, dtype=torch.float32)
+            q_t = (
+                torch.from_numpy(q_vec)
+                .to(device=self.device, dtype=torch.float32)
+                .unsqueeze(0)
+                .expand(len(sub_texts), -1)
+                .contiguous()
+            )
+            start_logits, end_logits = self.heads.predict_answer_span(
+                h_t, m_t, q_t, apply_temperature=True
+            )
+            s_np = start_logits.detach().cpu().numpy()
+            e_np = end_logits.detach().cpu().numpy()
+
+        out = list(empty_out)
+        for loc_i, orig_i in enumerate(non_empty_idx):
+            c_spans = char_spans_list[loc_i] if loc_i < len(char_spans_list) else []
+            if not c_spans:
+                continue
+            span, conf, cs, ce = decode_answer_span_with_char_offsets(
+                clean_texts[orig_i],
+                c_spans,
+                s_np[loc_i],
+                e_np[loc_i],
+                max_span_tokens=max_span_tokens,
+            )
+            out[orig_i] = {
+                "text": span,
+                "start_char": int(cs),
+                "end_char": int(ce),
+                "confidence": round(float(conf), 4),
+            }
+        return out
+
     def predict_polarity(
         self,
         query: str,
@@ -513,6 +582,50 @@ class UnifiedEncoderRuntime:
         prob_map = {lbl: round(float(p), 4) for lbl, p in zip(POLARITY_LABELS, probs)}
         best_i = int(np.argmax(probs))
         return POLARITY_LABELS[best_i], float(probs[best_i]), prob_map
+
+    def predict_polarity_batch(
+        self,
+        pairs: Sequence[Tuple[str, str]],
+    ) -> List[Tuple[str, float, Dict[str, float]]]:
+        """Batched Head 6 (`PolarityHead`) classification over `(claim, evidence)` pairs."""
+        from src.unified_encoder.model import POLARITY_LABELS, extract_polarity_features
+
+        empty_item = ("NEUTRAL", 1.0, {"NO": 0.0, "YES": 0.0, "NEUTRAL": 1.0})
+        if not pairs:
+            return []
+        if not getattr(self.heads, "has_polarity_head", False):
+            return [("NEUTRAL", 0.0, {"NO": 0.0, "YES": 0.0, "NEUTRAL": 1.0}) for _ in pairs]
+        if not is_torch_main_thread():
+            return run_on_torch_thread(self.predict_polarity_batch, list(pairs))
+
+        valid_idx = [
+            i for i, (q, ev) in enumerate(pairs) if (q or "").strip() and (ev or "").strip()
+        ]
+        if not valid_idx:
+            return [empty_item for _ in pairs]
+
+        qs = [str(pairs[i][0]).strip() for i in valid_idx]
+        evs = [str(pairs[i][1]).strip()[:1800] for i in valid_idx]
+        q_vecs = np.stack([self.encoder.encode_query(q, max_length=self.max_length) for q in qs], axis=0)
+        ev_vecs = self._encode_passages_cached(evs)
+        feats = [
+            extract_polarity_features(q, ev, float(np.dot(qv, evv)))
+            for q, ev, qv, evv in zip(qs, evs, q_vecs, ev_vecs)
+        ]
+
+        with self._infer_lock, torch.inference_mode():
+            u_t = torch.from_numpy(q_vecs).to(device=self.device, dtype=torch.float32)
+            v_t = torch.from_numpy(ev_vecs).to(device=self.device, dtype=torch.float32)
+            f_t = torch.tensor(feats, device=self.device, dtype=torch.float32)
+            probs_all = self.heads.score_polarity(u_t, v_t, f_t, apply_temperature=True).detach().cpu().tolist()
+
+        out: List[Tuple[str, float, Dict[str, float]]] = [empty_item for _ in pairs]
+        for loc_i, orig_i in enumerate(valid_idx):
+            probs = probs_all[loc_i]
+            prob_map = {lbl: round(float(p), 4) for lbl, p in zip(POLARITY_LABELS, probs)}
+            best_i = int(np.argmax(probs))
+            out[orig_i] = (POLARITY_LABELS[best_i], float(probs[best_i]), prob_map)
+        return out
 
 
 def is_head1_enabled() -> bool:

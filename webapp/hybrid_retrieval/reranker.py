@@ -315,7 +315,7 @@ class HybridReranker:
                     "tat ca", "toan bo", "cac tai lieu", "cac file", "nhieu file", "nhieu tai lieu",
                     "ca 2", "ca hai", "2 tai lieu", "hai tai lieu", "2 file", "hai file",
                     "2 van ban", "hai van ban", "cac van ban", "tong hop", "so sanh",
-                    "compare", "both", "all docs", "all files",
+                    "compare", "both docs", "both files", "both documents", "all docs", "all files",
                 )
             )
             or (wants_all and len(req.allowed_doc_ids) >= 2 and not chap_nums and len(mentioned_doc_ids) != 1)
@@ -784,22 +784,23 @@ class HybridReranker:
         if not injected:
             same_doc_unseen = [ch for ch in unseen_chunks if ch.doc_id == win_doc_id and ch.chunk_id not in seen_cids]
             q_toks_all = [t for t in norm_tokens(q_raw) if len(t) >= 3]
-            if same_doc_unseen and len(q_toks_all) >= 5:
+            if same_doc_unseen and len(q_toks_all) >= 4:
                 top2_toks: Set[str] = set()
                 for c in top[:2]:
                     top2_toks.update(norm_tokens(f"{c.chunk.section} {c.chunk.text}"))
                 uncovered = set(q_toks_all) - top2_toks
-                if len(uncovered) >= 2:
-                    # Extract capitalized multi-word bridge entities from Hop-1's top chunk (not already in query)
+                if len(uncovered) >= 1:
+                    # Extract capitalized multi-word AND hyphenated/code bridge entities (e.g. Beta-2, Atlas-Mini)
                     q_low = q_raw.lower()
+                    hop1_txt = f"{top[0].chunk.section}. {top[0].chunk.text[:700]}"
                     bridge_phrases = re.findall(
-                        r"\b[A-ZÀ-Ỹ][a-zà-ỹ0-9]+(?:\s+[A-ZÀ-Ỹ][a-zà-ỹ0-9]+){1,3}\b",
-                        f"{top[0].chunk.section}. {top[0].chunk.text[:600]}",
+                        r"\b(?:[A-ZÀ-Ỹ][a-zà-ỹ0-9]*-[A-Za-z0-9]+|[A-ZÀ-Ỹ][a-zà-ỹ0-9]+(?:\s+[A-ZÀ-Ỹ][a-zà-ỹ0-9]+){1,3})\b",
+                        hop1_txt,
                     )
                     bridge_toks: Set[str] = set()
-                    for bp in bridge_phrases[:10]:
+                    for bp in bridge_phrases[:14]:
                         if bp.lower() not in q_low:
-                            bridge_toks.update(t for t in norm_tokens(bp) if len(t) >= 3)
+                            bridge_toks.update(t for t in norm_tokens(bp) if len(t) >= 2)
                     bridge_toks -= set(q_toks_all)
 
                     hop2_scored: List[Tuple[float, Any]] = []
@@ -807,10 +808,10 @@ class HybridReranker:
                         ch_toks = set(norm_tokens(f"{ch.section} {ch.text}"))
                         unc_hits = len(uncovered & ch_toks)
                         br_hits = len(bridge_toks & ch_toks)
-                        if unc_hits >= 1 or br_hits >= 2:
+                        if (unc_hits >= 1 and br_hits >= 1) or unc_hits >= 2 or br_hits >= 2:
                             sc_b = (
                                 1.4 * (unc_hits / max(len(uncovered), 1))
-                                + 0.9 * (br_hits / max(len(bridge_toks), 1) if bridge_toks else 0.0)
+                                + 1.0 * (br_hits / max(len(bridge_toks), 1) if bridge_toks else 0.0)
                             )
                             if sc_b >= 0.45:
                                 hop2_scored.append((sc_b, ch))

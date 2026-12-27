@@ -43,7 +43,9 @@
 
   const studioState = {
     open: true,
-    activeTab: "mindmap", // "mindmap" | "compare" | "quiz" | "summary"
+    activeTab: "mindmap", // "mindmap" | "compare" | "quiz" | "summary" | "source" | "notes"
+    activeNotebookId: localStorage.getItem("hope_active_notebook_id") || "default",
+    notebooks: [],
     focusDocId: null,
     preFocusDocIds: null,
     lastMindmap: null,
@@ -53,8 +55,44 @@
     examTimerId: null,
     examSecondsLeft: 0,
     lastSummary: null,
+    lastAudioScript: null,
+    lastSourceContext: null,
+    lastBriefingKey: "",
+    briefingTimerId: null,
     algoMapLoaded: false,
   };
+
+  // Multi-Notebook, Briefing, Source Highlight, Notes & Audio refs (v7.0)
+  const nbSelect = $id("notebookSelect");
+  const newNbBtn = $id("newNotebookBtn");
+  const saveNbDocsBtn = $id("saveNotebookDocsBtn");
+  const delNbBtn = $id("delNotebookBtn");
+  const briefingBadge = $id("briefingNotebookBadge");
+  const briefingTitle = $id("briefingNotebookTitle");
+  const briefingMeta = $id("briefingNotebookMeta");
+  const briefingBulletsHost = $id("briefingBulletsHost");
+  const dynamicStarterGrid = $id("dynamicStarterGrid");
+  const briefingRefreshBtn = $id("briefingRefreshBtn");
+  const briefingMindmapBtn = $id("briefingMindmapBtn");
+  const briefingQuizBtn = $id("briefingQuizBtn");
+  const briefingAudioBtn = $id("briefingAudioBtn");
+  const sumPinBtn = $id("studioSummaryPinBtn");
+  const audioRunBtn = $id("studioAudioRunBtn");
+  const audioPlayerBar = $id("studioAudioPlayerBar");
+  const audioStatus = $id("studioAudioStatus");
+  const audioPlayBtn = $id("studioAudioPlayBtn");
+  const audioStopBtn = $id("studioAudioStopBtn");
+  const audioDownloadBtn = $id("studioAudioDownloadBtn");
+  const srcMeta = $id("sourceViewerMeta");
+  const srcActions = $id("sourceViewerActions");
+  const srcPinBtn = $id("sourceViewerPinBtn");
+  const srcAskBtn = $id("sourceViewerAskBtn");
+  const srcOutput = $id("sourceViewerOutput");
+  const noteTitleInput = $id("personalNoteTitle");
+  const noteBodyInput = $id("personalNoteBody");
+  const addNoteBtn = $id("addPersonalNoteBtn");
+  const notesTelemetry = $id("studioNotesTelemetry");
+  const notesOutput = $id("studioNotesOutput");
 
   // DOM refs
   const studioPanel = $id("studioPanel");
@@ -160,20 +198,30 @@
       if (focusBanner) focusBanner.classList.add("hidden");
     }
 
-    const populate = (sel, preferredId, fallbackIdx) => {
+    const populate = (sel, preferredId, fallbackIdx, includeAllActive = false) => {
       if (!sel) return;
       const prev = sel.value;
       sel.innerHTML = "";
+      if (includeAllActive && enabledDocs.length >= 2) {
+        const optAll = document.createElement("option");
+        optAll.value = "__active_all__";
+        optAll.textContent = `✦ Tổng hợp ${enabledDocs.length} tài liệu đang bật`;
+        sel.appendChild(optAll);
+      }
       docs.forEach((d) => {
         const opt = document.createElement("option");
         opt.value = d.doc_id;
         opt.textContent = `${d.enabled ? "● " : "○ "}${d.name.split(" (")[0]} (${d.num_chunks} đoạn)`;
         sel.appendChild(opt);
       });
-      if (preferredId && docs.some((d) => d.doc_id === preferredId)) {
+      if (includeAllActive && prev === "__active_all__" && enabledDocs.length >= 2) {
+        sel.value = "__active_all__";
+      } else if (preferredId && docs.some((d) => d.doc_id === preferredId)) {
         sel.value = preferredId;
       } else if (prev && docs.some((d) => d.doc_id === prev)) {
         sel.value = prev;
+      } else if (includeAllActive && enabledDocs.length >= 2 && !studioState.focusDocId) {
+        sel.value = "__active_all__";
       } else if (enabledDocs[fallbackIdx]) {
         sel.value = enabledDocs[fallbackIdx].doc_id;
       } else if (docs[fallbackIdx]) {
@@ -181,9 +229,10 @@
       }
     };
 
-    populate(mmDocSelect, studioState.focusDocId || (enabledDocs[0] && enabledDocs[0].doc_id), 0);
-    populate(cmpDocASelect, enabledDocs[0] && enabledDocs[0].doc_id, 0);
-    populate(cmpDocBSelect, (enabledDocs[1] && enabledDocs[1].doc_id) || (docs[1] && docs[1].doc_id), Math.min(1, Math.max(0, docs.length - 1)));
+    populate(mmDocSelect, studioState.focusDocId || (enabledDocs.length === 1 ? enabledDocs[0].doc_id : ""), 0, true);
+    populate(cmpDocASelect, enabledDocs[0] && enabledDocs[0].doc_id, 0, false);
+    populate(cmpDocBSelect, (enabledDocs[1] && enabledDocs[1].doc_id) || (docs[1] && docs[1].doc_id), Math.min(1, Math.max(0, docs.length - 1)), false);
+    scheduleBriefingRefresh(false);
   }
 
   async function focusSingleDocument(docId) {
@@ -229,7 +278,7 @@
   }
 
   // ========================================================================
-  // 1. Mindmap / Interactive Concept Tree (SA-CMS + Head 2 + Head 1 + MMR)
+  // 1. Mindmap / Interactive NotebookLM SVG Graph (SA-CMS + H2 + H1 + MMR)
   // ========================================================================
   function renderMindmap(data) {
     studioState.lastMindmap = data;
@@ -250,53 +299,33 @@
       return;
     }
 
-    // Group children by parent_id for interactive collapsible NotebookLM mindmap tree
-    const byParent = {};
+    mmOutput.innerHTML = "";
+    const canvasHost = document.createElement("div");
+    canvasHost.className = "studio-mm-canvas-host";
+    mmOutput.appendChild(canvasHost);
+
+    if (window.HopeMindmapCanvas && typeof window.HopeMindmapCanvas.mount === "function") {
+      window.HopeMindmapCanvas.mount(canvasHost, data, {
+        mode: "studio",
+        height: 410,
+        onNodeClick: (node, prompt) => {
+          const scopedDocId = node && node.doc_id && node.doc_id !== "__multi__" ? node.doc_id : (data.doc_id !== "__multi__" ? data.doc_id : "");
+          if (prompt && typeof hooks().sendPrompt === "function") {
+            hooks().sendPrompt(prompt, scopedDocId ? { activeDocIds: [scopedDocId] } : {});
+          }
+        },
+      });
+    }
+
     const nodeMap = {};
     nodes.forEach((n) => {
       nodeMap[n.id] = n;
-      const p = n.parent_id || "__root__";
-      if (!byParent[p]) byParent[p] = [];
-      byParent[p].push(n);
     });
-
     const semanticLinks = edges.filter((e) => e.kind === "semantic_link");
-
-    function renderBranch(node, depth) {
-      const kids = byParent[node.id] || [];
-      const hasKids = kids.length > 0;
-      const kpiHtml = (node.kpis || [])
-        .map((k) => `<span class="mm-kpi-chip">${esc(k)}</span>`)
-        .join("");
-      const parentNode = node.parent_id ? nodeMap[node.parent_id] : null;
-      const askPrompt =
-        node.type === "document"
-          ? `Tóm tắt tổng quan nội dung chính của tài liệu "${data.doc_name}"?`
-          : node.type === "concept" && parentNode
-            ? `Trong tài liệu "${data.doc_name}", giải thích chi tiết mục "${parentNode.full_label}" liên quan đến "${node.full_label}"?`
-            : `Trong tài liệu "${data.doc_name}", giải thích chi tiết và nêu số liệu chính của mục "${node.full_label}"?`;
-
-      return `
-        <div class="mm-node mm-type-${esc(node.type)}" style="--mm-depth:${depth}">
-          <div class="mm-node-card" data-ask="${esc(askPrompt)}" data-doc-id="${esc(data.doc_id)}" title="Nhấn để hỏi trực tiếp trên tài liệu này (khóa 0% rò rỉ)">
-            <div class="mm-node-head">
-              <span class="mm-dot mm-dot-${esc(node.type)}"></span>
-              <span class="mm-label">${esc(node.label)}</span>
-              ${node.page_start ? `<span class="mm-page">tr.${esc(node.page_start)}</span>` : ""}
-            </div>
-            ${node.summary && node.type !== "concept" ? `<div class="mm-summary">${esc(node.summary)}</div>` : ""}
-            ${kpiHtml ? `<div class="mm-kpi-row">${kpiHtml}</div>` : ""}
-          </div>
-          ${hasKids ? `<div class="mm-children">${kids.map((k) => renderBranch(k, depth + 1)).join("")}</div>` : ""}
-        </div>
-      `;
-    }
-
-    const roots = byParent["__root__"] || [nodes[0]];
-    let html = `<div class="mm-tree">${roots.map((r) => renderBranch(r, 0)).join("")}</div>`;
-
     if (semanticLinks.length) {
-      html += `<div class="mm-cross-box">
+      const crossBox = document.createElement("div");
+      crossBox.className = "mm-cross-box";
+      crossBox.innerHTML = `
         <div class="mm-cross-title">Liên kết ngữ nghĩa chéo (Head 1 Cosine ≥ 0.68)</div>
         ${semanticLinks
           .slice(0, 8)
@@ -307,31 +336,37 @@
             return `<div class="mm-cross-item"><span>${esc(a.label)}</span> ⇄ <span>${esc(b.label)}</span> <b>(${ed.weight})</b></div>`;
           })
           .join("")}
-      </div>`;
+      `;
+      mmOutput.appendChild(crossBox);
     }
-
-    mmOutput.innerHTML = html;
-    mmOutput.querySelectorAll(".mm-node-card").forEach((card) => {
-      card.addEventListener("click", () => {
-        const prompt = card.getAttribute("data-ask");
-        const scopedDocId = card.getAttribute("data-doc-id") || data.doc_id;
-        if (prompt && typeof hooks().sendPrompt === "function") {
-          hooks().sendPrompt(prompt, scopedDocId ? { activeDocIds: [scopedDocId] } : {});
-        }
-      });
-    });
   }
 
   async function runMindmap() {
     const docId = mmDocSelect && mmDocSelect.value;
-    if (!docId) {
+    const st = typeof hooks().getState === "function" ? hooks().getState() : { documents: [] };
+    const enabledIds = (st.documents || []).filter((d) => d.enabled).map((d) => d.doc_id);
+    if (!docId && !enabledIds.length) {
       toast("Hãy tải lên hoặc chọn 1 tài liệu trước.");
       return;
     }
     mmRunBtn.disabled = true;
-    mmOutput.innerHTML = `<div class="studio-loading">Đang dựng sơ đồ cấu trúc (SA-CMS + Head 2 + Head 1)...</div>`;
+    mmOutput.innerHTML = `<div class="studio-loading">Đang vẽ sơ đồ tư duy tương tác (SA-CMS + Head 2 + Head 1)...</div>`;
     try {
-      const res = await fetch(`/api/studio/mindmap/${encodeURIComponent(docId)}?max_depth=3&max_concepts=3`);
+      let res;
+      if (docId === "__active_all__" || (!docId && enabledIds.length >= 2)) {
+        res = await fetch("/api/studio/mindmap/multi", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            doc_ids: enabledIds,
+            notebook_id: studioState.activeNotebookId || "default",
+            max_depth: 3,
+          }),
+        });
+      } else {
+        const targetId = docId || enabledIds[0];
+        res = await fetch(`/api/studio/mindmap/${encodeURIComponent(targetId)}?max_depth=3&max_concepts=3`);
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Lỗi tạo sơ đồ");
       renderMindmap(data);
@@ -725,6 +760,8 @@
   function renderChatSummary(data) {
     studioState.lastSummary = data;
     if (sumCopyBtn) sumCopyBtn.disabled = !data.export_markdown;
+    if (sumPinBtn) sumPinBtn.disabled = !data.export_markdown;
+    if (audioPlayerBar) audioPlayerBar.classList.add("hidden");
     const tel = data.telemetry || {};
     if (sumTelemetry) {
       sumTelemetry.innerHTML = `
@@ -830,12 +867,18 @@
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Lỗi tóm tắt đa tài liệu");
-      studioState.lastSummary = { export_markdown: data.answer };
+      studioState.lastSummary = { export_markdown: data.answer, citations: data.citations || [], title: `Tóm tắt ${data.doc_count} tài liệu` };
       if (sumCopyBtn) sumCopyBtn.disabled = !data.answer;
+      if (sumPinBtn) sumPinBtn.disabled = !data.answer;
+      if (audioPlayerBar) audioPlayerBar.classList.add("hidden");
       const tel = data.telemetry || {};
       if (sumTelemetry) {
+        const reqCnt = data.requested_doc_count || data.doc_count || 0;
+        const covTxt = data.coverage_truncated
+          ? `${data.doc_count || 0}/${reqCnt} tài liệu (giới hạn batch)`
+          : `${data.doc_count || 0}/${reqCnt} tài liệu đã chọn`;
         sumTelemetry.innerHTML = `
-          <span class="studio-badge ok">${data.doc_count || 0} tài liệu phủ 100%</span>
+          <span class="studio-badge ok">${covTxt}</span>
           <span class="studio-badge">${tel.latency_ms || 0} ms</span>
           <div class="studio-prov-line">${esc((tel.heads_used || []).join(" • "))}</div>
         `;
@@ -1018,6 +1061,597 @@
     algoRefreshBtn.addEventListener("click", () => loadDashboardAlgorithmMap(true));
   }
 
+  // ========================================================================
+  // 6. NotebookLM v7.0: Multi-Notebook, Source Highlight, Briefing, Notes & Audio
+  // ========================================================================
+  function getActiveNotebookObj() {
+    return (
+      studioState.notebooks.find((n) => n.notebook_id === studioState.activeNotebookId) ||
+      studioState.notebooks[0] || { notebook_id: "default", title: "Sổ tay mặc định", is_default: true, doc_ids: [] }
+    );
+  }
+
+  async function loadNotebooks(applyScope = false) {
+    try {
+      const res = await fetch("/api/notebooks", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      studioState.notebooks = data.notebooks || [];
+      if (!studioState.notebooks.some((n) => n.notebook_id === studioState.activeNotebookId)) {
+        studioState.activeNotebookId = (studioState.notebooks[0] && studioState.notebooks[0].notebook_id) || "default";
+      }
+      localStorage.setItem("hope_active_notebook_id", studioState.activeNotebookId);
+      renderNotebookSelect();
+      const cur = getActiveNotebookObj();
+      if (applyScope && !cur.is_default && Array.isArray(cur.doc_ids)) {
+        await fetch("/api/documents/batch-toggle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "ids", doc_ids: cur.doc_ids }),
+        });
+        if (typeof hooks().fetchHealthAndDocs === "function") {
+          await hooks().fetchHealthAndDocs();
+        }
+      }
+      await loadNotes();
+      scheduleBriefingRefresh(false);
+    } catch (_) {}
+  }
+
+  function renderNotebookSelect() {
+    if (!nbSelect) return;
+    nbSelect.innerHTML = "";
+    studioState.notebooks.forEach((n) => {
+      const opt = document.createElement("option");
+      opt.value = n.notebook_id;
+      const docTag = n.is_default ? "Tất cả" : `${(n.doc_ids || []).length} TL`;
+      opt.textContent = `${n.title} (${docTag} • ${n.note_count || 0} ghi chú)`;
+      nbSelect.appendChild(opt);
+    });
+    nbSelect.value = studioState.activeNotebookId;
+    const cur = getActiveNotebookObj();
+    if (delNbBtn) delNbBtn.disabled = Boolean(cur.is_default);
+    if (briefingTitle) briefingTitle.textContent = cur.title || "Sổ tay mặc định";
+  }
+
+  async function switchNotebook(nbId) {
+    studioState.activeNotebookId = nbId || "default";
+    studioState.focusDocId = null;
+    studioState.preFocusDocIds = null;
+    localStorage.setItem("hope_active_notebook_id", studioState.activeNotebookId);
+    renderNotebookSelect();
+    const cur = getActiveNotebookObj();
+    if (!cur.is_default && Array.isArray(cur.doc_ids)) {
+      await fetch("/api/documents/batch-toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "ids", doc_ids: cur.doc_ids }),
+      });
+      if (typeof hooks().fetchHealthAndDocs === "function") {
+        await hooks().fetchHealthAndDocs();
+      }
+    }
+    if (typeof hooks().onNotebookSwitched === "function") {
+      hooks().onNotebookSwitched(studioState.activeNotebookId);
+    }
+    await loadNotes();
+    loadNotebookBriefing(false);
+    toast(`Đã chuyển sang sổ tay: ${cur.title}`);
+  }
+
+  if (nbSelect) {
+    nbSelect.addEventListener("change", () => switchNotebook(nbSelect.value));
+  }
+  if (newNbBtn) {
+    newNbBtn.addEventListener("click", async () => {
+      const title = window.prompt("Tên sổ tay học tập mới (VD: Quy chế 2024-2026, Đồ án Mạng):");
+      if (!title || !title.trim()) return;
+      const st = typeof hooks().getState === "function" ? hooks().getState() : { documents: [] };
+      const enabledIds = (st.documents || []).filter((d) => d.enabled).map((d) => d.doc_id);
+      const res = await fetch("/api/notebooks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: title.trim(), doc_ids: enabledIds }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast(data.detail || "Không tạo được sổ tay mới");
+        return;
+      }
+      studioState.activeNotebookId = data.notebook.notebook_id;
+      await loadNotebooks(false);
+      if (typeof hooks().onNotebookSwitched === "function") {
+        hooks().onNotebookSwitched(studioState.activeNotebookId);
+      }
+      toast(`Đã tạo sổ tay "${data.notebook.title}" (${enabledIds.length} tài liệu)`);
+    });
+  }
+  if (saveNbDocsBtn) {
+    saveNbDocsBtn.addEventListener("click", async () => {
+      const cur = getActiveNotebookObj();
+      const st = typeof hooks().getState === "function" ? hooks().getState() : { documents: [] };
+      const enabledIds = (st.documents || []).filter((d) => d.enabled).map((d) => d.doc_id);
+      const res = await fetch(`/api/notebooks/${encodeURIComponent(cur.notebook_id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ doc_ids: enabledIds }),
+      });
+      if (res.ok) {
+        await loadNotebooks(false);
+        toast(`Đã lưu ${enabledIds.length} tài liệu vào "${cur.title}"`);
+      }
+    });
+  }
+  if (delNbBtn) {
+    delNbBtn.addEventListener("click", async () => {
+      const cur = getActiveNotebookObj();
+      if (cur.is_default) return;
+      if (!window.confirm(`Xóa sổ tay "${cur.title}" và toàn bộ ghi chú bên trong?`)) return;
+      const res = await fetch(`/api/notebooks/${encodeURIComponent(cur.notebook_id)}`, { method: "DELETE" });
+      if (res.ok) {
+        studioState.activeNotebookId = "default";
+        await loadNotebooks(false);
+        if (typeof hooks().onNotebookSwitched === "function") {
+          hooks().onNotebookSwitched("default");
+        }
+        toast(`Đã xóa sổ tay "${cur.title}"`);
+      }
+    });
+  }
+
+  // --- Auto Notebook Briefing & Dynamic Verified Starter Questions ---
+  function scheduleBriefingRefresh(force = false) {
+    if (studioState.briefingTimerId) clearTimeout(studioState.briefingTimerId);
+    studioState.briefingTimerId = setTimeout(() => loadNotebookBriefing(force), 220);
+  }
+
+  async function loadNotebookBriefing(force = false) {
+    if (!briefingBulletsHost || !dynamicStarterGrid) return;
+    const st = typeof hooks().getState === "function" ? hooks().getState() : { documents: [] };
+    const activeIds = (st.documents || []).filter((d) => d.enabled).map((d) => d.doc_id);
+    const key = `${studioState.activeNotebookId}::${activeIds.slice().sort().join(",")}`;
+    if (!force && studioState.lastBriefingKey === key) return;
+    studioState.lastBriefingKey = key;
+
+    const cur = getActiveNotebookObj();
+    if (briefingTitle) briefingTitle.textContent = cur.title || "Sổ tay mặc định";
+    if (briefingBadge) briefingBadge.textContent = `Struct-HOPE NotebookLM Offline • ${activeIds.length} nguồn đang bật`;
+    briefingBulletsHost.innerHTML = `<div class="studio-loading">Đang sinh tổng quan &amp; câu hỏi gợi ý từ ${activeIds.length} tài liệu...</div>`;
+
+    try {
+      const res = await fetch(`/api/notebooks/${encodeURIComponent(cur.notebook_id)}/briefing`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ doc_ids: activeIds, force_refresh: force }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Lỗi tạo tổng quan sổ tay");
+
+      if (briefingMeta) {
+        briefingMeta.textContent =
+          data.doc_count > 0
+            ? `${data.doc_count}/${data.requested_doc_count || data.doc_count} nguồn đã tổng hợp • ${data.total_sections || 0} mục cấu trúc SA-CMS • 100% trích xuất có nguồn (${data.telemetry?.latency_ms || 0} ms)`
+            : data.empty_message || "Chưa có tài liệu nào đang bật.";
+      }
+
+      const citsByIdx = {};
+      (data.citations || []).forEach((c) => {
+        citsByIdx[c.index] = c;
+      });
+
+      const bullets = data.overview_bullets || [];
+      if (!bullets.length) {
+        briefingBulletsHost.innerHTML = `<div class="studio-empty">${esc(data.empty_message || "Bật ít nhất 1 tài liệu ở cột trái để xem tổng quan.")}</div>`;
+      } else {
+        briefingBulletsHost.innerHTML = `<ul class="briefing-ul">${bullets
+          .map(
+            (b) => `<li>
+              <b>${esc(b.doc_name)}</b> (${esc(b.section)}): ${renderStudioMd(b.text)}
+              ${b.badge ? `<span class="mm-kpi-chip">${esc(b.badge)}</span>` : ""}
+              <button type="button" class="briefing-cit-btn" data-cit-idx="${b.cit_index}">[${b.cit_index}]</button>
+            </li>`
+          )
+          .join("")}</ul>`;
+        briefingBulletsHost.querySelectorAll(".briefing-cit-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const cit = citsByIdx[Number(btn.getAttribute("data-cit-idx"))];
+            if (cit) openSourceViewer(cit);
+          });
+        });
+      }
+
+      const starters = data.starter_questions || [];
+      if (!starters.length) {
+        dynamicStarterGrid.innerHTML = `<div class="studio-empty" style="grid-column:1/-1;">Tải lên hoặc bật tài liệu để tự sinh câu hỏi gợi ý bám đúng nội dung.</div>`;
+      } else {
+        dynamicStarterGrid.innerHTML = starters
+          .map(
+            (sq) => `
+            <button class="suggestion-card" type="button" data-prompt="${esc(sq.question)}">
+              <div class="sug-body">
+                <div class="sug-title">${esc(sq.type === "cross_doc_compare" ? "Đối chiếu đa tài liệu" : sq.type === "fact_kpi" ? "Số liệu trọng tâm" : "Khám phá tài liệu")}</div>
+                <div class="sug-desc">${esc(sq.question)}</div>
+              </div>
+            </button>
+          `
+          )
+          .join("");
+        dynamicStarterGrid.querySelectorAll(".suggestion-card").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const q = btn.getAttribute("data-prompt");
+            if (q && typeof hooks().sendPrompt === "function") hooks().sendPrompt(q);
+          });
+        });
+      }
+    } catch (err) {
+      briefingBulletsHost.innerHTML = `<div class="studio-error">${esc(err.message)}</div>`;
+    }
+  }
+
+  if (briefingRefreshBtn) briefingRefreshBtn.addEventListener("click", () => loadNotebookBriefing(true));
+  if (briefingMindmapBtn) {
+    briefingMindmapBtn.addEventListener("click", () => {
+      if (typeof hooks().sendPrompt === "function") {
+        hooks().sendPrompt("Vẽ sơ đồ tư duy tổng hợp các tài liệu đang bật");
+      } else {
+        setStudioTab("mindmap");
+        runMindmap();
+      }
+    });
+  }
+  if (briefingQuizBtn) {
+    briefingQuizBtn.addEventListener("click", () => {
+      setStudioTab("quiz");
+      runQuiz();
+    });
+  }
+  if (briefingAudioBtn) {
+    briefingAudioBtn.addEventListener("click", () => {
+      setStudioTab("summary");
+      runAudioOverview();
+    });
+  }
+
+  // --- Source Highlight Viewer (Click [1] -> Full Section Context + Highlighted Sentence & Span) ---
+  async function openSourceViewer(cit) {
+    if (!cit || !cit.doc_id || !srcOutput) return;
+    setStudioTab("source");
+    if (srcActions) srcActions.classList.add("hidden");
+    srcOutput.innerHTML = `<div class="studio-loading">Đang mở ngữ cảnh tài liệu &amp; định vị câu bằng chứng...</div>`;
+    try {
+      const qs = new URLSearchParams();
+      if (cit.chunk_id) qs.set("chunk_id", cit.chunk_id);
+      if (cit.highlight_sentence_id) qs.set("sentence_id", cit.highlight_sentence_id);
+      if (cit.highlight_start != null) qs.set("highlight_start", String(cit.highlight_start));
+      if (cit.highlight_end != null) qs.set("highlight_end", String(cit.highlight_end));
+      if (cit.highlight_span_start != null) qs.set("span_start", String(cit.highlight_span_start));
+      if (cit.highlight_span_end != null) qs.set("span_end", String(cit.highlight_span_end));
+      if (cit.highlight_span_text) qs.set("span_text", cit.highlight_span_text);
+      if (cit.document_version != null) qs.set("version", String(cit.document_version));
+
+      const nbId = studioState.activeNotebookId || "default";
+      const res = await fetch(
+        `/api/notebooks/${encodeURIComponent(nbId)}/sources/${encodeURIComponent(cit.doc_id)}/context?${qs.toString()}`
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Không tải được ngữ cảnh tài liệu");
+      studioState.lastSourceContext = { ...data, citation: cit };
+
+      if (srcMeta) {
+        const pgTxt = data.page_number ? `Trang ${data.page_number}` : "Nguồn cục bộ";
+        srcMeta.innerHTML = `
+          <span class="studio-badge ok">${esc(data.doc_name)} (v${data.document_version})</span>
+          <span class="studio-badge">${esc(data.section || "Toàn văn")}</span>
+          <span class="studio-badge">${esc(pgTxt)}</span>
+          ${data.version_warning ? `<div class="src-ver-warn">⚠ ${esc(data.version_warning)}</div>` : ""}
+        `;
+      }
+      if (srcActions) srcActions.classList.remove("hidden");
+
+      const full = String(data.context_text || "");
+      const hl = data.highlight || {};
+      const sA = Math.max(0, Math.min(full.length, Number(hl.sentence_start_utf16 ?? 0)));
+      const sB = Math.max(sA, Math.min(full.length, Number(hl.sentence_end_utf16 ?? 0)));
+      const spA = hl.span_start_utf16 != null ? Number(hl.span_start_utf16) : null;
+      const spB = hl.span_end_utf16 != null ? Number(hl.span_end_utf16) : null;
+
+      let sentInnerHtml = esc(full.slice(sA, sB));
+      if (spA != null && spB != null && spA >= sA && spB <= sB && spB > spA) {
+        const preSp = esc(full.slice(sA, spA));
+        const midSp = esc(full.slice(spA, spB));
+        const postSp = esc(full.slice(spB, sB));
+        sentInnerHtml = `${preSp}<mark class="src-hl-span">${midSp}</mark>${postSp}`;
+      }
+
+      const preHtml = esc(full.slice(0, sA)).replace(/\n/g, "<br/>");
+      const postHtml = esc(full.slice(sB)).replace(/\n/g, "<br/>");
+      srcOutput.innerHTML = `<div class="src-viewer-box">${preHtml}<mark id="srcActiveHighlight" class="src-hl-sent">${sentInnerHtml.replace(/\n/g, "<br/>")}</mark>${postHtml}</div>`;
+
+      const markEl = $id("srcActiveHighlight");
+      if (markEl) markEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch (err) {
+      srcOutput.innerHTML = `<div class="studio-error">${esc(err.message)}</div>`;
+    }
+  }
+
+  if (srcPinBtn) {
+    srcPinBtn.addEventListener("click", () => {
+      const ctx = studioState.lastSourceContext;
+      if (!ctx) return;
+      pinNote({
+        title: `Trích dẫn: ${ctx.doc_name} • ${ctx.section}`,
+        content: (ctx.highlight && ctx.highlight.sentence_text) || (ctx.citation && ctx.citation.text) || "",
+        note_type: "source_quote",
+        citations: ctx.citation ? [ctx.citation] : [],
+      });
+    });
+  }
+  if (srcAskBtn) {
+    srcAskBtn.addEventListener("click", () => {
+      const ctx = studioState.lastSourceContext;
+      if (!ctx || typeof hooks().sendPrompt !== "function") return;
+      hooks().sendPrompt(
+        `Trong tài liệu "${ctx.doc_name}", giải thích chi tiết và nêu các điểm quan trọng của mục "${ctx.section}"?`,
+        { activeDocIds: [ctx.doc_id] }
+      );
+    });
+  }
+
+  // --- Pinned Studio Notes (SQLite per Notebook, Strictly Isolated from RAG Index) ---
+  async function loadNotes() {
+    if (!notesOutput) return;
+    const nbId = studioState.activeNotebookId || "default";
+    try {
+      const res = await fetch(`/api/notebooks/${encodeURIComponent(nbId)}/notes`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      const notes = data.notes || [];
+      if (notesTelemetry) {
+        notesTelemetry.innerHTML = `<span class="studio-badge">${notes.length} ghi chú đã lưu</span>
+          <span class="studio-badge ok">Tách khỏi RAG Index</span>`;
+      }
+      if (!notes.length) {
+        notesOutput.innerHTML = `<div class="studio-empty">Chưa có ghi chú nào trong sổ tay này. Nhấn <b>Ghim</b> ở câu trả lời hoặc tạo ghi chú cá nhân ở trên.</div>`;
+        return;
+      }
+      const typeLabels = {
+        answer_note: { cls: "ok", lbl: "Trích xuất AI" },
+        source_quote: { cls: "warn", lbl: "Trích dẫn nguồn" },
+        study_summary: { cls: "", lbl: "Bản tóm tắt" },
+        personal_note: { cls: "muted", lbl: "Ghi chú cá nhân" },
+      };
+      notesOutput.innerHTML = notes
+        .map((n) => {
+          const tm = typeLabels[n.note_type] || typeLabels.answer_note;
+          const citBtns = (n.citations || [])
+            .slice(0, 4)
+            .map(
+              (c, ci) =>
+                `<button type="button" class="briefing-cit-btn note-cit-btn" data-nid="${esc(n.note_id)}" data-ci="${ci}">[${c.index || ci + 1}] ${esc((c.doc_name || "").slice(0, 22))}</button>`
+            )
+            .join(" ");
+          return `
+            <div class="note-card" data-note-id="${esc(n.note_id)}">
+              <div class="note-card-head">
+                <span class="studio-badge ${tm.cls}">${tm.lbl}</span>
+                <button type="button" class="mini-action-btn danger note-del-btn" data-nid="${esc(n.note_id)}">Xóa</button>
+              </div>
+              <div class="note-card-title">${esc(n.title)}</div>
+              <div class="note-card-body">${renderStudioMd(n.content.slice(0, 700))}${n.content.length > 700 ? "…" : ""}</div>
+              ${citBtns ? `<div class="note-cit-row">${citBtns}</div>` : ""}
+            </div>
+          `;
+        })
+        .join("");
+
+      const notesById = {};
+      notes.forEach((n) => {
+        notesById[n.note_id] = n;
+      });
+      notesOutput.querySelectorAll(".note-del-btn").forEach((b) => {
+        b.addEventListener("click", async () => {
+          const nid = b.getAttribute("data-nid");
+          await fetch(`/api/notebooks/${encodeURIComponent(nbId)}/notes/${encodeURIComponent(nid)}`, { method: "DELETE" });
+          await loadNotes();
+          await loadNotebooks(false);
+          toast("Đã xóa ghi chú");
+        });
+      });
+      notesOutput.querySelectorAll(".note-cit-btn").forEach((b) => {
+        b.addEventListener("click", () => {
+          const n = notesById[b.getAttribute("data-nid")];
+          const cit = n && (n.citations || [])[Number(b.getAttribute("data-ci"))];
+          if (cit) openSourceViewer(cit);
+        });
+      });
+    } catch (_) {}
+  }
+
+  async function pinNote(payload) {
+    const nbId = studioState.activeNotebookId || "default";
+    const res = await fetch(`/api/notebooks/${encodeURIComponent(nbId)}/notes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      await loadNotes();
+      await loadNotebooks(false);
+      setStudioTab("notes");
+      toast("Đã ghim vào Ghi chú sổ tay");
+    } else {
+      toast("Không thể ghim ghi chú");
+    }
+  }
+
+  if (addNoteBtn) {
+    addNoteBtn.addEventListener("click", async () => {
+      const title = (noteTitleInput && noteTitleInput.value.trim()) || "Ghi chú cá nhân";
+      const content = (noteBodyInput && noteBodyInput.value.trim()) || "";
+      if (!content) {
+        toast("Hãy nhập nội dung ghi chú cá nhân.");
+        return;
+      }
+      await pinNote({ title, content, note_type: "personal_note", citations: [] });
+      if (noteTitleInput) noteTitleInput.value = "";
+      if (noteBodyInput) noteBodyInput.value = "";
+    });
+  }
+  if (sumPinBtn) {
+    sumPinBtn.addEventListener("click", () => {
+      if (!studioState.lastSummary?.export_markdown) return;
+      pinNote({
+        title: studioState.lastSummary.title || "Bản tóm tắt Study Studio",
+        content: studioState.lastSummary.export_markdown,
+        note_type: "study_summary",
+        citations: studioState.lastSummary.citations || [],
+      });
+    });
+  }
+
+  // --- Offline Audio Overview Script + Strict Local OS Voice Playback ---
+  function stopLocalAudio() {
+    if (window.speechSynthesis) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (_) {}
+    }
+    if (audioStatus) audioStatus.textContent = "Đã dừng phát âm thanh cục bộ.";
+  }
+
+  function playLocalAudioScript() {
+    const data = studioState.lastAudioScript;
+    if (!data || !Array.isArray(data.turns) || !data.turns.length) return;
+    if (!window.speechSynthesis) {
+      if (audioStatus) audioStatus.textContent = "Trình duyệt không hỗ trợ Web Speech cục bộ — dùng nút Tải .md để đọc kịch bản.";
+      return;
+    }
+    stopLocalAudio();
+    const localVoices = (window.speechSynthesis.getVoices() || []).filter((v) => v.localService === true);
+    if (!localVoices.length) {
+      if (audioStatus) {
+        audioStatus.textContent =
+          "Máy chưa cài giọng đọc cục bộ (localService=true). Không gọi TTS đám mây (Air-Gap) — hãy xem/tải kịch bản bên dưới.";
+      }
+      toast("Không có giọng đọc offline cục bộ — đã giữ chế độ kịch bản văn bản.");
+      return;
+    }
+    const viLocal = localVoices.filter((v) => /^vi/i.test(v.lang));
+    const pool = viLocal.length ? viLocal : localVoices;
+    if (audioStatus) {
+      audioStatus.textContent = `Đang phát giọng cục bộ: ${pool[0].name} (${pool[0].lang}, localService=true)`;
+    }
+    data.turns.forEach((turn, i) => {
+      const utt = new SpeechSynthesisUtterance(turn.text);
+      utt.voice = pool[i % pool.length];
+      utt.lang = pool[i % pool.length].lang;
+      utt.rate = turn.role === "host" ? 1.03 : 0.98;
+      utt.pitch = turn.role === "host" ? 1.05 : 0.95;
+      if (i === data.turns.length - 1) {
+        utt.onend = () => {
+          if (audioStatus) audioStatus.textContent = "Đã phát xong Audio Overview cục bộ.";
+        };
+      }
+      window.speechSynthesis.speak(utt);
+    });
+  }
+
+  async function runAudioOverview() {
+    const cur = getActiveNotebookObj();
+    const st = typeof hooks().getState === "function" ? hooks().getState() : { documents: [] };
+    const activeIds = (st.documents || []).filter((d) => d.enabled).map((d) => d.doc_id);
+    if (!activeIds.length) {
+      toast("Hãy bật ít nhất 1 tài liệu trước khi tạo Audio Overview.");
+      return;
+    }
+    stopLocalAudio();
+    if (audioRunBtn) audioRunBtn.disabled = true;
+    sumOutput.innerHTML = `<div class="studio-loading">Đang dựng kịch bản Audio Overview 2 giọng đọc (100% Zero-LLM)...</div>`;
+    try {
+      const res = await fetch(`/api/notebooks/${encodeURIComponent(cur.notebook_id)}/audio-script`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ doc_ids: activeIds }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Lỗi tạo Audio Overview");
+      studioState.lastAudioScript = data;
+      studioState.lastSummary = {
+        export_markdown: data.export_markdown,
+        citations: data.citations || [],
+        title: `Audio Overview: ${cur.title}`,
+      };
+      if (sumCopyBtn) sumCopyBtn.disabled = !data.export_markdown;
+      if (sumPinBtn) sumPinBtn.disabled = !data.export_markdown;
+      if (audioPlayerBar) audioPlayerBar.classList.remove("hidden");
+      if (audioStatus) audioStatus.textContent = `Sẵn sàng phát ${data.turns.length} lượt thoại (chỉ dùng giọng cục bộ localService=true)`;
+      if (sumTelemetry) {
+        sumTelemetry.innerHTML = `
+          <span class="studio-badge ok">${data.doc_count}/${data.requested_doc_count || data.doc_count} tài liệu</span>
+          <span class="studio-badge">${data.turns.length} lượt thoại</span>
+          <div class="studio-prov-line">Kịch bản: 100% Zero-LLM (SA-CMS + H3/H5/H1) • Phát âm: Local OS TTS</div>
+        `;
+      }
+      const citsByIdx = {};
+      (data.citations || []).forEach((c) => {
+        citsByIdx[c.index] = c;
+      });
+      sumOutput.innerHTML = (data.turns || [])
+        .map(
+          (t) => `<div class="audio-turn audio-role-${esc(t.role)}">
+            <div class="audio-speaker">${esc(t.speaker)} ${t.cit_index ? `<button type="button" class="briefing-cit-btn" data-cit-idx="${t.cit_index}">[${t.cit_index}]</button>` : ""}</div>
+            <div class="audio-text">${esc(t.text)}</div>
+          </div>`
+        )
+        .join("");
+      sumOutput.querySelectorAll(".briefing-cit-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const cit = citsByIdx[Number(btn.getAttribute("data-cit-idx"))];
+          if (cit) openSourceViewer(cit);
+        });
+      });
+    } catch (err) {
+      sumOutput.innerHTML = `<div class="studio-error">${esc(err.message)}</div>`;
+    } finally {
+      if (audioRunBtn) audioRunBtn.disabled = false;
+    }
+  }
+
+  if (audioRunBtn) audioRunBtn.addEventListener("click", runAudioOverview);
+  if (audioPlayBtn) audioPlayBtn.addEventListener("click", playLocalAudioScript);
+  if (audioStopBtn) audioStopBtn.addEventListener("click", stopLocalAudio);
+  if (audioDownloadBtn) {
+    audioDownloadBtn.addEventListener("click", () => {
+      if (!studioState.lastAudioScript?.export_markdown) return;
+      const blob = new Blob([studioState.lastAudioScript.export_markdown], { type: "text/markdown;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `struct_hope_audio_overview.md`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast("Đã tải xuống kịch bản Audio Overview (.md)");
+    });
+  }
+
+  function showMindmap(data) {
+    if (!data) return;
+    setStudioOpen(true);
+    setStudioTab("mindmap");
+    renderMindmap(data);
+  }
+
+  function syncMindmapFromChat(data) {
+    if (!data || !Array.isArray(data.nodes) || !data.nodes.length) return;
+    renderMindmap(data);
+  }
+
+  // Re-render SVG mindmaps smoothly when user switches Dark / Light theme
+  if (typeof MutationObserver !== "undefined") {
+    new MutationObserver(() => {
+      if (studioState.lastMindmap) renderMindmap(studioState.lastMindmap);
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  }
+
   // Expose Studio API to app.js
   window._hopeStudyStudio = {
     syncStudioDocs,
@@ -1026,8 +1660,17 @@
     setStudioTab,
     loadDashboardAlgorithmMap,
     getFocusDocId: () => studioState.focusDocId,
+    getActiveNotebookId: () => studioState.activeNotebookId || "default",
+    openSourceViewer,
+    pinNote,
+    loadNotebookBriefing,
+    showMindmap,
+    syncMindmapFromChat,
   };
 
   // Initial sync once app.js hydrates documents
-  setTimeout(syncStudioDocs, 600);
+  setTimeout(() => {
+    syncStudioDocs();
+    loadNotebooks(false);
+  }, 600);
 })();

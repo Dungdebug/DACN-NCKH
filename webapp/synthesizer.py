@@ -209,6 +209,114 @@ def _prepend_head5_badge(query: str, answer: str, span_text: str) -> str:
     return badge + answer
 
 
+def _apply_v7_reasoning_and_finish(
+    query: str,
+    citations: List[Dict[str, Any]],
+    parts: List[str],
+    *,
+    is_overview_any: bool,
+    is_compare: bool,
+    fallback_span_source: str,
+) -> SynthesisResult:
+    """
+    Shared v7.0 Grounded Reasoning & Lead Answer finalizer.
+    Runs Evidence Fusion + Per-Entity Claim Verifier (Head 6 + Typed Executor) +
+    Upstream Batch Head 5 Lead Answer BEFORE final formatting, falling back cleanly
+    to legacy Head 5/6 when `USE_V7_EVIDENCE_FUSION=0` (for strict Ablation R0 vs R4).
+    """
+    use_v7 = os.environ.get("USE_V7_EVIDENCE_FUSION", "1").strip().lower() not in ("0", "false", "no", "off")
+    use_exec = os.environ.get("USE_V7_RELATION_EXECUTOR", "1").strip().lower() not in ("0", "false", "no", "off")
+
+    if use_v7:
+        try:
+            from webapp.reasoning.lead_answer import build_grounded_lead_answer
+
+            v7 = build_grounded_lead_answer(
+                query,
+                citations,
+                head3_rt=_get_head3_runtime(),
+                head5_rt=_get_head5_runtime(),
+                head6_rt=_get_head6_runtime(),
+                use_evidence_fusion=True,
+                use_relation_executor=use_exec,
+                is_overview=is_overview_any,
+                is_compare_docs=is_compare,
+            )
+            if v7.abstain_missing_entity:
+                miss_str = ", ".join(v7.missing_entities)
+                is_vi = any(ord(ch) > 127 for ch in (query or ""))
+                msg = (
+                    f"Không tìm thấy thông tin đủ căn cứ về `{miss_str}` trong các tài liệu hiện đang hoạt động để đưa ra kết luận chính xác."
+                    if is_vi
+                    else f"Insufficient evidence: no grounded information found for `{miss_str}` in the active documents to answer reliably."
+                )
+                return SynthesisResult(
+                    answer=msg,
+                    engine_name="Struct-HOPE v7 Grounded Reasoner (Abstention)",
+                    telemetry={
+                        "v7_abstain_missing_entity": True,
+                        "missing_entities": v7.missing_entities,
+                        "v7_reasoning": v7.telemetry,
+                        "evidence_chain": v7.evidence_chain,
+                        "verdict": "UNKNOWN",
+                        "derivation": v7.derivation,
+                    },
+                )
+
+            final_ans = "\n\n".join(parts)
+            if v7.lead_answer:
+                final_ans = f"{v7.lead_answer}\n\n{final_ans}"
+            return SynthesisResult(
+                answer=final_ans,
+                engine_name="Struct-HOPE v7 Grounded Synthesizer",
+                telemetry={
+                    "extracted_span": v7.lead_span,
+                    "span_confidence": float(v7.telemetry.get("head5_confidence") or 0.0),
+                    "polarity_label": v7.verdict if v7.verdict in ("YES", "NO") else "",
+                    "polarity_confidence": max((v7.telemetry.get("head6_raw_probs") or {}).values(), default=0.0),
+                    "polarity_probs": v7.telemetry.get("head6_raw_probs") or {},
+                    "lead_answer": v7.lead_answer,
+                    "answer_type": v7.answer_type,
+                    "verdict": v7.verdict,
+                    "evidence_chain": v7.evidence_chain,
+                    "highlight_target": v7.highlight_target,
+                    "claims": v7.claims,
+                    "derivation": v7.derivation,
+                    "v7_reasoning": v7.telemetry,
+                },
+            )
+        except Exception:
+            pass
+
+    pol_label, pol_conf, pol_probs = _maybe_predict_head6_polarity(query, citations)
+    span_text, span_conf = (
+        ("", 0.0)
+        if pol_label
+        else _maybe_extract_head5_span(
+            query,
+            fallback_span_source,
+            is_overview=is_overview_any,
+            is_compare=is_compare,
+        )
+    )
+    final_ans = "\n\n".join(parts)
+    if pol_label:
+        final_ans = _prepend_head6_polarity(query, final_ans, pol_label)
+    else:
+        final_ans = _prepend_head5_badge(query, final_ans, span_text)
+    return SynthesisResult(
+        answer=final_ans,
+        engine_name="Structured Extractive Synthesizer",
+        telemetry={
+            "extracted_span": span_text,
+            "span_confidence": round(float(span_conf), 4),
+            "polarity_label": pol_label,
+            "polarity_confidence": round(float(pol_conf), 4),
+            "polarity_probs": pol_probs,
+        },
+    )
+
+
 def _strip_accents_lower(text: str) -> str:
     s = (text or "").replace("đ", "d").replace("Đ", "D")
     s = "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
@@ -1133,32 +1241,13 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 parts.append("\n".join(sub_lines))
 
             _append_contradiction_block()
-            pol_label, pol_conf, pol_probs = _maybe_predict_head6_polarity(query, citations)
-            span_text, span_conf = (
-                ("", 0.0)
-                if pol_label
-                else _maybe_extract_head5_span(
-                    query,
-                    exact_para or exact_cit.get("text", ""),
-                    is_overview=is_overview_any,
-                    is_compare=is_compare,
-                )
-            )
-            final_ans = "\n\n".join(parts)
-            if pol_label:
-                final_ans = _prepend_head6_polarity(query, final_ans, pol_label)
-            else:
-                final_ans = _prepend_head5_badge(query, final_ans, span_text)
-            return SynthesisResult(
-                answer=final_ans,
-                engine_name="Structured Extractive Synthesizer",
-                telemetry={
-                    "extracted_span": span_text,
-                    "span_confidence": round(float(span_conf), 4),
-                    "polarity_label": pol_label,
-                    "polarity_confidence": round(float(pol_conf), 4),
-                    "polarity_probs": pol_probs,
-                },
+            return _apply_v7_reasoning_and_finish(
+                query,
+                citations,
+                parts,
+                is_overview_any=is_overview_any,
+                is_compare=is_compare,
+                fallback_span_source=exact_para or exact_cit.get("text", ""),
             )
 
         lead_sents = _filter_unique(
@@ -1337,32 +1426,13 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             return _empty_section_result()
 
         _append_contradiction_block()
-        pol_label, pol_conf, pol_probs = _maybe_predict_head6_polarity(query, citations)
         lead_joined = " ".join(lead_sents)
         span_source = lead_joined if len(lead_joined) >= 40 else primary.get("text", "")
-        span_text, span_conf = (
-            ("", 0.0)
-            if pol_label
-            else _maybe_extract_head5_span(
-                query,
-                span_source,
-                is_overview=is_overview_any,
-                is_compare=is_compare,
-            )
-        )
-        final_ans = "\n\n".join(parts)
-        if pol_label:
-            final_ans = _prepend_head6_polarity(query, final_ans, pol_label)
-        else:
-            final_ans = _prepend_head5_badge(query, final_ans, span_text)
-        return SynthesisResult(
-            answer=final_ans,
-            engine_name="Structured Extractive Synthesizer",
-            telemetry={
-                "extracted_span": span_text,
-                "span_confidence": round(float(span_conf), 4),
-                "polarity_label": pol_label,
-                "polarity_confidence": round(float(pol_conf), 4),
-                "polarity_probs": pol_probs,
-            },
+        return _apply_v7_reasoning_and_finish(
+            query,
+            citations,
+            parts,
+            is_overview_any=is_overview_any,
+            is_compare=is_compare,
+            fallback_span_source=span_source,
         )

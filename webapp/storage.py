@@ -162,6 +162,49 @@ class SQLiteStorageL0:
                 );
                 CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_created
                     ON ingestion_jobs(created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS notebooks (
+                    notebook_id TEXT PRIMARY KEY,
+                    owner_key TEXT NOT NULL DEFAULT 'guest',
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_notebooks_owner
+                    ON notebooks(owner_key, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS notebook_documents (
+                    notebook_id TEXT NOT NULL,
+                    doc_id TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    document_version INTEGER NOT NULL DEFAULT 1,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (notebook_id, doc_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS studio_notes (
+                    note_id TEXT PRIMARY KEY,
+                    notebook_id TEXT NOT NULL DEFAULT 'default',
+                    owner_key TEXT NOT NULL DEFAULT 'guest',
+                    note_type TEXT NOT NULL DEFAULT 'answer_note',
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    source_query TEXT NOT NULL DEFAULT '',
+                    citations_json TEXT NOT NULL DEFAULT '[]',
+                    pinned INTEGER NOT NULL DEFAULT 1,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_studio_notes_nb
+                    ON studio_notes(owner_key, notebook_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS notebook_briefings (
+                    notebook_id TEXT NOT NULL,
+                    scope_fingerprint TEXT NOT NULL,
+                    briefing_json TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (notebook_id, scope_fingerprint)
+                );
                 """
             )
             # Safe migration for existing databases lacking profile columns
@@ -841,6 +884,248 @@ class SQLiteStorageL0:
                 (limit,),
             ).fetchall()
         return [self._row_to_job(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Multi-Notebook Workspaces, Pinned Studio Notes & Briefing Cache (v7.0)
+    # ------------------------------------------------------------------
+    def ensure_default_notebook(self, user_id: Optional[int] = None) -> Dict[str, Any]:
+        ukey = self._user_key(user_id)
+        nb_id = "default" if ukey == "guest" else f"default_{ukey}"
+        now = time.time()
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM notebooks WHERE notebook_id = ?", (nb_id,)).fetchone()
+            if row is None:
+                conn.execute(
+                    "INSERT INTO notebooks(notebook_id, owner_key, title, description, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (nb_id, ukey, "Sổ tay mặc định", "Kho tài liệu & nghiên cứu chính", now, now),
+                )
+                row = conn.execute("SELECT * FROM notebooks WHERE notebook_id = ?", (nb_id,)).fetchone()
+        return self._format_notebook_row(row)
+
+    def _format_notebook_row(self, row: sqlite3.Row) -> Dict[str, Any]:
+        with self._connect() as conn:
+            doc_rows = conn.execute(
+                "SELECT doc_id, enabled, document_version FROM notebook_documents WHERE notebook_id = ?",
+                (row["notebook_id"],),
+            ).fetchall()
+            note_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM studio_notes WHERE notebook_id = ? AND owner_key = ?",
+                    (row["notebook_id"], row["owner_key"]),
+                ).fetchone()[0]
+            )
+        return {
+            "notebook_id": row["notebook_id"],
+            "owner_key": row["owner_key"],
+            "title": row["title"],
+            "description": row["description"],
+            "is_default": row["notebook_id"].startswith("default"),
+            "doc_ids": [r["doc_id"] for r in doc_rows if int(r["enabled"]) == 1],
+            "all_doc_ids": [r["doc_id"] for r in doc_rows],
+            "note_count": note_cnt,
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_notebooks(self, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        self.ensure_default_notebook(user_id)
+        ukey = self._user_key(user_id)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM notebooks WHERE owner_key = ? ORDER BY (CASE WHEN notebook_id LIKE 'default%' THEN 0 ELSE 1 END), updated_at DESC",
+                (ukey,),
+            ).fetchall()
+        return [self._format_notebook_row(r) for r in rows]
+
+    def get_notebook(self, notebook_id: str, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        ukey = self._user_key(user_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM notebooks WHERE notebook_id = ? AND owner_key = ?",
+                (notebook_id, ukey),
+            ).fetchone()
+            if row is None and notebook_id == "default":
+                return self.ensure_default_notebook(user_id)
+        return self._format_notebook_row(row) if row is not None else None
+
+    def create_notebook(
+        self,
+        title: str,
+        description: str = "",
+        doc_ids: Optional[List[str]] = None,
+        user_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        clean_title = (title or "").strip()[:120]
+        if not clean_title:
+            raise ValueError("Tên sổ tay không được để trống.")
+        ukey = self._user_key(user_id)
+        nb_id = f"nb_{secrets.token_hex(6)}"
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO notebooks(notebook_id, owner_key, title, description, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (nb_id, ukey, clean_title, (description or "").strip()[:300], now, now),
+            )
+            for did in (doc_ids or []):
+                conn.execute(
+                    "INSERT OR REPLACE INTO notebook_documents(notebook_id, doc_id, enabled, document_version, updated_at) "
+                    "VALUES (?, ?, 1, 1, ?)",
+                    (nb_id, str(did), now),
+                )
+        return self.get_notebook(nb_id, user_id=user_id)  # type: ignore[return-value]
+
+    def update_notebook(
+        self,
+        notebook_id: str,
+        *,
+        title: Optional[str] = None,
+        description: Optional[str] = None,
+        doc_ids: Optional[List[str]] = None,
+        user_id: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        nb = self.get_notebook(notebook_id, user_id=user_id)
+        if nb is None:
+            return None
+        actual_id = nb["notebook_id"]
+        now = time.time()
+        with self._connect() as conn:
+            if title is not None or description is not None:
+                new_t = (title.strip()[:120] if title is not None and title.strip() else nb["title"])
+                new_d = (description.strip()[:300] if description is not None else nb["description"])
+                conn.execute(
+                    "UPDATE notebooks SET title = ?, description = ?, updated_at = ? WHERE notebook_id = ?",
+                    (new_t, new_d, now, actual_id),
+                )
+            if doc_ids is not None:
+                conn.execute("DELETE FROM notebook_documents WHERE notebook_id = ?", (actual_id,))
+                for did in dict.fromkeys(str(x) for x in doc_ids if x):
+                    conn.execute(
+                        "INSERT INTO notebook_documents(notebook_id, doc_id, enabled, document_version, updated_at) "
+                        "VALUES (?, ?, 1, 1, ?)",
+                        (actual_id, did, now),
+                    )
+                conn.execute("UPDATE notebooks SET updated_at = ? WHERE notebook_id = ?", (now, actual_id))
+        return self.get_notebook(actual_id, user_id=user_id)
+
+    def delete_notebook(self, notebook_id: str, user_id: Optional[int] = None) -> bool:
+        nb = self.get_notebook(notebook_id, user_id=user_id)
+        if nb is None or nb["is_default"]:
+            return False
+        actual_id = nb["notebook_id"]
+        ukey = self._user_key(user_id)
+        with self._connect() as conn:
+            conn.execute("DELETE FROM notebook_documents WHERE notebook_id = ?", (actual_id,))
+            conn.execute("DELETE FROM studio_notes WHERE notebook_id = ? AND owner_key = ?", (actual_id, ukey))
+            conn.execute("DELETE FROM notebook_briefings WHERE notebook_id = ?", (actual_id,))
+            cur = conn.execute("DELETE FROM notebooks WHERE notebook_id = ? AND owner_key = ?", (actual_id, ukey))
+        return cur.rowcount > 0
+
+    def list_studio_notes(self, notebook_id: str, user_id: Optional[int] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        nb = self.get_notebook(notebook_id, user_id=user_id)
+        actual_id = nb["notebook_id"] if nb else notebook_id
+        ukey = self._user_key(user_id)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM studio_notes WHERE notebook_id = ? AND owner_key = ? ORDER BY created_at DESC LIMIT ?",
+                (actual_id, ukey, limit),
+            ).fetchall()
+        out = []
+        for r in rows:
+            try:
+                cits = json.loads(r["citations_json"] or "[]")
+            except Exception:
+                cits = []
+            out.append(
+                {
+                    "note_id": r["note_id"],
+                    "notebook_id": r["notebook_id"],
+                    "note_type": r["note_type"],
+                    "title": r["title"],
+                    "content": r["content"],
+                    "source_query": r["source_query"],
+                    "citations": cits,
+                    "pinned": bool(r["pinned"]),
+                    "created_at": r["created_at"],
+                }
+            )
+        return out
+
+    def create_studio_note(
+        self,
+        notebook_id: str,
+        *,
+        title: str,
+        content: str,
+        note_type: str = "answer_note",
+        source_query: str = "",
+        citations: Optional[List[Dict[str, Any]]] = None,
+        user_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        nb = self.get_notebook(notebook_id, user_id=user_id) or self.ensure_default_notebook(user_id)
+        actual_id = nb["notebook_id"]
+        ukey = self._user_key(user_id)
+        note_id = f"note_{secrets.token_hex(6)}"
+        now = time.time()
+        clean_title = (title or "Ghi chú").strip()[:160]
+        clean_content = (content or "").strip()[:12000]
+        if not clean_content:
+            raise ValueError("Nội dung ghi chú không được để trống.")
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO studio_notes(note_id, notebook_id, owner_key, note_type, title, content, source_query, citations_json, pinned, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                (
+                    note_id,
+                    actual_id,
+                    ukey,
+                    (note_type or "answer_note")[:40],
+                    clean_title,
+                    clean_content,
+                    (source_query or "").strip()[:500],
+                    json.dumps(citations or [], ensure_ascii=False),
+                    now,
+                ),
+            )
+        return {
+            "note_id": note_id,
+            "notebook_id": actual_id,
+            "note_type": (note_type or "answer_note")[:40],
+            "title": clean_title,
+            "content": clean_content,
+            "source_query": (source_query or "").strip()[:500],
+            "citations": citations or [],
+            "pinned": True,
+            "created_at": now,
+        }
+
+    def delete_studio_note(self, note_id: str, user_id: Optional[int] = None) -> bool:
+        ukey = self._user_key(user_id)
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM studio_notes WHERE note_id = ? AND owner_key = ?", (note_id, ukey))
+        return cur.rowcount > 0
+
+    def get_cached_briefing(self, notebook_id: str, scope_fingerprint: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT briefing_json FROM notebook_briefings WHERE notebook_id = ? AND scope_fingerprint = ?",
+                (notebook_id, scope_fingerprint),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            return json.loads(row["briefing_json"])
+        except Exception:
+            return None
+
+    def save_cached_briefing(self, notebook_id: str, scope_fingerprint: str, briefing: Dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO notebook_briefings(notebook_id, scope_fingerprint, briefing_json, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (notebook_id, scope_fingerprint, json.dumps(briefing, ensure_ascii=False), time.time()),
+            )
 
     def get_stats(self) -> Dict[str, Any]:
         with self._connect() as conn:

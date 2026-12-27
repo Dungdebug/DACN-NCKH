@@ -2503,6 +2503,30 @@ class DocumentRAGEngine:
             except Exception:
                 pass
 
+        # --- Natural-Language Conversational Mindmap Drawing (Homegrown Zero-LLM: SA-CMS + H2 + H1 + H5) ---
+        if norm_mode != "full_context":
+            try:
+                from webapp.studio.mindmap import build_conversational_mindmap, detect_mindmap_intent
+
+                if detect_mindmap_intent(query):
+                    ordered_allowed_mm = [
+                        did for did in (active_doc_ids if active_doc_ids is not None else list(self.documents.keys()))
+                        if did in allowed_ids
+                    ]
+                    mm_res = build_conversational_mindmap(self, query=query, doc_ids=ordered_allowed_mm)
+                    gates = self._compute_gate_activations(query, [], mode=norm_mode)
+                    return {
+                        "answer": mm_res["answer"],
+                        "citations": mm_res["citations"],
+                        "mindmap": mm_res["mindmap"],
+                        "resolution": resolution,
+                        "context_fusion": ContextFusion.fuse(query, resolution, conv_state, user_ctx, []),
+                        "telemetry": mm_res["telemetry"],
+                        "gate_activations": gates,
+                    }
+            except Exception:
+                pass
+
         # --- Multi-Document Summary & Q&A Generator (Homegrown Zero-LLM: SA-CMS + H1/H3/H5/H6) ---
         if norm_mode != "full_context" and allowed_ids:
             try:
@@ -2913,6 +2937,54 @@ class DocumentRAGEngine:
         answer = synth_res.answer
         synth_tel = getattr(synth_res, "telemetry", None) or {}
         synth_ms = round((time.perf_counter() - t_syn0) * 1000.0, 2)
+
+        # Missing-entity abstention from v7 Grounded Reasoner (never guess YES/NO or winner when Entity B is missing)
+        if synth_tel.get("v7_abstain_missing_entity"):
+            gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
+            return {
+                "answer": answer,
+                "citations": [],
+                "resolution": resolution,
+                "context_fusion": context_fusion,
+                "evidence_verification": {**evidence_verification, "refused": True, "reason": "missing_entity_abstention"},
+                "telemetry": {
+                    "engine": "Struct-HOPE v7 Grounded Reasoner (Abstention)",
+                    "mode": "hybrid_sa_cms",
+                    "retrieval_mode": retrieval_mode_label,
+                    "hybrid_retrieval_enabled": eff_cfg.enabled,
+                    "refused": True,
+                    "missing_entities": synth_tel.get("missing_entities") or [],
+                    "v7_reasoning": synth_tel.get("v7_reasoning") or {},
+                    "retrieve_ms": retrieve_ms,
+                    "verify_ms": verify_ms,
+                    "synth_ms": synth_ms,
+                    "latency_sec": round(time.perf_counter() - t0, 3),
+                },
+                "gate_activations": gates,
+            }
+
+        # Attach sentence/span highlight offsets onto citations for NotebookLM Source Highlight Viewer
+        ev_chain = synth_tel.get("evidence_chain") or []
+        hl_target = synth_tel.get("highlight_target")
+        chain_by_chunk: Dict[str, Dict[str, Any]] = {}
+        for ev_item in ev_chain:
+            cid_ev = str(ev_item.get("chunk_id") or "")
+            if cid_ev and cid_ev not in chain_by_chunk:
+                chain_by_chunk[cid_ev] = ev_item
+        for cit in citations:
+            cid_c = str(cit.get("chunk_id") or "")
+            if hl_target and str(hl_target.get("chunk_id") or "") == cid_c:
+                cit["highlight_sentence_id"] = hl_target.get("sentence_id", "")
+                cit["highlight_start"] = hl_target.get("sent_start")
+                cit["highlight_end"] = hl_target.get("sent_end")
+                cit["highlight_span_start"] = hl_target.get("span_start")
+                cit["highlight_span_end"] = hl_target.get("span_end")
+                cit["highlight_span_text"] = hl_target.get("span_text", "")
+            elif cid_c in chain_by_chunk:
+                ev_it = chain_by_chunk[cid_c]
+                cit["highlight_sentence_id"] = ev_it.get("sentence_id", "")
+                cit["highlight_start"] = ev_it.get("start_offset")
+                cit["highlight_end"] = ev_it.get("end_offset")
         ram_mb = 0.0
         try:
             import psutil  # type: ignore[import-not-found]
@@ -2976,6 +3048,8 @@ class DocumentRAGEngine:
             "span_confidence": float(synth_tel.get("span_confidence") or 0.0),
             "polarity_label": str(synth_tel.get("polarity_label") or ""),
             "polarity_confidence": float(synth_tel.get("polarity_confidence") or 0.0),
+            "v7_reasoning": synth_tel.get("v7_reasoning") or {},
+            "derivation": str(synth_tel.get("derivation") or ""),
             "domain_tag": top_doc_domain,
             "version_tags": top_doc_versions,
             "doc_router_top1_prob": doc_router_top1,
@@ -3006,6 +3080,13 @@ class DocumentRAGEngine:
 
         return {
             "answer": answer,
+            "lead_answer": str(synth_tel.get("lead_answer") or ""),
+            "answer_type": str(synth_tel.get("answer_type") or ""),
+            "verdict": str(synth_tel.get("verdict") or ""),
+            "evidence_chain": ev_chain,
+            "highlight_target": hl_target,
+            "claims": synth_tel.get("claims") or [],
+            "derivation": str(synth_tel.get("derivation") or ""),
             "citations": citations,
             "resolution": resolution,
             "context_fusion": context_fusion,

@@ -1222,6 +1222,33 @@ def decode_answer_span_from_logits(
     return span, conf, int(best_s), int(best_e)
 
 
+def decode_answer_span_with_char_offsets(
+    text: str,
+    char_spans: Sequence[Tuple[int, int]],
+    start_logits: Union[np.ndarray, Sequence[float]],
+    end_logits: Union[np.ndarray, Sequence[float]],
+    max_span_tokens: int = 24,
+) -> Tuple[str, float, int, int]:
+    """
+    Like `decode_answer_span_from_logits`, but returns exact aligned Unicode character
+    offsets `(verbatim_span, confidence, char_start, char_end)` such that
+    `text[char_start:char_end] == verbatim_span` when `verbatim_span` is non-empty.
+    """
+    span, conf, best_s, best_e = decode_answer_span_from_logits(
+        text, char_spans, start_logits, end_logits, max_span_tokens=max_span_tokens
+    )
+    if not span:
+        return "", float(conf), 0, 0
+    raw_start = int(char_spans[best_s][0]) if best_s < len(char_spans) else 0
+    search_from = max(0, raw_start - 32)
+    pos = text.find(span, search_from)
+    if pos < 0:
+        pos = text.find(span)
+    if pos < 0:
+        return "", 0.0, 0, 0
+    return span, float(conf), pos, pos + len(span)
+
+
 class PolarityHead(nn.Module):
     """
     Head 6 (`PolarityHead`): Dual-Branch Homegrown Yes/No & Entailment Verification Head.

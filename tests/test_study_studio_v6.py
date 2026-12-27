@@ -315,7 +315,7 @@ def test_natural_language_chat_summary_intent_and_no_recursion():
         {
             "role": "assistant",
             "content": "Chương trình cử nhân chuẩn yêu cầu tối thiểu 120 tín chỉ tích lũy trong 4 năm.",
-            "citations": [{"doc_id": "doc_qc_2023", "doc_name": "Quy_che_2023.md", "section": "1. Khối lượng tín chỉ"}],
+            "citations": [{"doc_id": "doc_qc_2023", "doc_name": "Quy_che_2023.md", "section": "1. Khối lượng tín chỉ", "relevance_pct": 88}],
             "telemetry": {"refused": False},
         },
         {"role": "user", "content": "tóm gọn lại cuộc trò chuyện này"},
@@ -330,5 +330,5 @@ def test_natural_language_chat_summary_intent_and_no_recursion():
     assert cs["turn_count"] == 1
     assert cs["answered_count"] == 1
     assert cs["citations"] and cs["citations"][0]["index"] == 1
-    assert isinstance(cs["citations"][0]["relevance_pct"], (int, float))
+    assert cs["citations"][0]["relevance_pct"] == 88
     assert "latency_sec" in cs["telemetry"] and cs["telemetry"]["engine"].startswith("Struct-HOPE")

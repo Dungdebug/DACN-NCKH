@@ -1504,10 +1504,16 @@ def _run_variant(
                 {
                     "id": str(it["id"]),
                     "answer": str(res.get("answer") or ""),
+                    "lead_answer": str(res.get("lead_answer") or ""),
                     "refused": bool(tel.get("refused", False)),
                     "citations": list(res.get("citations") or []),
                     "latency_ms": lat_ms,
                     "retrieval_mode": str(tel.get("retrieval_mode") or ""),
+                    "telemetry": {
+                        "v7_reasoning": tel.get("v7_reasoning") or {},
+                        "extracted_span": tel.get("extracted_span") or "",
+                        "polarity_label": tel.get("polarity_label") or "",
+                    },
                 }
             )
 
@@ -2370,10 +2376,16 @@ class RAGEvalManager:
                     {
                         "id": str(it["id"]),
                         "answer": str(res.get("answer") or ""),
+                        "lead_answer": str(res.get("lead_answer") or ""),
                         "refused": bool(tel.get("refused", False)),
                         "citations": list(res.get("citations") or []),
                         "latency_ms": lat_ms,
                         "retrieval_mode": str(tel.get("retrieval_mode") or ""),
+                        "telemetry": {
+                            "v7_reasoning": tel.get("v7_reasoning") or {},
+                            "extracted_span": tel.get("extracted_span") or "",
+                            "polarity_label": tel.get("polarity_label") or "",
+                        },
                     }
                 )
 

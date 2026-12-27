@@ -25,8 +25,6 @@ import json
 import os
 import threading
 import time
-import urllib.parse
-import urllib.request
 import uuid
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
@@ -44,7 +42,6 @@ from webapp.torch_guard import register_main_loop, run_on_torch_thread
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 
 if (WORKSPACE_ROOT / "checkpoints" / "unified_zero_llm" / "heads.pt").is_file():
     os.environ.setdefault("USE_HEAD1_CONTRASTIVE", "1")
@@ -54,7 +51,13 @@ if (WORKSPACE_ROOT / "checkpoints" / "unified_zero_llm" / "heads.pt").is_file():
     os.environ.setdefault("USE_HEAD5_SPAN", "1")
     os.environ.setdefault("USE_HEAD6_POLARITY", "1")
 
-app = FastAPI(title="Nested Learning Document Q&A Chatbot", version="1.0.0")
+app = FastAPI(
+    title="Nested Learning Document Q&A Chatbot (Struct-HOPE NotebookLM v7.0)",
+    version="7.0.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -156,12 +159,6 @@ class AuthRequest(BaseModel):
     password: str
 
 
-class GoogleAuthRequest(BaseModel):
-    email: str = ""
-    credential: str = ""
-    access_token: str = ""
-
-
 class ProfileUpdateRequest(BaseModel):
     display_name: Optional[str] = None
     bio: Optional[str] = None
@@ -192,6 +189,7 @@ class ChatRequest(BaseModel):
     use_hybrid_retrieval: Optional[bool] = None  # Toggle Hybrid Retrieval module ON/OFF for A/B comparison
     retrieval_config: Optional[Dict[str, Any]] = None
     conversation_id: str = "default"
+    notebook_id: str = "default"
     snapshot_id: Optional[str] = None
     ui_context: Optional[Dict[str, Any]] = None
     chat_messages: Optional[List[Dict[str, Any]]] = None
@@ -748,90 +746,7 @@ def auth_logout(authorization: Optional[str] = Header(default=None)) -> Dict[str
 
 @app.get("/api/auth/config")
 def auth_config() -> Dict[str, Any]:
-    return {"google_client_id": GOOGLE_CLIENT_ID}
-
-
-@app.post("/api/auth/google")
-def auth_google(body: GoogleAuthRequest) -> Dict[str, Any]:
-    email = (body.email or "").strip().lower()
-    google_name = ""
-    if body.access_token:
-        try:
-            q_tok = urllib.parse.urlencode({"access_token": body.access_token})
-            t_req = urllib.request.Request(
-                f"https://www.googleapis.com/oauth2/v3/tokeninfo?{q_tok}",
-                method="GET",
-            )
-            with urllib.request.urlopen(t_req, timeout=6) as resp:
-                t_info = json.loads(resp.read().decode("utf-8"))
-            client_match = (
-                t_info.get("aud") == GOOGLE_CLIENT_ID
-                or t_info.get("azp") == GOOGLE_CLIENT_ID
-                or t_info.get("issued_to") == GOOGLE_CLIENT_ID
-            )
-            if not client_match:
-                raise HTTPException(status_code=401, detail="Google access_token không khớp Client ID của ứng dụng.")
-
-            # Fetch guaranteed email & display name from Google UserInfo endpoint
-            u_req = urllib.request.Request(
-                "https://www.googleapis.com/oauth2/v3/userinfo",
-                headers={"Authorization": f"Bearer {body.access_token}"},
-                method="GET",
-            )
-            with urllib.request.urlopen(u_req, timeout=6) as u_resp:
-                u_info = json.loads(u_resp.read().decode("utf-8"))
-            email = str(u_info.get("email") or t_info.get("email") or "").strip().lower()
-            google_name = str(u_info.get("name") or "").strip()
-            verified = u_info.get("email_verified", t_info.get("email_verified", True))
-            if not email or verified in (False, "false", "False"):
-                raise HTTPException(status_code=401, detail="Không lấy được email đã xác minh từ tài khoản Google.")
-        except HTTPException:
-            raise
-        except Exception as exc:
-            raise HTTPException(status_code=401, detail=f"Xác thực Google access_token thất bại: {exc}")
-    elif body.credential:
-        verified_email = ""
-        # 1. Prefer google-auth cryptographic verification if installed
-        try:
-            from google.oauth2 import id_token as google_id_token  # type: ignore[import-not-found]
-            from google.auth.transport import requests as google_requests  # type: ignore[import-not-found]
-
-            id_info = google_id_token.verify_oauth2_token(
-                body.credential, google_requests.Request(), GOOGLE_CLIENT_ID
-            )
-            if id_info.get("email_verified") in (True, "true", "True"):
-                verified_email = str(id_info.get("email", "")).strip().lower()
-        except ImportError:
-            # 2. Verify via Google's official tokeninfo endpoint (zero extra dependencies)
-            try:
-                q_tok = urllib.parse.urlencode({"id_token": body.credential})
-                req = urllib.request.Request(
-                    f"https://oauth2.googleapis.com/tokeninfo?{q_tok}",
-                    method="GET",
-                )
-                with urllib.request.urlopen(req, timeout=5) as resp:
-                    info = json.loads(resp.read().decode("utf-8"))
-                if (
-                    info.get("aud") == GOOGLE_CLIENT_ID
-                    and info.get("email_verified") in (True, "true", "True")
-                ):
-                    verified_email = str(info.get("email", "")).strip().lower()
-            except Exception as exc:
-                raise HTTPException(status_code=401, detail=f"Xác thực Google token thất bại: {exc}")
-        except Exception as exc:
-            raise HTTPException(status_code=401, detail=f"Google token không hợp lệ: {exc}")
-        if not verified_email:
-            raise HTTPException(status_code=401, detail="Tài khoản Google chưa xác minh email hoặc sai Client ID.")
-        email = verified_email
-    try:
-        session = storage_l0.login_or_register_oauth(email)
-        if google_name and not session["user"].get("display_name"):
-            updated = storage_l0.update_user_profile(session["user"]["id"], display_name=google_name)
-            if updated:
-                session["user"] = updated
-        return session
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    return {"airgap_offline": True, "auth_modes": ["local_sqlite", "guest"]}
 
 
 @app.get("/api/auth/me")
@@ -1076,10 +991,11 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
     if not q:
         raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
 
-    mem_conv_id = _scoped_memory_conv_id(req.conversation_id, req.active_doc_ids)
+    mem_conv_id = _scoped_memory_conv_id(f"{req.notebook_id}::{req.conversation_id}", req.active_doc_ids)
 
     def _prepare_chat():
         uid_local = _resolve_user_id(authorization)
+        _nb_c, eff_doc_ids = _resolve_notebook_allowed_docs(req.notebook_id, req.active_doc_ids, uid_local)
         from webapp.studio.chat_summary import detect_chat_summary_intent
 
         is_cs = detect_chat_summary_intent(q, has_history=True)
@@ -1090,13 +1006,14 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
         )
         if is_cs and req.chat_messages and len(req.chat_messages) >= len(hist):
             hist = req.chat_messages[-40:]
-        c_state = storage_l0.get_conversation_state(mem_conv_id, user_id=uid_local)
-        u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=mem_conv_id)
-        ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=mem_conv_id)
+        eff_mem_conv = _scoped_memory_conv_id(f"{_nb_c['notebook_id']}::{req.conversation_id}", eff_doc_ids)
+        c_state = storage_l0.get_conversation_state(eff_mem_conv, user_id=uid_local)
+        u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=eff_mem_conv)
+        ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=eff_mem_conv)
         storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
-        return uid_local, hist, c_state, u_ctx, ep_boosts
+        return uid_local, hist, c_state, u_ctx, ep_boosts, eff_doc_ids, eff_mem_conv
 
-    uid, history, conv_state, user_ctx, ep_boosts = await asyncio.to_thread(_prepare_chat)
+    uid, history, conv_state, user_ctx, ep_boosts, eff_doc_ids, mem_conv_id = await asyncio.to_thread(_prepare_chat)
     async with _HEAVY_SEM:
         res = await asyncio.wait_for(
             asyncio.to_thread(
@@ -1105,7 +1022,7 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
                     query=q,
                     mode=req.mode,
                     top_k=req.top_k,
-                    active_doc_ids=req.active_doc_ids,
+                    active_doc_ids=eff_doc_ids,
                     allow_online=False,
                     history=history,
                     conv_state=conv_state,
@@ -1142,10 +1059,11 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
     if not q:
         raise HTTPException(status_code=400, detail="Câu hỏi không được để trống.")
 
-    mem_conv_id = _scoped_memory_conv_id(req.conversation_id, req.active_doc_ids)
+    mem_conv_id = _scoped_memory_conv_id(f"{req.notebook_id}::{req.conversation_id}", req.active_doc_ids)
 
     def _prepare_stream():
         uid_local = _resolve_user_id(authorization)
+        _nb_s, eff_doc_ids = _resolve_notebook_allowed_docs(req.notebook_id, req.active_doc_ids, uid_local)
         from webapp.studio.chat_summary import detect_chat_summary_intent
 
         is_cs = detect_chat_summary_intent(q, has_history=True)
@@ -1156,13 +1074,14 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
         )
         if is_cs and req.chat_messages and len(req.chat_messages) >= len(hist):
             hist = req.chat_messages[-40:]
-        c_state = storage_l0.get_conversation_state(mem_conv_id, user_id=uid_local)
-        u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=mem_conv_id)
-        ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=mem_conv_id)
+        eff_mem_conv = _scoped_memory_conv_id(f"{_nb_s['notebook_id']}::{req.conversation_id}", eff_doc_ids)
+        c_state = storage_l0.get_conversation_state(eff_mem_conv, user_id=uid_local)
+        u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=eff_mem_conv)
+        ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=eff_mem_conv)
         storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
-        return uid_local, hist, c_state, u_ctx, ep_boosts
+        return uid_local, hist, c_state, u_ctx, ep_boosts, eff_doc_ids, eff_mem_conv
 
-    uid, history, conv_state, user_ctx, ep_boosts = await asyncio.to_thread(_prepare_stream)
+    uid, history, conv_state, user_ctx, ep_boosts, eff_doc_ids, mem_conv_id = await asyncio.to_thread(_prepare_stream)
 
     async def event_generator():
         try:
@@ -1174,7 +1093,7 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
                             query=q,
                             mode=req.mode,
                             top_k=req.top_k,
-                            active_doc_ids=req.active_doc_ids,
+                            active_doc_ids=eff_doc_ids,
                             allow_online=False,
                             history=history,
                             conv_state=conv_state,
@@ -1211,6 +1130,7 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
                 "type": "meta",
                 "citations": result["citations"],
                 "telemetry": result["telemetry"],
+                "mindmap": result.get("mindmap"),
                 "gate_activations": result.get("gate_activations"),
                 "context_fusion": result.get("context_fusion"),
                 "evidence_verification": result.get("evidence_verification"),
@@ -1598,6 +1518,40 @@ def benchmark_algorithm_map() -> Dict[str, Any]:
     return build_algorithm_lineage_payload(WORKSPACE_ROOT)
 
 
+class StudioMultiMindmapRequest(BaseModel):
+    doc_ids: Optional[List[str]] = None
+    notebook_id: str = "default"
+    query: str = ""
+    max_depth: int = 3
+
+
+@app.post("/api/studio/mindmap/multi")
+async def studio_mindmap_multi(
+    req: StudioMultiMindmapRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    from webapp.studio import build_multidoc_mindmap
+
+    uid = _resolve_user_id(authorization)
+    _nb, eff_doc_ids = _resolve_notebook_allowed_docs(req.notebook_id, req.doc_ids, uid)
+    target_ids = eff_doc_ids if eff_doc_ids is not None else [d.doc_id for d in engine.documents.values() if d.enabled]
+    if not target_ids:
+        raise HTTPException(status_code=400, detail="Không có tài liệu nào đang bật trong sổ tay để vẽ sơ đồ.")
+    async with _HEAVY_SEM:
+        try:
+            return await asyncio.to_thread(
+                partial(
+                    build_multidoc_mindmap,
+                    engine,
+                    doc_ids=target_ids,
+                    focus_topic=(req.query or "").strip(),
+                    max_depth=max(1, min(req.max_depth, 4)),
+                )
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+
 @app.get("/api/studio/mindmap/{doc_id}")
 async def studio_mindmap(
     doc_id: str,
@@ -1732,6 +1686,261 @@ async def studio_multidoc_qa(req: StudioMultiDocRequest) -> Dict[str, Any]:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+
+# =============================================================================
+# Struct-HOPE NotebookLM v7.0: Multi-Notebook, Source Highlight, Briefing, Notes & Audio
+# =============================================================================
+class NotebookCreateRequest(BaseModel):
+    title: str
+    description: str = ""
+    doc_ids: Optional[List[str]] = None
+
+
+class NotebookUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    doc_ids: Optional[List[str]] = None
+
+
+class StudioNoteCreateRequest(BaseModel):
+    title: str
+    content: str
+    note_type: str = "answer_note"
+    source_query: str = ""
+    citations: List[Dict[str, Any]] = []
+
+
+class NotebookScopeRequest(BaseModel):
+    doc_ids: Optional[List[str]] = None
+    force_refresh: bool = False
+
+
+def _resolve_notebook_allowed_docs(
+    notebook_id: str,
+    requested_doc_ids: Optional[List[str]],
+    user_id: Optional[int],
+) -> Tuple[Dict[str, Any], List[str]]:
+    """
+    Strict backend-enforced scope intersection (P0 Isolation):
+      - Unknown / unauthorized non-default `notebook_id` raises HTTP 404 (NEVER silently widens to default!).
+      - Custom notebook with 0 assigned docs stays strictly EMPTY `[]` (NEVER widens to global store!).
+      - Explicit empty `requested_doc_ids == []` stays strictly EMPTY `[]`.
+    """
+    clean_nb_id = (notebook_id or "default").strip()
+    nb = storage_l0.get_notebook(clean_nb_id, user_id=user_id)
+    if nb is None:
+        if clean_nb_id == "default":
+            nb = storage_l0.ensure_default_notebook(user_id)
+        else:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy sổ tay `{clean_nb_id}` hoặc không có quyền truy cập.")
+
+    valid_all = set(engine.documents.keys())
+    if not nb["is_default"]:
+        nb_set = {d for d in nb["all_doc_ids"] if d in valid_all}
+        nb_pool = [d for d in nb["doc_ids"] if d in nb_set]
+        if requested_doc_ids is not None:
+            return nb, [d for d in requested_doc_ids if d in nb_set]
+        return nb, nb_pool
+
+    if requested_doc_ids is not None:
+        return nb, [d for d in requested_doc_ids if d in valid_all]
+    return nb, [d.doc_id for d in engine.documents.values() if d.enabled]
+
+
+@app.get("/api/notebooks")
+def api_list_notebooks(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    return {"notebooks": storage_l0.list_notebooks(user_id=uid)}
+
+
+@app.post("/api/notebooks")
+def api_create_notebook(
+    body: NotebookCreateRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    try:
+        nb = storage_l0.create_notebook(
+            title=body.title,
+            description=body.description,
+            doc_ids=body.doc_ids,
+            user_id=uid,
+        )
+        return {"notebook": nb}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.patch("/api/notebooks/{notebook_id}")
+def api_update_notebook(
+    notebook_id: str,
+    body: NotebookUpdateRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    nb = storage_l0.update_notebook(
+        notebook_id,
+        title=body.title,
+        description=body.description,
+        doc_ids=body.doc_ids,
+        user_id=uid,
+    )
+    if nb is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy sổ tay.")
+    return {"notebook": nb}
+
+
+@app.delete("/api/notebooks/{notebook_id}")
+def api_delete_notebook(
+    notebook_id: str,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    ok = storage_l0.delete_notebook(notebook_id, user_id=uid)
+    if not ok:
+        raise HTTPException(status_code=400, detail="Không thể xóa sổ tay mặc định hoặc sổ tay không tồn tại.")
+    return {"deleted": True, "notebook_id": notebook_id}
+
+
+@app.get("/api/notebooks/{notebook_id}/sources/{doc_id}/context")
+def api_notebook_source_context(
+    notebook_id: str,
+    doc_id: str,
+    chunk_id: str = "",
+    sentence_id: str = "",
+    highlight_start: Optional[int] = None,
+    highlight_end: Optional[int] = None,
+    span_start: Optional[int] = None,
+    span_end: Optional[int] = None,
+    span_text: str = "",
+    version: Optional[int] = None,
+    neighbor_radius: int = 1,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    from webapp.studio import build_source_context
+
+    uid = _resolve_user_id(authorization)
+    nb, _allowed = _resolve_notebook_allowed_docs(notebook_id, None, uid)
+    if not nb["is_default"] and doc_id not in set(nb["all_doc_ids"]):
+        raise HTTPException(status_code=403, detail="Tài liệu này không thuộc phạm vi sổ tay đang mở.")
+    try:
+        return build_source_context(
+            engine,
+            doc_id=doc_id,
+            chunk_id=chunk_id,
+            sentence_id=sentence_id,
+            highlight_start=highlight_start,
+            highlight_end=highlight_end,
+            span_start=span_start,
+            span_end=span_end,
+            span_text=span_text,
+            requested_version=version,
+            neighbor_radius=max(0, min(3, neighbor_radius)),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/notebooks/{notebook_id}/briefing")
+async def api_notebook_briefing(
+    notebook_id: str,
+    body: Optional[NotebookScopeRequest] = None,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    from webapp.studio import build_notebook_briefing, compute_scope_fingerprint
+
+    uid = _resolve_user_id(authorization)
+    req = body or NotebookScopeRequest()
+    nb, allowed_docs = _resolve_notebook_allowed_docs(notebook_id, req.doc_ids, uid)
+    actual_nb_id = nb["notebook_id"]
+    fp = compute_scope_fingerprint(engine, allowed_docs) if allowed_docs else "empty"
+    if not req.force_refresh and fp != "empty":
+        cached = storage_l0.get_cached_briefing(actual_nb_id, fp)
+        if cached is not None:
+            cached["cache_hit"] = True
+            return cached
+    async with _HEAVY_SEM:
+        result = await asyncio.to_thread(
+            partial(
+                build_notebook_briefing,
+                engine,
+                notebook_id=actual_nb_id,
+                notebook_title=nb["title"],
+                doc_ids=allowed_docs,
+            )
+        )
+    if fp != "empty":
+        storage_l0.save_cached_briefing(actual_nb_id, fp, result)
+    result["cache_hit"] = False
+    return result
+
+
+@app.get("/api/notebooks/{notebook_id}/notes")
+def api_list_notebook_notes(
+    notebook_id: str,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    return {"notes": storage_l0.list_studio_notes(notebook_id, user_id=uid)}
+
+
+@app.post("/api/notebooks/{notebook_id}/notes")
+def api_create_notebook_note(
+    notebook_id: str,
+    body: StudioNoteCreateRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    try:
+        note = storage_l0.create_studio_note(
+            notebook_id,
+            title=body.title,
+            content=body.content,
+            note_type=body.note_type,
+            source_query=body.source_query,
+            citations=body.citations,
+            user_id=uid,
+        )
+        return {"note": note}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/notebooks/{notebook_id}/notes/{note_id}")
+def api_delete_notebook_note(
+    notebook_id: str,
+    note_id: str,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    ok = storage_l0.delete_studio_note(note_id, user_id=uid)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Không tìm thấy ghi chú.")
+    return {"deleted": True, "note_id": note_id}
+
+
+@app.post("/api/notebooks/{notebook_id}/audio-script")
+async def api_notebook_audio_script(
+    notebook_id: str,
+    body: Optional[NotebookScopeRequest] = None,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    from webapp.studio import build_offline_audio_script
+
+    uid = _resolve_user_id(authorization)
+    req = body or NotebookScopeRequest()
+    nb, allowed_docs = _resolve_notebook_allowed_docs(notebook_id, req.doc_ids, uid)
+    async with _HEAVY_SEM:
+        return await asyncio.to_thread(
+            partial(
+                build_offline_audio_script,
+                engine,
+                notebook_id=nb["notebook_id"],
+                notebook_title=nb["title"],
+                doc_ids=allowed_docs,
+            )
+        )
 
 
 # =============================================================================

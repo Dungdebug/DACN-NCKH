@@ -627,8 +627,12 @@ def build_document_mindmap(
             mermaid_lines.append(f"    {s_id} --> {t_id}")
 
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    for n in nodes:
+        n.setdefault("doc_id", doc_id)
+        n.setdefault("doc_name", doc_name_clean)
     return {
         "doc_id": doc_id,
+        "doc_ids": [doc_id],
         "doc_name": doc_name_clean,
         "nodes": nodes,
         "edges": edges,
@@ -645,4 +649,390 @@ def build_document_mindmap(
             "cross_links": cross_link_count,
             "latency_ms": latency_ms,
         },
+    }
+
+
+_MINDMAP_DRAW_RE = re.compile(
+    r"(?:^|\b)(?:ve|tao|dung|lap|sinh|xuat|hien\s*thi|draw|create|build|generate|make|plot|visualize)"
+    r"(?:\s+(?:giup|ho|dum|cho))?(?:\s+(?:minh|toi|em|ban|tui))?"
+    r"(?:\s+(?:mot|1|cai|ban|luon|ngay|duoc\s*khong|dc\s*ko))*"
+    r"\s+(?:so\s*do\s*tu\s*duy|mind\s*map|mindmap|so\s*do(?:\s+(?:kien\s*truc|khai\s*niem|cau\s*truc|tong\s*quan|he\s*thong|luong|tom\s*tat))?|cay\s+(?:kien\s*thuc|khai\s*niem|muc\s*luc|tu\s*duy))\b",
+    re.IGNORECASE,
+)
+_MINDMAP_DIRECT_RE = re.compile(
+    r"^\s*(?:cho\s+(?:minh|toi|em)\s+)?(?:xem\s+)?(?:so\s*do\s*tu\s*duy|mind\s*map|mindmap)\b",
+    re.IGNORECASE,
+)
+_MINDMAP_QUESTION_EXCLUSION_RE = re.compile(
+    r"\b(?:la\s+gi|trong\s+hinh|o\s+hinh|hinh\s+\d+|bang\s+\d+|bao\s+nhieu|dung\s+khong|phai\s+khong|co\s+phai|so\s+sanh\s+so\s+do)\b",
+    re.IGNORECASE,
+)
+_MINDMAP_TOPIC_RE = re.compile(
+    r"(?:ve\s+chu\s+de|ve\s+phan|ve\s+muc|ve|cho\s+phan|cho\s+muc|about|on|of|for)\s+(.+)$",
+    re.IGNORECASE,
+)
+
+
+def detect_mindmap_intent(query: str) -> bool:
+    """Detects natural-language VI/EN requests to draw/generate a Mind Map without hijacking factual Q&A."""
+    raw = (query or "").strip()
+    if not raw or len(raw) > 260:
+        return False
+    norm = re.sub(r"\s+", " ", _strip_accents(raw.lower())).strip()
+    if _MINDMAP_DRAW_RE.search(norm):
+        return True
+    if _MINDMAP_DIRECT_RE.search(norm) and not _MINDMAP_QUESTION_EXCLUSION_RE.search(norm):
+        return True
+    # Also catch conversational phrasings like "vẽ giúp mình cái mindmap của bài này"
+    if re.search(r"\b(mind\s*map|mindmap|so\s*do\s*tu\s*duy)\b", norm) and not _MINDMAP_QUESTION_EXCLUSION_RE.search(norm):
+        if re.search(r"\b(ve|tao|dung|lap|xem|cho|draw|make|build|generate|show|dc|duoc)\b", norm):
+            return True
+    return False
+
+
+def _extract_mindmap_topic(query: str) -> str:
+    """Extracts an optional focus topic phrase from a mindmap command (ignoring generic doc words)."""
+    norm = re.sub(r"\s+", " ", _strip_accents((query or "").lower())).strip(" ?.!")
+    m = _MINDMAP_TOPIC_RE.search(norm)
+    if not m:
+        return ""
+    cand = m.group(1).strip(" ?.!,;:\"'")
+    generic_tail = {
+        "bai nay", "tai lieu nay", "tai lieu", "cac tai lieu", "cac tai lieu nay",
+        "tai lieu dang bat", "cac tai lieu dang bat", "ca 2 tai lieu", "2 tai lieu",
+        "ca hai tai lieu", "tat ca tai lieu", "tat ca", "file nay", "cac file nay",
+        "this document", "these documents", "active documents", "all documents", "this paper",
+        "so tay nay", "notebook nay", "toan bo", "noi dung nay", "noi dung chinh",
+    }
+    if not cand or cand in generic_tail or len(cand) < 3:
+        return ""
+    # Recover original accented slice roughly from raw query
+    raw_clean = (query or "").strip(" ?.!")
+    parts = re.split(r"\b(?:về\s+chủ\s+đề|về\s+phần|về\s+mục|về|cho\s+phần|cho\s+mục|about|of|for)\b", raw_clean, maxsplit=1, flags=re.IGNORECASE)
+    if len(parts) == 2 and len(parts[1].strip(" ?.!,;:\"'")) >= 3:
+        return parts[1].strip(" ?.!,;:\"'")[:80]
+    return cand[:80]
+
+
+def _apply_topic_highlight(mm: Dict[str, Any], focus_topic: str) -> Dict[str, Any]:
+    """Marks matching branches with `highlighted=True` when the user requested a topic-focused mindmap."""
+    if not focus_topic:
+        mm["focus_topic"] = ""
+        return mm
+    topic_toks = set(_norm_tokens(focus_topic))
+    if not topic_toks:
+        mm["focus_topic"] = ""
+        return mm
+    nodes = mm.get("nodes") or []
+    matched_ids: Set[str] = set()
+    by_id = {n["id"]: n for n in nodes}
+    for n in nodes:
+        if n.get("level", 0) == 0:
+            continue
+        hay = set(_norm_tokens(f"{n.get('full_label', '')} {n.get('summary', '')} {' '.join(n.get('kpis') or [])}"))
+        if hay and (len(topic_toks & hay) >= 1):
+            n["highlighted"] = True
+            matched_ids.add(n["id"])
+            # Propagate highlight marker up to parent branch so user sees the active path
+            cur = n.get("parent_id")
+            for _ in range(5):
+                if not cur or cur not in by_id:
+                    break
+                if by_id[cur].get("level", 0) > 0:
+                    by_id[cur]["highlighted"] = True
+                cur = by_id[cur].get("parent_id")
+    mm["focus_topic"] = focus_topic
+    mm["matched_topic_nodes"] = len(matched_ids)
+    return mm
+
+
+def build_multidoc_mindmap(
+    engine: Any,
+    doc_ids: Sequence[str],
+    focus_topic: str = "",
+    max_depth: int = 3,
+    max_sections_per_doc: int = 7,
+    max_concepts_per_section: int = 2,
+    cross_link_threshold: float = 0.70,
+) -> Dict[str, Any]:
+    """
+    Builds a grounded single-doc or unified multi-document Mind Map across `doc_ids`.
+    100% Zero-LLM: composes `build_document_mindmap` per source + Head 1 cross-document semantic links.
+    """
+    t0 = time.perf_counter()
+    valid_ids = [did for did in dict.fromkeys(doc_ids or []) if did in engine.documents]
+    if not valid_ids:
+        raise KeyError("Không có tài liệu nào đang bật để vẽ sơ đồ tư duy.")
+
+    if len(valid_ids) == 1:
+        mm = build_document_mindmap(
+            engine,
+            doc_id=valid_ids[0],
+            max_depth=max(1, min(max_depth, 4)),
+            max_sections=20,
+            max_concepts_per_section=max(1, min(max_concepts_per_section + 1, 3)),
+        )
+        return _apply_topic_highlight(mm, focus_topic)
+
+    # Cap to top 6 active documents so the multi-doc radial canvas stays clean & readable
+    capped_ids = valid_ids[:6]
+    root_label = (
+        f"Sơ đồ tư duy: {_short_label(focus_topic, 42)}"
+        if focus_topic
+        else f"Sơ đồ tổng hợp ({len(capped_ids)} tài liệu)"
+    )
+    root_id = "notebook::root"
+    nodes: List[Dict[str, Any]] = [
+        {
+            "id": root_id,
+            "parent_id": None,
+            "label": root_label,
+            "full_label": root_label,
+            "level": 0,
+            "type": "notebook",
+            "doc_id": "",
+            "doc_name": root_label,
+            "section_uid": "",
+            "page_start": 1,
+            "summary": f"Tổng hợp cấu trúc từ {len(capped_ids)} tài liệu đang bật trong sổ tay.",
+            "kpis": [],
+        }
+    ]
+    edges: List[Dict[str, Any]] = []
+    heads_used: List[str] = []
+    sec_nodes_for_links: List[Dict[str, Any]] = []
+    doc_names: List[str] = []
+
+    for d_idx, did in enumerate(capped_ids):
+        sub = build_document_mindmap(
+            engine,
+            doc_id=did,
+            max_depth=min(max_depth, 3),
+            max_sections=max_sections_per_doc,
+            max_concepts_per_section=max_concepts_per_section,
+            use_head1_links=False,
+        )
+        doc_names.append(sub["doc_name"])
+        for h in ((sub.get("telemetry") or {}).get("provenance") or {}).get("neural") or []:
+            if h not in heads_used:
+                heads_used.append(h)
+
+        id_map: Dict[str, str] = {}
+        for n in sub.get("nodes") or []:
+            new_id = f"d{d_idx}__{n['id']}"
+            id_map[n["id"]] = new_id
+            orig_lvl = int(n.get("level", 0))
+            if orig_lvl >= max_depth:
+                continue
+            new_parent = root_id if orig_lvl == 0 else id_map.get(n.get("parent_id") or "", root_id)
+            new_node = dict(n)
+            new_node["id"] = new_id
+            new_node["parent_id"] = new_parent
+            new_node["level"] = orig_lvl + 1
+            new_node["doc_id"] = did
+            new_node["doc_name"] = sub["doc_name"]
+            if orig_lvl == 0:
+                new_node["type"] = "document"
+            nodes.append(new_node)
+            edges.append(
+                {
+                    "source": new_parent,
+                    "target": new_id,
+                    "kind": "concept" if new_node.get("type") == "concept" else "hierarchy",
+                    "weight": 1.0,
+                }
+            )
+            if new_node.get("type") in ("chapter", "section"):
+                sec_nodes_for_links.append(new_node)
+
+    # Cross-document semantic links via Head 1 embeddings
+    cross_links = 0
+    runtime = None
+    try:
+        from src.unified_encoder.runtime import UnifiedEncoderRuntime
+
+        if UnifiedEncoderRuntime.checkpoint_available():
+            runtime = UnifiedEncoderRuntime.get_instance()
+    except Exception:
+        runtime = None
+
+    if len(sec_nodes_for_links) >= 2:
+        reps = [f"{n['full_label']}. {n.get('summary', '')}" for n in sec_nodes_for_links]
+        vecs = _encode_texts(runtime, reps)
+        if runtime is not None and "Head 1 (Contrastive)" not in heads_used:
+            heads_used.append("Head 1 (Contrastive)")
+        sim_mat = vecs @ vecs.T
+        cand_pairs: List[Tuple[float, int, int]] = []
+        for i in range(len(sec_nodes_for_links)):
+            for j in range(i + 1, len(sec_nodes_for_links)):
+                if sec_nodes_for_links[i]["doc_id"] == sec_nodes_for_links[j]["doc_id"]:
+                    continue
+                sim = float(sim_mat[i, j])
+                if sim >= cross_link_threshold:
+                    cand_pairs.append((sim, i, j))
+        cand_pairs.sort(key=lambda x: -x[0])
+        for sim, i, j in cand_pairs[:8]:
+            edges.append(
+                {
+                    "source": sec_nodes_for_links[i]["id"],
+                    "target": sec_nodes_for_links[j]["id"],
+                    "kind": "semantic_link",
+                    "weight": round(sim, 3),
+                }
+            )
+            cross_links += 1
+
+    mermaid_lines = ["flowchart LR"]
+    for n in nodes:
+        safe_id = re.sub(r"[^a-zA-Z0-9_]", "_", n["id"])
+        lbl = _escape_mermaid(n["label"])
+        if n["level"] == 0:
+            mermaid_lines.append(f'    {safe_id}(["{lbl}"])')
+        elif n.get("type") == "concept":
+            mermaid_lines.append(f'    {safe_id}("{lbl}")')
+        else:
+            mermaid_lines.append(f'    {safe_id}["{lbl}"]')
+    for ed in edges:
+        s_id = re.sub(r"[^a-zA-Z0-9_]", "_", ed["source"])
+        t_id = re.sub(r"[^a-zA-Z0-9_]", "_", ed["target"])
+        if ed["kind"] == "semantic_link":
+            mermaid_lines.append(f"    {s_id} -.->|sim {ed['weight']:.2f}| {t_id}")
+        else:
+            mermaid_lines.append(f"    {s_id} --> {t_id}")
+
+    mm = {
+        "doc_id": "__multi__",
+        "doc_ids": capped_ids,
+        "doc_name": " + ".join(doc_names[:3]) + (f" (+{len(doc_names) - 3})" if len(doc_names) > 3 else ""),
+        "nodes": nodes,
+        "edges": edges,
+        "mermaid": "\n".join(mermaid_lines),
+        "telemetry": {
+            "algorithm": "Multi-Doc SA-CMS Hierarchy + Head 2 Structure + Head 1 Cross-Doc Links + MMR",
+            "provenance": {
+                "neural": heads_used,
+                "deterministic": ["SA-CMS Multi-Doc Graph", "TF-IDF + MMR Leaf Diversification"],
+            },
+            "node_count": len(nodes),
+            "section_count": len(sec_nodes_for_links),
+            "edge_count": len(edges),
+            "cross_links": cross_links,
+            "doc_count": len(capped_ids),
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        },
+    }
+    return _apply_topic_highlight(mm, focus_topic)
+
+
+def build_conversational_mindmap(
+    engine: Any,
+    query: str,
+    doc_ids: Sequence[str],
+) -> Dict[str, Any]:
+    """
+    End-to-end conversational Mind Map handler invoked when a user asks in DocChat
+    to draw a mind map (e.g. "vẽ sơ đồ tư duy bài này").
+    Returns `{answer, citations, mindmap, telemetry}` strictly grounded in `doc_ids`.
+    """
+    t0 = time.perf_counter()
+    valid_ids = [did for did in dict.fromkeys(doc_ids or []) if did in engine.documents]
+    if not valid_ids:
+        return {
+            "answer": "Hiện chưa có tài liệu nào được bật trong sổ tay để vẽ sơ đồ tư duy. Hãy tích chọn hoặc tải lên ít nhất 1 tài liệu ở cột **Nguồn** rồi thử lại.",
+            "citations": [],
+            "mindmap": None,
+            "telemetry": {
+                "refused": True,
+                "studio_task": "mindmap",
+                "engine": "Struct-HOPE Mindmap Engine",
+                "latency_sec": round(time.perf_counter() - t0, 3),
+            },
+        }
+
+    q_norm = _strip_accents((query or "").lower())
+    wants_all = bool(re.search(r"\b(tong\s*hop|ca\s*2|ca\s*hai|tat\s*ca|cac\s*tai\s*lieu|all|both|multi)\b", q_norm))
+
+    # Smart target-document narrowing when user mentions a specific active doc name/stem
+    target_ids = list(valid_ids)
+    if len(valid_ids) > 1 and not wants_all:
+        q_toks = set(_norm_tokens(q_norm))
+        scored_docs: List[Tuple[int, str]] = []
+        for did in valid_ids:
+            d_rec = engine.documents[did]
+            d_stem = re.sub(r"\.[a-z0-9]{1,5}$", "", d_rec.name.split(" (")[0].strip(), flags=re.IGNORECASE)
+            d_norm = _strip_accents(d_stem.lower())
+            if len(d_norm) >= 4 and d_norm in q_norm:
+                scored_docs.append((10, did))
+                continue
+            d_toks = {t for t in _norm_tokens(d_norm) if len(t) >= 4}
+            hit = len(q_toks & d_toks)
+            if hit >= 2 or (hit == 1 and any(any(c.isdigit() for c in t) for t in (q_toks & d_toks))):
+                scored_docs.append((hit, did))
+        if scored_docs:
+            scored_docs.sort(key=lambda x: -x[0])
+            top_sc = scored_docs[0][0]
+            target_ids = [did for sc, did in scored_docs if sc == top_sc][:2]
+
+    focus_topic = _extract_mindmap_topic(query)
+    mm = build_multidoc_mindmap(engine, target_ids, focus_topic=focus_topic, max_depth=3)
+
+    # Build real grounded citations from top represented sections in the drawn mindmap
+    chunk_by_id = {ch.chunk_id: ch for ch in engine.chunks}
+    citations: List[Dict[str, Any]] = []
+    seen_cids: Set[str] = set()
+    for n in mm.get("nodes") or []:
+        cid = str(n.get("chunk_id") or "")
+        if not cid or cid in seen_cids or cid not in chunk_by_id:
+            continue
+        seen_cids.add(cid)
+        ch = chunk_by_id[cid]
+        d_rec = engine.documents.get(ch.doc_id)
+        citations.append(
+            {
+                "index": len(citations) + 1,
+                "doc_id": ch.doc_id,
+                "doc_name": (d_rec.name.split(" (")[0] if d_rec else ch.doc_id),
+                "document_version": int(getattr(d_rec, "version", 1) or 1) if d_rec else 1,
+                "chunk_id": ch.chunk_id,
+                "section": ch.section,
+                "section_id": getattr(ch, "section_uid", "") or ch.section,
+                "page_number": int(getattr(ch, "page_start", 1) or 1),
+                "text": ch.text,
+                "source_type": "local",
+            }
+        )
+        if len(citations) >= 6:
+            break
+
+    nodes = mm.get("nodes") or []
+    lvl1 = [n for n in nodes if int(n.get("level", 0)) == 1]
+    tel_mm = mm.get("telemetry") or {}
+    heads = ((tel_mm.get("provenance") or {}).get("neural") or [])
+    heads_str = " + ".join(heads) if heads else "SA-CMS + TF-IDF/MMR"
+    scope_desc = f"**{mm['doc_name']}**" if len(target_ids) == 1 else f"**{len(target_ids)} tài liệu đang bật** ({mm['doc_name']})"
+    topic_line = f" (tô sáng nhánh liên quan chủ đề **\"{focus_topic}\"**)" if focus_topic else ""
+
+    lines = [
+        f"Đã dựng **Sơ đồ tư duy tương tác** cho {scope_desc}{topic_line} — gồm **{len(nodes)} nút**, **{len(lvl1)} nhánh chính** và **{tel_mm.get('cross_links', 0)} liên kết ngữ nghĩa chéo** (`{heads_str}`).",
+        "",
+        "*Mẹo tương tác:* Nhấn **+ / −** trên từng nút để mở rộng hoặc thu gọn nhánh, **kéo để di chuyển / cuộn để thu phóng**, nhấn **Phóng to** để xem toàn màn hình, hoặc **nhấn trực tiếp vào bất kỳ nút nào** để hỏi AI chi tiết về nhánh đó.",
+    ]
+
+    latency_sec = round(time.perf_counter() - t0, 3)
+    telemetry = {
+        "refused": False,
+        "studio_task": "mindmap",
+        "engine": f"Struct-HOPE Mindmap ({heads_str})",
+        "node_count": len(nodes),
+        "branch_count": len(lvl1),
+        "cross_links": int(tel_mm.get("cross_links", 0)),
+        "doc_count": len(target_ids),
+        "latency_sec": latency_sec,
+        "provenance": tel_mm.get("provenance"),
+    }
+    return {
+        "answer": "\n".join(lines),
+        "citations": citations,
+        "mindmap": mm,
+        "telemetry": telemetry,
     }

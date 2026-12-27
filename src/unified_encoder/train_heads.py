@@ -1804,10 +1804,10 @@ def _eval_polarity_split(
     preds = np.argmax(probs_np, axis=1)
     mc = compute_multiclass_metrics(labels_np, preds, POLARITY_LABELS)
 
-    def _bin_stats(mask: np.ndarray) -> Tuple[float, float, float]:
+    def _bin_stats(mask: np.ndarray) -> Tuple[float, float, float, float]:
         idx = np.where(mask & (labels_np < 2))[0]
         if len(idx) == 0:
-            return 0.0, 0.0, 0.0
+            return 0.0, 0.0, 0.0, 0.0
         y_b = labels_np[idx]
         p_no = probs_np[idx, 0]
         p_yes = probs_np[idx, 1]
@@ -1818,15 +1818,16 @@ def _eval_polarity_split(
         decided = (conf_b >= threshold) & (p_neu < conf_b)
         cov = float(np.mean(decided))
         prec = float(np.mean(pred_b[decided] == y_b[decided])) if np.any(decided) else 0.0
-        return round(raw_acc, 4), round(prec, 4), round(cov, 4)
+        e2e_acc = float(np.mean(decided & (pred_b == y_b)))
+        return round(raw_acc, 4), round(prec, 4), round(cov, 4), round(e2e_acc, 4)
 
     all_mask = np.ones(len(labels_np), dtype=bool)
     vi_mask = np.asarray([lg == "vi" for lg in langs], dtype=bool)
     en_mask = np.asarray([lg == "en" for lg in langs], dtype=bool)
 
-    bin_acc, bin_prec, bin_cov = _bin_stats(all_mask)
-    vi_acc, vi_prec, vi_cov = _bin_stats(vi_mask)
-    en_acc, en_prec, en_cov = _bin_stats(en_mask)
+    bin_acc, bin_prec, bin_cov, bin_e2e = _bin_stats(all_mask)
+    vi_acc, vi_prec, vi_cov, vi_e2e = _bin_stats(vi_mask)
+    en_acc, en_prec, en_cov, en_e2e = _bin_stats(en_mask)
 
     return {
         "count": int(len(labels_np)),
@@ -1835,12 +1836,15 @@ def _eval_polarity_split(
         "weighted_f1": mc["weighted_f1"],
         "per_class": mc["per_class"],
         "binary_acc": bin_acc,
+        "binary_acc_e2e_at_th": bin_e2e,
         "binary_precision_at_th": bin_prec,
         "binary_coverage_at_th": bin_cov,
         "vi_binary_acc": vi_acc,
+        "vi_binary_acc_e2e": vi_e2e,
         "vi_binary_prec": vi_prec,
         "vi_binary_cov": vi_cov,
         "en_binary_acc": en_acc,
+        "en_binary_acc_e2e": en_e2e,
         "en_binary_prec": en_prec,
         "en_binary_cov": en_cov,
     }
@@ -1990,13 +1994,13 @@ def train_head6_polarity(
         nll_after = float(F.cross_entropy(cal_logits, va_y_t).item())
         cal_probs = torch.softmax(cal_logits, dim=-1).cpu().numpy()
 
-    # Select calibrated confidence threshold prioritizing high binary precision (>= 0.72) while keeping coverage
-    best_th = 0.60
+    # Select calibrated confidence threshold balancing end-to-end binary accuracy & precision
+    best_th = 0.52
     best_th_obj = -1.0
-    for th in np.linspace(0.55, 0.85, 13):
+    for th in np.linspace(0.45, 0.78, 12):
         m_th = _eval_polarity_split(cal_probs, va_y, va_langs, threshold=float(th))
-        obj = 0.75 * m_th["binary_precision_at_th"] + 0.25 * m_th["binary_coverage_at_th"]
-        if m_th["binary_coverage_at_th"] >= 0.35 and obj > best_th_obj:
+        obj = 0.50 * m_th["binary_precision_at_th"] + 0.50 * m_th["binary_acc_e2e_at_th"]
+        if m_th["binary_coverage_at_th"] >= 0.50 and obj > best_th_obj:
             best_th_obj = obj
             best_th = float(round(float(th), 3))
 
