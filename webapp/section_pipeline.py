@@ -502,14 +502,9 @@ class SectionRoutingAdapter:
 
     @staticmethod
     def _is_toc_chunk(ch: Any) -> bool:
-        sec_l = _strip_accents(((getattr(ch, "section_path", "") or getattr(ch, "section", ""))).lower())
-        txt = getattr(ch, "text", "") or ""
-        if "muc luc" in sec_l or txt.count("....") >= 2 or getattr(ch, "is_boilerplate", False):
-            return True
-        toc_line_hits = len(re.findall(r"(?:^|\s)\d+(?:\.\d+)+\.?[^\n]{4,80}\d{1,3}(?=\s|$)", txt))
-        if toc_line_hits >= 3 and len(txt) < 1800:
-            return True
-        return False
+        from webapp.doc_parser import is_toc_chunk
+
+        return is_toc_chunk(ch)
 
     @classmethod
     def try_route(
@@ -936,14 +931,15 @@ class OutOfScopeGuard:
                     if acc_cov > best_acc_cov:
                         best_acc_cov = acc_cov
 
-        # Non-accented (EN) long multi-hop queries may distribute evidence across top citations
-        if not q_accent and len(q_set) >= 6:
+        # Bilingual (EN + VI) long multi-hop queries may distribute evidence across top citations
+        if len(q_set) >= 6:
             union_cov = len(q_set & union_toks) / max(1, len(q_set))
-            union_thr = 0.35 if len(q_set) >= 10 else 0.40
+            union_thr = 0.42 if q_accent else (0.35 if len(q_set) >= 10 else 0.40)
             if union_cov >= union_thr:
                 return False
             if (
-                len(citations) >= 2
+                not q_accent
+                and len(citations) >= 2
                 and citations[0].get("evidence_label") == "direct_answer"
                 and citations[1].get("evidence_label") in ("direct_answer", "supporting")
                 and float(citations[0].get("evidence_score", 0.0) or 0.0) >= 0.55

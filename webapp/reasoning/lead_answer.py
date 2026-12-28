@@ -11,6 +11,7 @@ NotebookLM Source Highlight Viewer.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -36,6 +37,7 @@ class GroundedLeadResult:
     evidence_chain: List[Dict[str, Any]] = field(default_factory=list)
     highlight_target: Optional[Dict[str, Any]] = None
     claims: List[Dict[str, Any]] = field(default_factory=list)
+    comparison_winner: str = ""
     derivation: str = ""
     telemetry: Dict[str, Any] = field(default_factory=dict)
 
@@ -43,20 +45,47 @@ class GroundedLeadResult:
 _YEAR_PAT = re.compile(r"\b(?:18|19|20)\d{2}\b")
 _PCT_PAT = re.compile(r"\b\d+(?:[.,]\d+)?\s*%")
 _NUM_UNIT_PAT = re.compile(
-    r"(?<![A-Za-zÀ-ỹ0-9\-/])\d+(?:[.,]\d+)?(?:/\d+)?(?:\s*(?:%|mb|gb|tb|ms|w|kw|mmhg|tín\s*chỉ|tin\s*chi|tỷ\s*đồng|ty\s*dong|triệu\s*đồng|trieu\s*dong|năm|nam|điểm|diem|yêu\s*cầu\s*mỗi\s*giây|yêu\s*cầu/giây))?(?![A-Za-zÀ-ỹ0-9\-])",
+    r"(?<![A-Za-zÀ-ỹ0-9\-/])-?\d[\d,]*(?:[.,]\d+)?(?:/\d+(?:[.,]\d+)?)?(?:\s*(?:"
+    r"%|gCO2/kWh|Wh/kg|km/h|m/s|tỷ\s*đồng|ty\s*dong|triệu\s*đồng|trieu\s*dong|nghìn\s*đồng|nghin\s*dong|đồng|dong|"
+    r"tín\s*chỉ|tin\s*chi|hàng\s*container|hang\s*container|chu\s*kỳ|chu\s*ky|cycles|yêu\s*cầu\s*mỗi\s*giây|yêu\s*cầu/giây|"
+    r"microseconds|minutes|phút|phut|seconds|giây|giay|hours|giờ|gio|days|ngày|ngay|months|tháng|thang|years|năm|nam|"
+    r"degrees\s*C|độ\s*C|do\s*C|mmHg|Gbps|Mbps|MWh|GWh|kWh|kHz|MHz|mK|kW|MW|GW|MB|GB|TB|ms|ns|kg|km|MP|W|tấn|tan|hecta|điểm|diem"
+    r"))?(?![A-Za-zÀ-ỹ0-9\-])",
     re.IGNORECASE,
 )
 
 _QUERY_UNIT_HINTS = (
     (("ty dong", "doanh thu", "loi nhuan"), ("ty dong", "trieu dong")),
-    (("trieu dong", "thuong", "hoc phi"), ("trieu dong", "ty dong")),
+    (("trieu dong", "chuyen toi da", "han muc", "thuong", "hoc phi", "tro cap", "stipend", "hoc bong"), ("trieu dong", "ty dong")),
     (("mmhg", "huyet ap"), ("mmhg",)),
-    (("mb", "gb", "vram", "ram"), ("mb", "gb", "tb")),
-    (("watt", "tieu thu", "dien nang", " w "), ("w", "kw")),
-    (("ms", "do tre"), ("ms",)),
+    (("mb", "gb", "vram", "ram", "bo nho"), ("mb", "gb", "tb")),
+    (("cong suat", "watt", "tieu thu", "dien nang", " w ", "kw", "mw"), ("kw", "mw", "gw", "w")),
+    (("dung luong", "kwh", "mwh"), ("kwh", "mwh", "gwh")),
+    (("mat do nang luong", "wh/kg"), ("wh/kg",)),
+    (("ms", "do tre", "ngat mach", "latency"), ("ms", "ns", "giay", "seconds")),
+    (("phut", "minutes", "bao lau", "thoi gian", "co lap"), ("phut", "minutes", "gio", "hours", "giay", "seconds", "ms")),
+    (("ngay", "days", "luu tru", "nhat ky"), ("ngay", "days", "thang", "nam")),
+    (("gio", "hours"), ("gio", "hours", "phut")),
+    (("suc nang", "tai trong", "ap luc", "truc banh", "tan", "nang bao nhieu", "mass", "weight", "kg"), ("tan", "kg")),
+    (("van toc", "toc do", "km/h", "m/s", "gio", "speed", "wind"), ("km/h", "m/s")),
+    (("nhiet do", "do c", "mk", "how cold", "temperature"), ("do c", "degrees c", "mk")),
     (("tin chi",), ("tin chi",)),
     (("thong luong", "yeu cau moi giay"), ("yeu cau",)),
+    (("gpa", "diem"), ("/4", "diem")),
+    (("do sau", "depth", "meters", "met", "altitude", "do cao", "quy dao", "distance", "km"), ("meters", "met", "km")),
+    (("chu ky", "cycles"), ("chu ky", "cycles")),
+    (("gco2", "carbon", "phat thai"), ("gco2/kwh", "%")),
 )
+
+
+def _has_unit_hint(text_folded: str, hints: tuple[str, ...]) -> bool:
+    for h in hints:
+        if h.startswith("/") or h == "%":
+            if h in text_folded:
+                return True
+        elif re.search(rf"(?<![a-z]){re.escape(h)}(?![a-z])", text_folded):
+            return True
+    return False
 
 
 def _expected_unit_hints(query_folded: str) -> tuple[str, ...]:
@@ -122,14 +151,12 @@ def _select_role_aligned_typed_span(
         return None
 
     if unit_hints:
-        unit_matched = [m for m in filtered if any(h in fold_vi(m.group(0)) for h in unit_hints)]
+        unit_matched = [m for m in filtered if _has_unit_hint(fold_vi(m.group(0)), unit_hints)]
         if unit_matched:
             filtered = unit_matched
         else:
-            # Avoid picking unrelated time spans ("3 năm") when query asks money/pressure/memory units
-            filtered = [m for m in filtered if not re.search(r"\b(?:nam|năm|thang|tháng|quy|quý)\b", fold_vi(m.group(0)))]
-            if not filtered:
-                return None
+            # Strict dimensional safety: NEVER pick a number with an incompatible unit (e.g. "94.5%" or "60 kWh" for "công suất kW")!
+            return None
 
     if len(filtered) == 1 and (plan.expected_span_type in ("year", "percent") or unit_hints):
         m = filtered[0]
@@ -152,7 +179,7 @@ def _select_role_aligned_typed_span(
 
     cue_positions = [s_fold.find(c) for c in plan.role_cues if s_fold.find(c) >= 0]
     anchor_pos = cue_positions[-1] if cue_positions else 0
-    for c_pri in ("quic", "founded", "admitted", "thuong mai", "r&d", "ielts", "vram", "loi nhuan", "doanh thu", "thong luong"):
+    for c_pri in ("founded", "admitted", "born", "merged", "thuong mai", "doanh thu", "loi nhuan", "thong luong"):
         if c_pri in plan.folded and s_fold.find(c_pri) >= 0:
             anchor_pos = s_fold.find(c_pri)
             break
@@ -209,6 +236,8 @@ def build_grounded_lead_answer(
     head3_rt: Any = None,
     head5_rt: Any = None,
     head6_rt: Any = None,
+    head7_rt: Any = None,
+    resolved_bridges: Sequence[str] = (),
     use_evidence_fusion: bool = True,
     use_relation_executor: bool = True,
     is_overview: bool = False,
@@ -231,11 +260,20 @@ def build_grounded_lead_answer(
         "evidence_chain_complete": True,
         "head5_attempted": False,
         "head5_accepted": False,
+        "head5_accepted_unchanged": False,
+        "head5_overridden_by_rule": False,
+        "head5_raw_span": "",
+        "head5_raw_conf": 0.0,
         "head5_rejected_reason": "",
         "head5_changed_lead_answer": False,
         "head6_attempted": False,
+        "head6_decided": False,
+        "head6_corroborated": False,
         "head6_abstained": False,
         "head6_influenced": False,
+        "head7_used": bool(head7_rt is not None),
+        "comparison_winner": "",
+        "final_origin": "",
         "executor_used": "",
     }
     if not citations or is_overview or is_compare_docs:
@@ -248,6 +286,7 @@ def build_grounded_lead_answer(
         max_chunks=5,
         max_sentences=28,
         head3_rt=head3_rt if use_evidence_fusion else None,
+        resolved_bridges=resolved_bridges,
     )
     tel["evidence_candidates"] = len(pool)
     if not pool:
@@ -255,7 +294,7 @@ def build_grounded_lead_answer(
         return out
 
     chain, missing_ents = (
-        select_evidence_chain(plan, pool, max_sentences=3)
+        select_evidence_chain(plan, pool, max_sentences=3, resolved_bridges=resolved_bridges)
         if use_evidence_fusion
         else (list(pool[:2]), [])
     )
@@ -283,18 +322,25 @@ def build_grounded_lead_answer(
         for s in chain
     ]
 
-    # 1. Binary Verification & Dual-Entity Typed Comparison (Head 6 + Relation Executor)
+    # 1. Binary Verification & Dual-Entity Typed Comparison (Head 6 v6 + Relation Executor)
     if plan.answer_type in ("binary", "comparison"):
         cv: ClaimVerificationResult = verify_and_execute_claims(
             plan,
             chain,
             pool,
             head6_rt=head6_rt,
+            head7_rt=head7_rt,
             use_relation_executor=use_relation_executor,
         )
         tel["head6_attempted"] = cv.head6_attempted
-        tel["head6_influenced"] = cv.head6_influenced
+        tel["head6_decided"] = cv.head6_decided
+        tel["head6_corroborated"] = cv.head6_corroborated
+        tel["head6_influenced"] = cv.head6_decided
+        tel["head6_raw_label"] = cv.head6_raw_label
+        tel["head6_raw_conf"] = cv.head6_raw_conf
         tel["head6_raw_probs"] = cv.head6_raw_probs
+        tel["comparison_winner"] = cv.comparison_winner
+        tel["final_origin"] = cv.final_origin or ("typed_executor" if cv.executor_used else "")
         tel["executor_used"] = cv.executor_used
         if cv.abstain_missing_entity:
             tel["head6_abstained"] = True
@@ -309,6 +355,7 @@ def build_grounded_lead_answer(
             out.verdict = cv.verdict
             out.lead_answer = cv.lead_answer
             out.claims = cv.claims
+            out.comparison_winner = cv.comparison_winner
             out.derivation = cv.derivation
             if chain:
                 out.highlight_target = {
@@ -323,20 +370,66 @@ def build_grounded_lead_answer(
             out.telemetry = tel
             return out
 
-    # 2. Upstream Batch Head 5 AnswerSpan Extraction across the top evidence chain (Factoid / Multi-Hop)
-    top_for_h5 = list(chain[:4])
+    # 2. Upstream Batch Head 5 v2 (Cross-Attn Biaffine Multi-Span) or legacy Head 5 across evidence chain
+    # On multi-attribute conjunction queries ("X và Y là bao nhiêu?", "both X and Y"), abstain from emitting a
+    # single-value badge so the full grounded sentence (containing all facts) leads cleanly without truncating fact #2.
+    is_multi_attr_q = bool(
+        re.search(
+            r"\b(?:va|and)\s+(?:[a-z]+\s+){0,3}(?:bao nhieu|bao lau|la gi|may|nhu the nao|how many|how much|how long|what)\b|"
+            r"\b(?:bao nhieu|bao lau|how many|how much)\b.+\b(?:va|and)\b.+\b(?:bao nhieu|bao lau|how many|how much|la bao nhieu|can gi|gi)\b|"
+            r"\b(?:hieu suat|cong suat|han muc|van toc|suc nang|altitude|mass|latency|power|capacity|temperature|gpa)\b[^?]{0,40}\b(?:va|and)\b[^?]{0,40}\b(?:cong suat|dung luong|thoi gian|tam voi|tai trong|sai so|ngoai ngu|mass|power|latency|count|qubits|bandwidth|cycles|depth)\b",
+            plan.folded,
+        )
+    )
+    top_for_h5 = [] if is_multi_attr_q else list(chain[:4])
     best_span_info: Optional[Dict[str, Any]] = None
     best_span_score = -1.0
+    h5_env_on = os.environ.get("USE_HEAD5_SPAN", "1").strip().lower() not in ("0", "false", "no", "off")
+    use_v8_h5 = bool(h5_env_on and head7_rt is not None and top_for_h5 and hasattr(head7_rt, "verify_and_extract_batch"))
+    use_legacy_h5 = bool((not use_v8_h5) and h5_env_on and head5_rt is not None and top_for_h5 and hasattr(head5_rt, "extract_answer_spans_batch"))
 
-    if head5_rt is not None and top_for_h5 and hasattr(head5_rt, "extract_answer_spans_batch"):
+    if use_v8_h5 or use_legacy_h5:
         tel["head5_attempted"] = True
         try:
-            spans_out = head5_rt.extract_answer_spans_batch(
-                query, [s.text for s in top_for_h5], max_span_tokens=20
-            )
+            if use_v8_h5:
+                v8_rows = head7_rt.verify_and_extract_batch(
+                    query, [s.text for s in top_for_h5], run_span=True, run_nli=False
+                )
+                spans_out: List[Dict[str, Any]] = []
+                for row in v8_rows:
+                    ms = row.get("multispan") or {}
+                    if ms.get("abstained"):
+                        spans_out.append({"text": "", "confidence": 0.0, "start_char": -1, "end_char": -1, "extra_spans": []})
+                    else:
+                        prim = ms.get("primary") or {}
+                        all_sp = ms.get("spans") or []
+                        spans_out.append(
+                            {
+                                "text": str(prim.get("text") or ""),
+                                "confidence": float(prim.get("confidence") or 0.0),
+                                "start_char": int(prim.get("start_char", -1)),
+                                "end_char": int(prim.get("end_char", -1)),
+                                "extra_spans": [x for x in all_sp[1:3] if float(x.get("confidence") or 0.0) >= 0.45],
+                                "is_v8_h5": True,
+                            }
+                        )
+            else:
+                spans_out = head5_rt.extract_answer_spans_batch(
+                    query, [s.text for s in top_for_h5], max_span_tokens=20
+                )
+            best_raw_conf = -1.0
             for s_obj, sp in zip(top_for_h5, spans_out):
-                sp_txt = str(sp.get("text") or "").strip()
-                sp_conf = float(sp.get("confidence") or 0.0)
+                raw_sp_txt = str(sp.get("text") or "").strip()
+                raw_sp_conf = float(sp.get("confidence") or 0.0)
+                raw_origin_tag = "head5_v2_neural_raw" if sp.get("is_v8_h5") else "head5_neural_raw"
+                if raw_sp_txt and raw_sp_conf > best_raw_conf:
+                    best_raw_conf = raw_sp_conf
+                    tel["head5_raw_span"] = raw_sp_txt
+                    tel["head5_raw_conf"] = round(raw_sp_conf, 4)
+
+                sp_txt = raw_sp_txt
+                sp_conf = raw_sp_conf
+                origin = raw_origin_tag
                 rel_start = int(sp.get("start_char", -1))
                 rel_end = int(sp.get("end_char", -1))
                 if not sp_txt or sp_txt not in s_obj.text:
@@ -346,30 +439,45 @@ def build_grounded_lead_answer(
                     if idx_f < 0:
                         continue
                     rel_start, rel_end = idx_f, idx_f + len(sp_txt)
-                if len(sp_txt) < 2 or len(sp_txt) > 100 or "\n" in sp_txt or "|" in sp_txt:
+                if len(sp_txt) < 2 or len(sp_txt) > 90 or "\n" in sp_txt or "|" in sp_txt:
                     continue
                 if re.match(r"^[&|•\-–—:,;.()]+", sp_txt) or re.search(r"[&|•:,;]$", sp_txt):
+                    continue
+                # Reject malformed mid-phrase spans starting with stray digit + non-unit lowercase prose ("7 do đội...")
+                if re.match(r"^\d+\s+(?:do|la|va|cua|tai|trong|cho|voi|duoc|bi|co|of|the|and|for|to|in|is|was)\b", fold_vi(sp_txt)):
+                    continue
+                # Reject truncated spans ending in dangling verbs/prepositions ("2026 nâng", "2024 trang")
+                if re.search(r"\b(?:nang|trang|dat|co|la|cua|voi|va|tai|trong|cho|do|bi|the|and|of|in|to|for|is|are|was|were)$", fold_vi(sp_txt)):
                     continue
                 if len(sp_txt) >= 0.72 * len(s_obj.text):
                     continue
                 if not _has_clean_boundaries(s_obj.text, rel_start, rel_end):
                     continue
                 if _is_query_echo_span(sp_txt, plan):
-                    # Try role-aligned typed replacement on the same sentence before skipping
+                    # Try role-aligned typed override — strictly attributed to rule, NEVER Head 5!
                     role_sp = _select_role_aligned_typed_span(plan, s_obj) if use_relation_executor else None
                     if role_sp is None:
                         continue
                     sp_txt = role_sp["text"]
                     rel_start, rel_end = int(role_sp["start_char"]), int(role_sp["end_char"])
-                    sp_conf = max(sp_conf, 0.50)
+                    origin = "role_typed_override"
+                    sp_conf = 0.0
 
                 type_ok = _span_matches_expected_type(sp_txt, plan.expected_span_type, plan)
-                # Role-cue proximity refinement when sentence has multiple years/numbers (e.g. VCU 1838 vs 1854)
+                # Enforce word-boundary unit compatibility for neural numeric spans when query specifies a clear unit/dimension
+                u_hints_h5 = _expected_unit_hints(plan.folded) if plan.expected_span_type == "number" else ()
+                if type_ok and u_hints_h5 and not _has_unit_hint(fold_vi(sp_txt), u_hints_h5):
+                    type_ok = False
+                if type_ok and plan.expected_span_type == "person" and re.search(r"(?:\d|cang|tinh|tp\.|city|port|nam\s+\d)", fold_vi(sp_txt)):
+                    type_ok = False
+                if type_ok and plan.expected_span_type == "place" and re.search(r"^(?:dr\.?|prof\.?|mr\.?|ms\.?|ts\.?|pgs\.?|gs\.?|ky\s+su)\b", fold_vi(sp_txt)):
+                    type_ok = False
                 role_sp = _select_role_aligned_typed_span(plan, s_obj) if use_relation_executor else None
                 if role_sp is not None and plan.expected_span_type in ("year", "percent", "number") and role_sp["text"] != sp_txt:
                     sp_txt = role_sp["text"]
                     rel_start, rel_end = int(role_sp["start_char"]), int(role_sp["end_char"])
-                    sp_conf = max(sp_conf, 0.50)
+                    origin = "role_typed_override"
+                    sp_conf = 0.0
                     type_ok = True
                 if not type_ok:
                     continue
@@ -378,26 +486,44 @@ def build_grounded_lead_answer(
                 q_toks_h5 = set(re.findall(r"[a-z0-9]{3,}", plan.folded))
                 s_toks_h5 = set(re.findall(r"[a-z0-9]{3,}", fold_vi(s_obj.text)))
                 subj_cov = len(q_toks_h5 & s_toks_h5) / max(1, len(q_toks_h5))
-                if plan.expected_span_type in ("year", "percent", "number"):
-                    min_conf = 0.42
-                elif plan.expected_span_type in ("person", "place"):
-                    min_conf = 0.48
-                else:
-                    min_conf = 0.56
-                    if subj_cov < 0.35:
+                is_neural_origin = origin in ("head5_neural_raw", "head5_v2_neural_raw")
+                if is_neural_origin:
+                    # Ultra-high-precision standalone headline gate: only emit a standalone `**Trọng tâm:**`
+                    # badge when Head 5 v2 is virtually certain (prevents 1-word truncations from misleading
+                    # the user); lower-confidence spans still populate `highlight_target` in Source Viewer.
+                    if plan.expected_span_type in ("year", "percent"):
+                        min_conf = 0.88 if sp.get("is_v8_h5") else 0.78
+                    elif plan.expected_span_type == "number":
+                        min_conf = 0.92 if sp.get("is_v8_h5") else 0.82
+                    else:
+                        min_conf = 0.95 if sp.get("is_v8_h5") else 0.86
+                        if subj_cov < 0.50:
+                            continue
+                    if sp_conf < min_conf:
                         continue
-                if sp_conf < min_conf:
-                    continue
-                comb_sc = 0.45 * sp_conf + 0.30 * s_obj.score + 0.25 * subj_cov + (0.15 if plan.expected_span_type != "general" else 0.0)
+                    # Support Multi-Span formatting from Head 5 v2 ONLY when 2nd span is also ultra-high-confidence
+                    extra_parts: List[str] = []
+                    for ex in (sp.get("extra_spans") or []):
+                        ex_t = str(ex.get("text") or "").strip()
+                        ex_c = float(ex.get("confidence") or 0.0)
+                        if ex_c >= 0.90 and ex_t and ex_t != sp_txt and ex_t not in sp_txt and sp_txt not in ex_t and len(ex_t) <= 50:
+                            if not _is_query_echo_span(ex_t, plan):
+                                extra_parts.append(ex_t)
+                    if extra_parts:
+                        sp_txt = f"{sp_txt} • {extra_parts[0]}"
+                eff_conf = sp_conf if is_neural_origin else 0.50
+                comb_sc = 0.45 * eff_conf + 0.30 * s_obj.score + 0.25 * subj_cov + (0.15 if plan.expected_span_type != "general" else 0.0)
                 if comb_sc > best_span_score:
                     best_span_score = comb_sc
                     best_span_info = {
                         "span": sp_txt,
-                        "conf": round(sp_conf, 4),
+                        "conf": round(sp_conf, 4) if is_neural_origin else 0.0,
+                        "raw_span": raw_sp_txt,
+                        "raw_conf": round(raw_sp_conf, 4),
                         "sent": s_obj,
                         "rel_start": rel_start,
                         "rel_end": rel_end,
-                        "source": "head5_batch",
+                        "source": origin,
                     }
         except Exception as exc:
             tel["head5_rejected_reason"] = f"error:{exc}"
@@ -409,7 +535,9 @@ def build_grounded_lead_answer(
             if role_sp is not None:
                 best_span_info = {
                     "span": role_sp["text"],
-                    "conf": 0.50,
+                    "conf": 0.0,
+                    "raw_span": "",
+                    "raw_conf": 0.0,
                     "sent": cand_s,
                     "rel_start": int(role_sp["start_char"]),
                     "rel_end": int(role_sp["end_char"]),
@@ -420,10 +548,14 @@ def build_grounded_lead_answer(
     if best_span_info is not None:
         s_obj: SentenceEvidence = best_span_info["sent"]
         sp_txt = best_span_info["span"]
-        is_h5 = best_span_info["source"] == "head5_batch"
-        tel["head5_accepted"] = is_h5
-        tel["head5_changed_lead_answer"] = is_h5
+        src_tag = best_span_info["source"]
+        is_h5_raw = src_tag in ("head5_neural_raw", "head5_v2_neural_raw")
+        tel["head5_accepted"] = is_h5_raw
+        tel["head5_accepted_unchanged"] = is_h5_raw
+        tel["head5_overridden_by_rule"] = src_tag == "role_typed_override"
+        tel["head5_changed_lead_answer"] = is_h5_raw
         tel["head5_confidence"] = best_span_info["conf"]
+        tel["final_origin"] = src_tag
         out.lead_span = sp_txt
         out.lead_answer = (
             f"**Trọng tâm:** {sp_txt} `[{s_obj.citation_index}]`"

@@ -947,6 +947,10 @@ def _persist_context_memory(
     if (res.get("telemetry") or {}).get("refused"):
         return
     ents = list(qa.get("entities") or [])
+    v7_tel = (res.get("telemetry") or {}).get("v7_reasoning") or {}
+    cmp_win = str((res.get("telemetry") or {}).get("comparison_winner") or v7_tel.get("comparison_winner") or "").strip()
+    if cmp_win and cmp_win not in ents:
+        ents.insert(0, cmp_win)
     for e in QueryUnderstanding.extract_entities(str(res.get("answer", ""))[:600]):
         if e not in ents:
             ents.append(e)

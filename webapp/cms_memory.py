@@ -45,11 +45,20 @@ _STOP_ENTITIES = frozenset({
 _PRONOUN_CUES_VI_EN = (
     "phuong phap nay", "cach nay", "mo hinh nay", "thuat toan nay", "he thong nay",
     "khai niem nay", "van de nay", "doi tuong nay", "hoc thuyet nay", "quy luat nay",
+    "thiet bi do", "thiet bi nay", "mau do", "mau nay", "ban do", "ban nay",
+    "dong nay", "dong do", "mau nhanh hon do", "mau cao hon do", "mau nhe hon do",
+    "nguoi do", "tac gia do", "nhom do",
     "phan nay", "phan do", "phan tren", "muc do", "muc nay", "cai do", "cai nay",
     "vua neu", "vua roi", "ke tren", "o tren", "nhu tren",
-    " no ", " chung ", "uu diem cua no", "nhuoc diem cua no", "han che cua no",
-    "this method", "this model", "that section", "this concept",
-    "above", " its ", " it ", " they ",
+    " no ", " no?", " chung ", "uu diem cua no", "nhuoc diem cua no", "han che cua no",
+    "this method", "this model", "that section", "this concept", "that cell", "that model",
+    "that device", "that runtime", "that version", "that revision",
+    "above", " its ", " it ", " it?", " they ", " her ", " his ", " their ",
+)
+
+_CONTRAST_SHIFT_RE = re.compile(
+    r"^\s*(?:(?:con|còn)\s+(.+?)\s+(?:thi\s*sao|thì\s*sao)|(?:what|how)\s+about\s+(?:the\s+)?(.+?))\s*\??$",
+    re.IGNORECASE,
 )
 
 _PREV_ANSWER_CUES_VI_EN = (
@@ -266,7 +275,13 @@ class QueryUnderstanding:
         subject = cls.extract_vietnamese_subject(q)
         entities = cls.extract_entities(q)
 
-        is_compare = any(kw in norm_q for kw in ("so sanh", "khac nhau", "giong nhau", "compare", "vs", "versus", "hon gi"))
+        is_compare = any(
+            kw in norm_q
+            for kw in (
+                "so sanh", "khac nhau", "khac biet", "thay doi the nao giua", "giong nhau",
+                "compare", "vs", "versus", "hon gi",
+            )
+        ) or bool(re.search(r"\bgiua\b.+\bva\b", norm_q))
         is_overview = any(
             kw in norm_q
             for kw in (
@@ -300,7 +315,7 @@ class QueryUnderstanding:
             intent = "lookup"
             cms_weight_mode = "detail"
 
-        has_pronoun_ref = any(cue in padded_norm for cue in _PRONOUN_CUES_VI_EN)
+        has_pronoun_ref = any(cue in padded_norm for cue in _PRONOUN_CUES_VI_EN) or bool(_CONTRAST_SHIFT_RE.match(q))
         has_prev_answer_ref = any(cue in norm_q for cue in _PREV_ANSWER_CUES_VI_EN)
         has_doc_span_ref = any(cue in norm_q for cue in _DOC_SPAN_CUES_VI_EN)
         has_topic_shift_cue = any(cue in norm_q for cue in _TOPIC_SHIFT_CUES_VI_EN)
@@ -442,27 +457,118 @@ class ContextResolver:
                 "analysis": qa,
             }
 
+        # --- v8.0 Typed Contrast-Shift Ellipsis Substitution ("Còn bản 2026 thì sao?", "What about the 2026 revision?") ---
+        m_shift = _CONTRAST_SHIFT_RE.match(q)
+        if m_shift and history:
+            new_slot = (m_shift.group(1) or m_shift.group(2) or "").strip(" ?.,")
+            prev_u = next(
+                (str(m.get("content", "")).strip() for m in reversed(list(history)[-6:]) if m.get("role") == "user" and str(m.get("content", "")).strip() != q),
+                "",
+            )
+            if new_slot and prev_u:
+                new_yr = re.search(r"\b((?:19|20)\d{2})\b", new_slot)
+                old_yr = re.search(r"\b((?:19|20)\d{2})\b", prev_u)
+                if new_yr and old_yr:
+                    rewritten = prev_u.replace(old_yr.group(1), new_yr.group(1))
+                    # Strip old rigid version code (e.g. VoltCell-S1 / Helios-K1) when shifting to a new year revision
+                    rewritten = re.sub(r"\b[A-ZÀ-Ỹ][A-Za-zÀ-ỹ0-9]*-[A-Za-z0-9]{1,8}\b", "", rewritten)
+                    rewritten = re.sub(r"\s+", " ", rewritten).strip()
+                    return {
+                        "resolved_query": rewritten,
+                        "context_type": "contrast_shift_followup",
+                        "was_contextualized": True,
+                        "clarification_needed": False,
+                        "clarification_question": "",
+                        "resolved_entity": new_slot,
+                        "subject": new_slot,
+                        "analysis": qa,
+                    }
+                return {
+                    "resolved_query": f"{prev_u} — {new_slot}",
+                    "context_type": "contrast_shift_followup",
+                    "was_contextualized": True,
+                    "clarification_needed": False,
+                    "clarification_question": "",
+                    "resolved_entity": new_slot,
+                    "subject": new_slot,
+                    "analysis": qa,
+                }
+
         candidates: List[str] = []
+        # Priority 1: Comparison winner or concrete answer entity from the immediately preceding assistant turn!
+        if conv_state and conv_state.get("comparison_winner"):
+            w_ent = str(conv_state["comparison_winner"]).strip()
+            if w_ent:
+                candidates.append(w_ent)
+
+        prev_user_queries: List[str] = []
+        prev_assist_entities: List[str] = []
+        if history:
+            from webapp.reasoning.fact_graph import extract_named_entities, extract_rigid_codes
+
+            recent_hist = [m for m in list(history)[-6:] if str(m.get("content", "")).strip() and str(m.get("content", "")).strip() != q]
+            # Extract concrete entities from the MOST RECENT assistant reply first (e.g. "Mariner-C7", "Zephyr-Q", "Dr. Clara Mendoza")
+            for m in reversed(recent_hist):
+                content = str(m.get("content", "")).strip()
+                if m.get("role") == "assistant":
+                    first_line = content.splitlines()[0] if content else ""
+                    # Bold lead entity or rigid code inside the first line is the highest-confidence antecedent
+                    for bm in re.findall(r"\*\*([^*]{2,50})\*\*", first_line):
+                        bm_c = bm.strip(" .:,;-")
+                        if bm_c and bm_c.lower() not in ("trọng tâm", "key answer", "có", "không", "yes", "no"):
+                            prev_assist_entities.append(bm_c)
+                    for code in extract_rigid_codes(first_line) + extract_rigid_codes(content[:300]):
+                        if code not in prev_assist_entities:
+                            prev_assist_entities.append(code)
+                    for ne in extract_named_entities(first_line):
+                        if ne not in prev_assist_entities:
+                            prev_assist_entities.append(ne)
+                    # Also capture pinned year if recent assistant turn shifted to a specific year (e.g. 2026)
+                    for yr in re.findall(r"\b((?:19|20)\d{2})\b", first_line):
+                        if yr not in prev_assist_entities:
+                            prev_assist_entities.append(yr)
+                    break
+
+            for e in prev_assist_entities:
+                if e not in candidates:
+                    candidates.append(e)
+
+            for m in reversed(recent_hist):
+                content = str(m.get("content", "")).strip()
+                if m.get("role") == "user":
+                    prev_user_queries.append(content)
+                    for code in extract_rigid_codes(content):
+                        if code not in candidates:
+                            candidates.append(code)
+                    for ne in extract_named_entities(content):
+                        if ne not in candidates:
+                            candidates.append(ne)
+                    subj = QueryUnderstanding.extract_vietnamese_subject(content)
+                    if subj and subj not in candidates:
+                        candidates.append(subj)
+
         if conv_state:
             for e in conv_state.get("entities") or []:
                 es = str(e).strip()
                 if es and es not in candidates:
                     candidates.append(es)
 
-        prev_user_queries: List[str] = []
-        if history:
-            for m in reversed(list(history)[-6:]):
-                content = str(m.get("content", "")).strip()
-                if not content or content == q:
-                    continue
-                if m.get("role") == "user":
-                    prev_user_queries.append(content)
-                    subj = QueryUnderstanding.extract_vietnamese_subject(content)
-                    if subj and subj not in candidates:
-                        candidates.insert(0, subj)
-                for e in QueryUnderstanding.extract_entities(content):
-                    if e not in candidates:
-                        candidates.append(e)
+        # If query specifically refers to a person ("her", "his", "người đó") prefer a person-name candidate;
+        # if query refers to a year/version ("bản đó", "that 2026 cell") prefer a year/code candidate!
+        resolved_entity = ""
+        if candidates:
+            q_low = qa["norm_query"]
+            if re.search(r"\b(her|his|nguoi do|tac gia do)\b", q_low):
+                person_cand = next(
+                    (c for c in candidates if len(c.split()) >= 2 and not any(ch.isdigit() for ch in c) and "-" not in c),
+                    "",
+                )
+                resolved_entity = person_cand or candidates[0]
+            elif re.search(r"\b(ban do|ban nay|that revision|that version)\b", q_low):
+                yr_cand = next((c for c in candidates if re.search(r"\b(?:19|20)\d{2}\b", c)), "")
+                resolved_entity = yr_cand or candidates[0]
+            else:
+                resolved_entity = candidates[0]
 
         singular_demo = any(
             cue in qa["norm_query"]
@@ -472,9 +578,9 @@ class ContextResolver:
                 "this method", "this model", "this concept",
             )
         )
-        if singular_demo and not qa["has_standalone_subject"] and prev_user_queries:
+        if singular_demo and not qa["has_standalone_subject"] and prev_user_queries and not (conv_state and conv_state.get("comparison_winner")):
             comp_targets = cls._extract_compare_targets(prev_user_queries[0])
-            if len(comp_targets) >= 2:
+            if len(comp_targets) >= 2 and not prev_assist_entities:
                 opts = ", ".join(f"**{e}**" for e in comp_targets[:3])
                 return {
                     "resolved_query": q,
@@ -490,27 +596,21 @@ class ContextResolver:
                     "analysis": qa,
                 }
 
-        anchor_parts: List[str] = []
-        resolved_entity = ""
-        if candidates and not qa["has_standalone_subject"]:
-            resolved_entity = candidates[0]
-            anchor_parts.append(resolved_entity)
-        elif prev_topic:
+        if not resolved_entity and prev_topic:
             resolved_entity = prev_topic
-            anchor_parts.append(prev_topic)
 
-        if not anchor_parts and prev_user_queries:
+        if not resolved_entity and prev_user_queries:
             q_tok_set = set(qa["tokens"])
             prev_toks = [t for t in _tokenize_simple(prev_user_queries[0]) if t not in q_tok_set]
             if prev_toks:
-                anchor_parts.append(" ".join(prev_toks[:6]))
+                resolved_entity = " ".join(prev_toks[:5])
 
-        if not anchor_parts and user_ctx and user_ctx.get("working_terms"):
-            anchor_parts.append(" ".join(user_ctx["working_terms"][:4]))
+        if not resolved_entity and user_ctx and user_ctx.get("working_terms"):
+            resolved_entity = " ".join(user_ctx["working_terms"][:4])
 
         context_type = "prev_answer_ref" if qa["has_prev_answer_ref"] else "pronoun_followup"
 
-        if not anchor_parts:
+        if not resolved_entity:
             return {
                 "resolved_query": q,
                 "context_type": "new_topic",
@@ -522,9 +622,29 @@ class ContextResolver:
                 "analysis": qa,
             }
 
-        anchor = " ".join(anchor_parts).strip()
+        # Direct in-place pronoun/demonstrative substitution (clean natural retrieval query, zero token dilution!)
+        rewritten_q = q
+        pronoun_sub_patterns = [
+            r"\bmẫu\s+(?:nhanh|cao|thấp|nhẹ|lớn)\s+hơn\s+đó\b",
+            r"\b(?:thiết\s+bị|mẫu|dòng|bản|người)\s+(?:đó|này)\b",
+            r"\b(?:của\s+)?nó\b",
+            r"\b(?:that\s+(?:20\d{2}\s+)?(?:cell|model|device|runtime|version|revision)|this\s+(?:model|method|device))\b",
+            r"\b(?:its|her|his|it)\b",
+        ]
+        replaced = False
+        for pat in pronoun_sub_patterns:
+            m_sub = re.search(pat, rewritten_q, re.IGNORECASE)
+            if m_sub:
+                span_txt = m_sub.group(0)
+                prefix_keep = "của " if span_txt.lower().startswith("của ") else ""
+                rewritten_q = rewritten_q[: m_sub.start()] + prefix_keep + resolved_entity + rewritten_q[m_sub.end() :]
+                replaced = True
+                break
+        if not replaced and resolved_entity.lower() not in rewritten_q.lower():
+            rewritten_q = f"{rewritten_q} ({resolved_entity})"
+
         return {
-            "resolved_query": f"{q} ({anchor})",
+            "resolved_query": re.sub(r"\s+", " ", rewritten_q).strip(),
             "context_type": context_type,
             "was_contextualized": True,
             "clarification_needed": False,

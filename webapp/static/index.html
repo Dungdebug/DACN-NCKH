@@ -936,10 +936,10 @@
               <div>
                 <div class="bench-eyebrow">
                   <span class="bench-live-pill">100% Zero-LLM • Nguồn gốc minh bạch</span>
-                  <span class="bench-updated-at">Nguồn: results/head_ablation_v4.json + notebooklm_eval_matrix.json</span>
+                  <span class="bench-updated-at">Nguồn: algorithm_map.py + results/grounded_v8_ablation.json + head_ablation_v4.json</span>
                 </div>
-                <h2 class="bench-title">Thuật toán Mô hình Gốc vs Cải tiến của Nhóm</h2>
-                <p class="bench-sub">Liệt kê rõ từng tầng thuật toán mô hình gốc sử dụng, nhóm đã thêm/sửa đúng chỗ nào để tốt hơn, kèm bằng chứng Ablation cắt từng thành phần.</p>
+                <h2 class="bench-title">Kiểm kê Thuật toán: Mô hình Gốc vs Cải tiến của Nhóm (v8.0)</h2>
+                <p class="bench-sub">Thống kê chính xác mô hình gốc dùng bao nhiêu thuật toán, nhóm đã tự thiết kế/huấn luyện những thuật toán gì để cải tiến, kèm bằng chứng Ablation thực nghiệm.</p>
               </div>
               <div class="bench-controls">
                 <button id="benchAlgoRefreshBtn" class="topbar-pill-btn primary-pill" type="button">Làm mới số liệu</button>
@@ -949,8 +949,18 @@
             <section class="bench-card" style="margin-bottom:16px;">
               <div class="bench-card-head">
                 <div>
-                  <h3 class="bench-card-title">1. Bản đồ 6 tầng Thuật toán (Mô hình Gốc vs Nhóm Cải tiến)</h3>
-                  <p class="bench-card-sub">Phân tách rõ phần gốc bài báo (arXiv:2512.24695v1), phần mạng neural nhóm tự huấn luyện (H1–H6) và phần thuật toán IR / SA-CMS.</p>
+                  <h3 class="bench-card-title">1. Mục riêng: Thống kê &amp; Danh mục Thuật toán (Baseline vs Nhóm Cải tiến v8.0)</h3>
+                  <p class="bench-card-sub">Đếm đúng 1-1 theo mã nguồn thực tế — tách rạch ròi giữa Mô hình Gốc (arXiv:2512.24695v1 + RAG phẳng), Mạng Neural tự viết/train GPU và Thuật toán IR / SA-CMS / Suy luận.</p>
+                </div>
+              </div>
+              <div id="benchAlgoInventoryHost"></div>
+            </section>
+
+            <section class="bench-card" style="margin-bottom:16px;">
+              <div class="bench-card-head">
+                <div>
+                  <h3 class="bench-card-title">2. Bản đồ Đối chiếu 7 Tầng Thuật toán (Mô hình Gốc vs Nhóm Cải tiến)</h3>
+                  <p class="bench-card-sub">Chỉ rõ ở từng tầng mô hình gốc làm gì, nhóm nâng cấp đúng chỗ nào và tại sao tốt hơn bằng số liệu đo thật.</p>
                 </div>
               </div>
               <div id="benchAlgoLayersHost"></div>
@@ -959,7 +969,17 @@
             <section class="bench-card" style="margin-bottom:16px;">
               <div class="bench-card-head">
                 <div>
-                  <h3 class="bench-card-title">2. Kiểm chứng Ablation Tắt Từng Head (H1–H6, 114 câu / 69 tài liệu)</h3>
+                  <h3 class="bench-card-title">3. Kiểm chứng Ablation AI v8.0 trên Bộ mù Grounded-v8 (240 câu / 16 tài liệu mới)</h3>
+                  <p class="bench-card-sub">So sánh trực tiếp Full v8.0 với đối chứng phi-neural mạnh nhất (B1) và cắt từng thành phần (Head 7, H5, H6, 2-Hop, Executor) kèm Bootstrap 95% CI &amp; Holm p-value.</p>
+                </div>
+              </div>
+              <div id="benchAlgoV8Host"></div>
+            </section>
+
+            <section class="bench-card" style="margin-bottom:16px;">
+              <div class="bench-card-head">
+                <div>
+                  <h3 class="bench-card-title">4. Kiểm chứng Ablation Tắt Từng Head (H1–H6, 114 câu / 69 tài liệu)</h3>
                   <p class="bench-card-sub">Cắt đúng 1 thành phần trên cùng hạ tầng truy hồi để chứng minh đóng góp thực của từng Head.</p>
                 </div>
               </div>
@@ -969,7 +989,7 @@
             <section class="bench-card">
               <div class="bench-card-head">
                 <div>
-                  <h3 class="bench-card-title">3. Thực nghiệm Đối chứng Study Studio v6.0 (NotebookLM Offline — Baseline vs Proposed)</h3>
+                  <h3 class="bench-card-title">5. Thực nghiệm Đối chứng Study Studio (NotebookLM Offline — Baseline vs Proposed)</h3>
                   <p class="bench-card-sub">Kết quả đo định lượng trên 5 bài toán Study Studio (Mindmap, 2-Doc Compare, Grounded Quiz/Exam, Chat Summary, Focus Lock) kèm kiểm định thống kê.</p>
                 </div>
               </div>

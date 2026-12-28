@@ -61,13 +61,16 @@ def train_sft(
     sft_jsonl: Path,
     output_dir: Path,
     log_jsonl: Path,
+    tokenizer_path: Path = TOK_PATH,
+    val_bin_path: Path = VAL_BIN,
     target_tokens: int = 6_000_000,
     lr: float = 5e-5,
     min_lr: float = 5e-6,
     grad_accum_steps: int = 8,
+    micro_batch_size: int = 1,
     chunk_size: int = 512,
     seed: int = 42,
-    vram_fraction: float = 0.75,
+    vram_fraction: float = 0.90,
     smoke_steps: Optional[int] = None,
     resume: bool = False,
 ) -> Dict[str, Any]:
@@ -87,7 +90,7 @@ def train_sft(
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats(device)
 
-    tok = StructBPETokenizer.load(TOK_PATH)
+    tok = StructBPETokenizer.load(tokenizer_path)
     ckpt = torch.load(str(init_checkpoint), map_location=device, weights_only=False)
     cfg = HopeConfig(**ckpt["model_cfg"])
     model = build_model(arch, cfg)
@@ -102,13 +105,22 @@ def train_sft(
     samples = _load_sft_samples(sft_jsonl)
     if not samples:
         raise RuntimeError(f"SFT dataset is empty: {sft_jsonl}")
+    # Length-bucket micro-batches to eliminate padding waste and maximize GTX 1650 Ti GPU utilization
+    mb_cfg = max(1, int(micro_batch_size))
+    if mb_cfg > 1:
+        import random as _rnd
+        samples.sort(key=lambda r: len(str(r.get("doc_stream", ""))) + len(str(r.get("answer", ""))))
+        buckets = [samples[i : i + mb_cfg] for i in range(0, len(samples), mb_cfg)]
+        _rnd.Random(seed).shuffle(buckets)
+        samples = [item for bk in buckets for item in bk]
 
     output_dir.mkdir(parents=True, exist_ok=True)
     latest_ckpt = output_dir / "latest.pt"
     best_ckpt = output_dir / "best.pt"
 
+    eff_batch = max(1, int(grad_accum_steps) * max(1, int(micro_batch_size)))
     avg_tok_per_sample = max(64, int(sum(int(s.get("n_tokens", 256)) for s in samples) / len(samples)))
-    est_steps = max(20, math.ceil(target_tokens / max(1, avg_tok_per_sample * grad_accum_steps)))
+    est_steps = max(20, math.ceil(target_tokens / max(1, avg_tok_per_sample * eff_batch)))
     total_steps = int(smoke_steps) if smoke_steps is not None else est_steps
     warmup_steps = min(50, max(4, total_steps // 10))
 
@@ -145,28 +157,50 @@ def train_sft(
         step_tokens = 0
         bad_step = False
 
+        mb = max(1, int(micro_batch_size))
         for _ in range(grad_accum_steps):
-            rec = samples[sample_idx % len(samples)]
-            sample_idx += 1
-            x_ids, y_ids = encode_sft_sample(
-                tok, rec["doc_stream"], rec["task"], rec["answer"], question=rec.get("question")
+            batch_seqs: List[List[Tuple[List[int], List[int], bool]]] = []
+            for _m in range(mb):
+                rec = samples[sample_idx % len(samples)]
+                sample_idx += 1
+                x_ids, y_ids = encode_sft_sample(
+                    tok, rec["doc_stream"], rec["task"], rec["answer"], question=rec.get("question")
+                )
+                if not x_ids:
+                    continue
+                chunks = list(iter_sample_chunks(x_ids, y_ids, chunk_size))
+                if any(hl for _, _, hl in chunks):
+                    batch_seqs.append(chunks)
+            if not batch_seqs:
+                continue
+
+            cur_B = len(batch_seqs)
+            max_n_chunks = max(len(c) for c in batch_seqs)
+            mem_states = model.init_memory_states(cur_B, device)
+            active_loss_chunks = sum(
+                1 for ci in range(max_n_chunks)
+                if any(ci < len(seq) and seq[ci][2] for seq in batch_seqs)
             )
-            if not x_ids:
+            if active_loss_chunks == 0:
                 continue
 
-            # Reset recurrent memory ONLY at the boundary of a new SFT sample
-            mem_states = model.init_memory_states(1, device)
-            sample_loss_chunks = sum(1 for _, _, hl in iter_sample_chunks(x_ids, y_ids, chunk_size) if hl)
-            if sample_loss_chunks == 0:
-                continue
+            for ci in range(max_n_chunks):
+                max_len_c = max((len(seq[ci][0]) if ci < len(seq) else 1) for seq in batch_seqs)
+                x_mat = torch.zeros((cur_B, max_len_c), dtype=torch.long)
+                y_mat = torch.full((cur_B, max_len_c), -100, dtype=torch.long)
+                any_loss = False
+                for bi, seq in enumerate(batch_seqs):
+                    if ci < len(seq):
+                        cx, cy, hl = seq[ci]
+                        x_mat[bi, : len(cx)] = torch.tensor(cx, dtype=torch.long)
+                        if hl:
+                            y_mat[bi, : len(cy)] = torch.tensor(cy, dtype=torch.long)
+                            any_loss = True
+                        step_tokens += len(cx)
+                x_t = x_mat.to(device, non_blocking=True)
+                y_t = y_mat.to(device, non_blocking=True)
 
-            for cx, cy, has_loss in iter_sample_chunks(x_ids, y_ids, chunk_size):
-                x_t = torch.tensor([cx], dtype=torch.long, device=device)
-                y_t = torch.tensor([cy], dtype=torch.long, device=device)
-                step_tokens += len(cx)
-
-                if not has_loss:
-                    # Forward [DOC] prefix chunks without autograd graph to propagate FP32 memory cleanly
+                if not any_loss:
                     with torch.no_grad():
                         with torch.cuda.amp.autocast(enabled=use_amp, dtype=torch.float16):
                             _, _, mem_states = model(x_t, targets=None, memory_states=mem_states)
@@ -180,10 +214,10 @@ def train_sft(
                     bad_step = True
                     break
 
-                scaled = loss / float(grad_accum_steps * sample_loss_chunks)
+                scaled = loss / float(grad_accum_steps * active_loss_chunks)
                 scaler.scale(scaled).backward()
                 mem_states = detach_memory_states(mem_states)
-                step_loss_sum += float(loss.item()) / float(sample_loss_chunks)
+                step_loss_sum += float(loss.item()) / float(active_loss_chunks)
                 loss_chunks_count += 1
 
             if bad_step:
@@ -218,8 +252,8 @@ def train_sft(
 
         is_eval = (step % 50 == 0) or (step == total_steps)
         val_loss = val_ppl = None
-        if is_eval and VAL_BIN.exists() and smoke_steps is None:
-            vr = evaluate_perplexity(model, VAL_BIN, chunk_size=chunk_size, eval_chunks=16, device=device, use_amp=use_amp)
+        if is_eval and val_bin_path.exists() and smoke_steps is None:
+            vr = evaluate_perplexity(model, val_bin_path, chunk_size=chunk_size, eval_chunks=16, device=device, use_amp=use_amp)
             val_loss, val_ppl = vr["val_loss"], vr["val_ppl"]
 
         if step % 5 == 0 or step == 1 or step == total_steps:
@@ -275,14 +309,20 @@ def train_sft(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Stage 2 Answer-Only Loss-Masked SFT for BaselineHOPE / StructHOPE")
-    parser.add_argument("--arch", choices=["baseline_hope", "struct_hope"], default="struct_hope")
+    parser.add_argument("--arch", choices=["baseline_hope", "struct_hope", "struct_hope_stream"], default="struct_hope")
     parser.add_argument("--init_checkpoint", default="")
+    parser.add_argument("--tokenizer", default=str(TOK_PATH))
+    parser.add_argument("--val_bin", default=str(VAL_BIN))
+    parser.add_argument("--output_dir", default="")
+    parser.add_argument("--log_jsonl", default="")
     parser.add_argument("--sft_jsonl", default=str(DEFAULT_SFT_JSONL))
     parser.add_argument("--build_sft_only", action="store_true")
     parser.add_argument("--sft_tokens", type=int, default=6_000_000)
     parser.add_argument("--lr", type=float, default=5e-5)
     parser.add_argument("--min_lr", type=float, default=5e-6)
     parser.add_argument("--grad_accum", type=int, default=8)
+    parser.add_argument("--micro_batch", type=int, default=1)
+    parser.add_argument("--vram_fraction", type=float, default=0.90)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--vi_qa_dir", default=str(ROOT / "data" / "external_vi_qa"), help="Directory containing prepared UIT-ViQuAD2.0 + ViMQA files")
     parser.add_argument("--no_vi_qa", action="store_true", help="Exclude external UIT-ViQuAD2.0 + ViMQA when building SFT JSONL")
@@ -317,8 +357,8 @@ def main() -> int:
         raise SystemExit(f"Missing pretrained checkpoint: {init_ckpt}")
 
     is_smoke = args.smoke_steps > 0
-    out_dir = ROOT / "checkpoints" / f"{args.arch}_sft"
-    log_path = ROOT / "results" / (f"{args.arch}_sft_smoke_log.jsonl" if is_smoke else f"{args.arch}_sft_train_log.jsonl")
+    out_dir = Path(args.output_dir) if args.output_dir else (ROOT / "checkpoints" / f"{args.arch}_sft")
+    log_path = Path(args.log_jsonl) if args.log_jsonl else (ROOT / "results" / (f"{args.arch}_sft_smoke_log.jsonl" if is_smoke else f"{args.arch}_sft_train_log.jsonl"))
     if is_smoke and log_path.exists():
         log_path.unlink()
 
@@ -328,10 +368,14 @@ def main() -> int:
         sft_jsonl=sft_path,
         output_dir=out_dir,
         log_jsonl=log_path,
+        tokenizer_path=Path(args.tokenizer),
+        val_bin_path=Path(args.val_bin),
         target_tokens=args.sft_tokens,
         lr=args.lr,
         min_lr=args.min_lr,
         grad_accum_steps=args.grad_accum,
+        micro_batch_size=args.micro_batch,
+        vram_fraction=args.vram_fraction,
         seed=args.seed,
         smoke_steps=args.smoke_steps if is_smoke else None,
         resume=args.resume,

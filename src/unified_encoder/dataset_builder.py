@@ -2147,32 +2147,33 @@ def load_benchmark_exclusion_index(repo_root: Path = REPO_ROOT) -> Dict[str, Any
             for para in re.split(r"\n\s*\n", txt):
                 _add_passage(para)
 
-    # 1b. tests/benchmarks/grounded_v7_benchmark.json (strict Zero-Leakage against Grounded-v7)
-    p1b = repo_root / "tests" / "benchmarks" / "grounded_v7_benchmark.json"
-    if p1b.is_file():
-        sources_scanned.append(str(p1b.relative_to(repo_root)).replace("\\", "/"))
-        gv7 = json.loads(p1b.read_text(encoding="utf-8"))
-        for qrow in gv7.get("items") or []:
-            q = _norm_key(qrow.get("query") or "")
-            if q:
-                questions.add(q)
-            for did in qrow.get("gold_doc_ids") or []:
-                nd = _norm_key(str(did))
-                if nd:
-                    doc_ids.add(nd)
-        for doc in gv7.get("documents") or []:
-            if doc.get("doc_id"):
-                doc_ids.add(_norm_key(str(doc["doc_id"])))
-            if doc.get("name"):
-                _add_title(str(doc["name"]))
-                _add_title(Path(str(doc["name"])).stem)
-            dtxt = str(doc.get("text") or "")
-            for raw_ln in dtxt.splitlines():
-                s = raw_ln.strip()
-                if s.startswith("#"):
-                    _add_title(s.lstrip("#").strip())
-            for para in re.split(r"\n\s*\n", dtxt):
-                _add_passage(para)
+    # 1b-1c. tests/benchmarks/grounded_v7_benchmark.json & grounded_v8_benchmark.json (strict Zero-Leakage)
+    for bench_fname in ("grounded_v7_benchmark.json", "grounded_v8_benchmark.json"):
+        p_gv = repo_root / "tests" / "benchmarks" / bench_fname
+        if p_gv.is_file():
+            sources_scanned.append(str(p_gv.relative_to(repo_root)).replace("\\", "/"))
+            gv_obj = json.loads(p_gv.read_text(encoding="utf-8"))
+            for qrow in gv_obj.get("items") or []:
+                q = _norm_key(qrow.get("query") or "")
+                if q:
+                    questions.add(q)
+                for did in qrow.get("gold_doc_ids") or []:
+                    nd = _norm_key(str(did))
+                    if nd:
+                        doc_ids.add(nd)
+            for doc in gv_obj.get("documents") or []:
+                if doc.get("doc_id"):
+                    doc_ids.add(_norm_key(str(doc["doc_id"])))
+                if doc.get("name"):
+                    _add_title(str(doc["name"]))
+                    _add_title(Path(str(doc["name"])).stem)
+                dtxt = str(doc.get("text") or "")
+                for raw_ln in dtxt.splitlines():
+                    s = raw_ln.strip()
+                    if s.startswith("#"):
+                        _add_title(s.lstrip("#").strip())
+                for para in re.split(r"\n\s*\n", dtxt):
+                    _add_passage(para)
 
     # 2. data/vn_sacms_eval_benchmark.json
     p2 = repo_root / "data" / "vn_sacms_eval_benchmark.json"

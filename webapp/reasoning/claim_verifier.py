@@ -14,6 +14,7 @@ Solves the 16.67% Binary Accuracy root cause by:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -36,8 +37,14 @@ class ClaimVerificationResult:
     abstain_missing_entity: bool = False
     missing_entities: List[str] = field(default_factory=list)
     head6_attempted: bool = False
+    head6_raw_label: str = ""
+    head6_raw_conf: float = 0.0
     head6_raw_probs: Dict[str, float] = field(default_factory=dict)
-    head6_influenced: bool = False
+    head6_decided: bool = False
+    head6_corroborated: bool = False
+    head6_influenced: bool = False  # Strictly True ONLY when Head 6 causally decided the verdict
+    comparison_winner: str = ""
+    final_origin: str = ""
     executor_used: str = ""
 
 
@@ -46,22 +53,65 @@ _NUM_UNIT_RE = re.compile(
     r"(\d+(?:[.,]\d+)?)\s*(%|mb|gb|tb|ms|s|w|kw|mmhg|tín\s*chỉ|tin\s*chi|tỷ\s*đồng|ty\s*dong|triệu\s*đồng|trieu\s*dong|năm|nam|yêu\s*cầu|yeu\s*cau|million|parameters|điểm|diem)?",
     re.IGNORECASE,
 )
-_EN_NEG_RE = re.compile(r"\b(not|never|no|without|cannot|can't|doesn't|don't|didn't|does not|do not|did not|fails to|lacks)\b", re.IGNORECASE)
-_VI_NEG_RE = re.compile(r"\b(khong duoc|khong ho tro|khong ghi nhan|khong co|khong the|chua|cam|tranh phoi hop)\b", re.IGNORECASE)
+_EN_NEG_RE = re.compile(
+    r"\b(?:not|never|no\s+(?:flammable|liquid|external|cloud|manual|wired|third-party|commercial|paid|longer|need)|"
+    r"free\s+of|without|cannot|can't|doesn't|don't|didn't|does\s+not|do\s+not|did\s+not|is\s+not|are\s+not|"
+    r"fails\s+to|lacks|eliminates|excludes|prohibits|zero\s+flammable)\b",
+    re.IGNORECASE,
+)
+_VI_NEG_RE = re.compile(
+    r"\b(?:khong(?!\s+(?:gian|khi|day|nguoi\s+lai|chi|nhung|ngung|doi))|chua|nghiem\s+cam|cam|mien\s+tru|tranh)\b",
+    re.IGNORECASE,
+)
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:;\s*|,\s*(?:and|but|while|whereas|yet|nhưng|tuy nhiên|còn|trong khi)\b|\s+(?:but|whereas|while|tuy nhiên|nhưng|song)\s+|\s+and\s+(?=(?:does\s+not|do\s+not|did\s+not|is\s+not|are\s+not|cannot|can't|never|not|lacks|fails\s+to|has\s+no)\b)|\s+và\s+(?=(?:không|chưa|cấm)\b))",
+    re.IGNORECASE,
+)
 
-_CITY_LEVEL_RE = re.compile(r"\b(prefecture-level|county-level|sub-provincial|provincial-level|municipality)\b", re.IGNORECASE)
-_NATIONALITY_MAP = {
-    "american": "united states",
-    "u.s.": "united states",
-    "usa": "united states",
-    "united states": "united states",
-    "english": "united kingdom",
-    "british": "united kingdom",
-    "united kingdom": "united kingdom",
-    "peruvian": "peru",
-    "chinese": "china",
-    "vietnamese": "vietnam",
-}
+
+def _split_atomic_clauses(sent: str) -> List[str]:
+    parts = [p.strip(" ,;.") for p in _CLAUSE_SPLIT_RE.split(sent or "") if p and len(p.strip(" ,;.")) >= 4]
+    return parts or ([sent.strip()] if (sent or "").strip() else [])
+
+
+def _select_predicate_clause(query_pred_folded: str, sent_text: str) -> str:
+    """
+    Selects the atomic clause inside `sent_text` that actually expresses the queried predicate,
+    preventing a negated sibling clause (e.g. 'requires CUDA 12.1 and does not support CPU-only')
+    from falsely flipping an affirmative predicate ('Does X require CUDA 12.1?') to NO.
+    Weights later/predicate-specific query tokens higher than leading subject tokens so shared
+    subject names in Clause 0 never outweigh the actual queried attribute in Clause 1.
+    """
+    clauses = _split_atomic_clauses(sent_text)
+    if len(clauses) <= 1:
+        return sent_text
+    q_seq = [w for w in re.findall(r"[a-z0-9]+", query_pred_folded) if (len(w) >= 2 or w.isdigit())]
+    q_toks = content_tokens(query_pred_folded)
+    if not q_toks:
+        return sent_text
+    # Positional weight: predicate tokens in the latter half of the query carry 2.2x weight vs leading subject
+    n_q = max(1, len(q_seq))
+    pos_weight: Dict[str, float] = {}
+    for idx, w in enumerate(q_seq):
+        if w not in q_toks:
+            continue
+        w_pos = 1.0 + 1.4 * (idx / max(1, n_q - 1))
+        pos_weight[w] = max(pos_weight.get(w, 0.0), w_pos)
+
+    clause_toks = [content_tokens(cl) for cl in clauses]
+    best_cl = sent_text
+    best_score = -1.0
+    for cl, ctoks in zip(clauses, clause_toks):
+        # Clause-distinctive tokens (appear in only 1 clause) get 1.6x boost
+        sc = 0.0
+        for w in q_toks & ctoks:
+            df = sum(1 for other in clause_toks if w in other)
+            distinct_mult = 1.6 if df == 1 else 0.7
+            sc += pos_weight.get(w, 1.0) * distinct_mult
+        if sc > best_score:
+            best_score = sc
+            best_cl = cl
+    return best_cl if best_score > 0.0 else sent_text
 
 
 def _localized_sentences(entity: str, chain: Sequence[SentenceEvidence], pool: Sequence[SentenceEvidence]) -> List[SentenceEvidence]:
@@ -138,49 +188,22 @@ def _extract_typed_number(sent: str, query_folded: str) -> Optional[Tuple[float,
 def _check_predicate_support_on_sentence(
     predicate_folded: str,
     sent_text: str,
+    raw_predicate: str = "",
 ) -> Tuple[str, str]:
     """
-    Deterministic localized claim check returning `(status, reason)` where status in
-    `{"SUPPORT", "REFUTE", "UNKNOWN"}`.
-    Only asserts SUPPORT/REFUTE when unambiguous textual/typed evidence exists.
+    Domain-agnostic symbolic check returning `(status, reason)` in `{"SUPPORT", "REFUTE", "UNKNOWN"}`.
+    Restricted strictly to:
+      1) Universal typed numeric/unit equality & mismatch,
+      2) Universal prepositional proper-noun location/affiliation check (`located in X` / `ở tại X`,
+         zero hardcoded gazetteers!).
+    Open semantic/categorical predicates are left to Head 6 (`PolarityHead`).
     """
     s_fold = fold_vi(sent_text)
     if not predicate_folded or not s_fold:
         return "UNKNOWN", ""
 
-    # 1. Country / Nationality / US State / Province check (specific sub-regions BEFORE countries!)
-    state_targets = [
-        ("michigan", ("michigan",)),
-        ("nevada", ("nevada",)),
-        ("washington", ("washington",)),
-        ("illinois", ("illinois",)),
-        ("nebraska", ("nebraska",)),
-        ("pennsylvania", ("pennsylvania",)),
-        ("liaoning", ("liaoning",)),
-        ("fujian", ("fujian",)),
-        ("da nang", ("da nang",)),
-    ]
-    country_targets = [
-        ("united states", ("united states", "american", "u.s.", "usa")),
-        ("united kingdom", ("united kingdom", "english", "british")),
-        ("peru", ("peru", "peruvian")),
-        ("china", ("china", "chinese")),
-        ("vietnam", ("vietnam", "vietnamese")),
-    ]
-    for group in (state_targets, country_targets):
-        for canonical, aliases in group:
-            if any(re.search(rf"\b{re.escape(a)}\b", predicate_folded) for a in aliases):
-                if any(re.search(rf"\b{re.escape(a)}\b", s_fold) for a in aliases):
-                    return "SUPPORT", f"Khớp địa danh/quốc tịch `{canonical}`"
-                other_locs = [
-                    c for c, als in group
-                    if c != canonical and any(re.search(rf"\b{re.escape(a)}\b", s_fold) for a in als)
-                ]
-                if other_locs:
-                    return "REFUTE", f"Tài liệu ghi `{other_locs[0]}` thay vì `{canonical}`"
-
-    # 2. Numeric duration/threshold in predicate (e.g. "thời gian đào tạo chuẩn là 4 năm" vs "4.5 năm")
-    pred_nums = re.findall(r"(\d+(?:[.,]\d+)?)\s*(nam|tin chi|%|ms|mb|gb|w|diem|mmhg)", predicate_folded)
+    # 1. Universal typed numeric/unit verification (e.g. "4 năm" vs "4.5 năm", "16 GB" vs "32 GB")
+    pred_nums = re.findall(r"(\d+(?:[.,]\d+)?)\s*(nam|tin chi|%|ms|mb|gb|tb|w|kw|diem|mmhg|ty dong|trieu dong)", predicate_folded)
     if pred_nums:
         val_p, unit_p = pred_nums[0]
         sent_nums = re.findall(rf"(\d+(?:[.,]\d+)?)\s*{re.escape(unit_p)}", s_fold)
@@ -190,12 +213,26 @@ def _check_predicate_support_on_sentence(
                 return "SUPPORT", f"Khớp giá trị `{val_p} {unit_p}`"
             return "REFUTE", f"Tài liệu ghi `{sent_nums[0]} {unit_p}` ≠ `{val_p} {unit_p}`"
 
-    # 3. Category/class match (e.g. "plant genera", "genus")
-    if "plant genera" in predicate_folded or "genus" in predicate_folded:
-        if "plant genera" in s_fold or ("genus" in s_fold and "plant" in s_fold):
-            return "SUPPORT", "Khớp phân loại `plant genera`"
-        if "common name" in s_fold:
-            return "REFUTE", "Tài liệu ghi là `common name`, không phải `genus`"
+    # 2. Universal prepositional proper-noun location check (zero hardcoded place names!)
+    src_pred = raw_predicate or predicate_folded
+    m_loc_q = re.search(
+        r"\b(?:located\s+(?:in|at|near)|based\s+in|born\s+in|in\s+the\s+state\s+of|in\s+the\s+province\s+of|nằm\s+(?:ở|tại)|đặt\s+(?:ở|tại)|thuộc\s+(?:tỉnh|thành\s+phố|bang))\s+([A-ZÀ-Ỹ][A-Za-zÀ-ỹ\s\-]{1,40})",
+        src_pred,
+    )
+    if m_loc_q:
+        target_loc = m_loc_q.group(1).strip(" ?.,;:\"'")
+        target_loc_f = fold_vi(target_loc)
+        if target_loc_f and len(target_loc_f) >= 3:
+            if re.search(rf"\b{re.escape(target_loc_f)}\b", s_fold):
+                return "SUPPORT", f"Khớp địa điểm `{target_loc}`"
+            # Only refute when sentence explicitly states a different location with the same locative relation
+            m_loc_s = re.search(
+                r"\b(?:located\s+(?:in|at|near)|based\s+in|born\s+in|nằm\s+(?:ở|tại)|đặt\s+(?:ở|tại)|thuộc\s+(?:tỉnh|thành\s+phố|bang))\s+([A-ZÀ-Ỹ][A-Za-zÀ-ỹ0-9,\s\-]{2,60})",
+                sent_text,
+            )
+            if m_loc_s:
+                found_loc = m_loc_s.group(1).strip(" .;,")
+                return "REFUTE", f"Tài liệu ghi `{found_loc}` thay vì `{target_loc}`"
 
     return "UNKNOWN", ""
 
@@ -206,6 +243,7 @@ def verify_and_execute_claims(
     pool: Sequence[SentenceEvidence],
     *,
     head6_rt: Any = None,
+    head7_rt: Any = None,
     use_relation_executor: bool = True,
 ) -> ClaimVerificationResult:
     """
@@ -254,18 +292,18 @@ def verify_and_execute_claims(
             res.executor_used = "missing_entity_abstention"
             return res
 
-        # --- Case 1: Same-attribute comparison ("Are Yingkou and Fuding the same level of city?") ---
+        # --- Case 1: Generic Same-Attribute Comparison (domain-agnostic hyphenated-modifier match, e.g. X-level vs Y-level) ---
         if use_relation_executor and plan.comparison_op == "same" and sents_a and sents_b:
-            m_a = _CITY_LEVEL_RE.search(sents_a[0].text)
-            m_b = _CITY_LEVEL_RE.search(sents_b[0].text)
+            m_a = re.search(r"\b([a-z]+-(?:level|class|tier|grade|type))\b", fold_vi(sents_a[0].text))
+            m_b = re.search(r"\b([a-z]+-(?:level|class|tier|grade|type))\b", fold_vi(sents_b[0].text))
             if m_a and m_b:
-                va, vb = m_a.group(1).lower(), m_b.group(1).lower()
+                va, vb = m_a.group(1), m_b.group(1)
                 is_same = va == vb
                 verdict = "YES" if is_same else "NO"
                 if plan.is_vi:
                     lead = f"**{'Có' if is_same else 'Không'}.** {ent_a} thuộc `{va}` `[{sents_a[0].citation_index}]`, trong khi {ent_b} thuộc `{vb}` `[{sents_b[0].citation_index}]`."
                 else:
-                    lead = f"**{'Yes' if is_same else 'No'}.** {ent_a} is a `{va}` city `[{sents_a[0].citation_index}]`, whereas {ent_b} is a `{vb}` city `[{sents_b[0].citation_index}]`."
+                    lead = f"**{'Yes' if is_same else 'No'}.** {ent_a} is `{va}` `[{sents_a[0].citation_index}]`, whereas {ent_b} is `{vb}` `[{sents_b[0].citation_index}]`."
                 return ClaimVerificationResult(
                     handled=True,
                     verdict=verdict,
@@ -275,6 +313,7 @@ def verify_and_execute_claims(
                         {"entity": ent_a, "value": va, "sentence_id": sents_a[0].sentence_id},
                         {"entity": ent_b, "value": vb, "sentence_id": sents_b[0].sentence_id},
                     ],
+                    final_origin="typed_executor",
                     executor_used="typed_category_compare",
                 )
 
@@ -299,6 +338,7 @@ def verify_and_execute_claims(
                             verdict=verdict,
                             lead_answer=lead,
                             derivation=f"typed_year_compare: {ent_a}={ya}, {ent_b}={yb}, op={plan.comparison_op}",
+                            comparison_winner=winner,
                             executor_used="typed_year_compare",
                         )
                     else:
@@ -311,6 +351,7 @@ def verify_and_execute_claims(
                             verdict="",
                             lead_answer=lead,
                             derivation=f"typed_year_compare: {ent_a}={ya}, {ent_b}={yb}, winner={winner}",
+                            comparison_winner=winner,
                             executor_used="typed_year_compare",
                         )
             else:
@@ -334,6 +375,7 @@ def verify_and_execute_claims(
                             verdict=verdict,
                             lead_answer=lead,
                             derivation=f"typed_number_compare: {ent_a}={va}, {ent_b}={vb}, op={plan.comparison_op}",
+                            comparison_winner=winner,
                             executor_used="typed_number_compare",
                         )
                     else:
@@ -347,19 +389,25 @@ def verify_and_execute_claims(
                             verdict="",
                             lead_answer=lead,
                             derivation=f"typed_number_compare: {ent_a}={va}, {ent_b}={vb}, winner={winner}",
+                            comparison_winner=winner,
                             executor_used="typed_number_compare",
                         )
 
         # --- Case 3: Dual-Entity Conjunction ("Are A and B both <P>?" / "Cả A và B đều <P>?") ---
         if plan.is_conjunction_both and sents_a and sents_b:
             pred_f = fold_vi(plan.predicate or plan.query)
-            st_a, rsn_a = _check_predicate_support_on_sentence(pred_f, sents_a[0].text) if use_relation_executor else ("UNKNOWN", "")
-            st_b, rsn_b = _check_predicate_support_on_sentence(pred_f, sents_b[0].text) if use_relation_executor else ("UNKNOWN", "")
+            st_a, rsn_a = _check_predicate_support_on_sentence(pred_f, sents_a[0].text, plan.predicate or plan.query) if use_relation_executor else ("UNKNOWN", "")
+            st_b, rsn_b = _check_predicate_support_on_sentence(pred_f, sents_b[0].text, plan.predicate or plan.query) if use_relation_executor else ("UNKNOWN", "")
 
-            # Corroborate/resolve UNKNOWN sides using batched per-claim Head 6 (`PolarityHead`)
+            # Corroborate/resolve UNKNOWN sides using Head 6 v6 (Cross-Attn Clause NLI) or legacy Head 6
+            h6_env_on = os.environ.get("USE_HEAD6_POLARITY", "1").strip().lower() not in ("0", "false", "no", "off")
             h6_used = False
+            h6_decided = False
+            h6_origin = "head6_neural"
             h6_probs_last: Dict[str, float] = {}
-            if head6_rt is not None and (st_a == "UNKNOWN" or st_b == "UNKNOWN"):
+            h6_lbl_last = ""
+            h6_conf_last = 0.0
+            if h6_env_on and (head7_rt is not None or head6_rt is not None) and (st_a == "UNKNOWN" or st_b == "UNKNOWN"):
                 claim_pairs: List[Tuple[str, str]] = []
                 claim_slots: List[int] = []
                 if st_a == "UNKNOWN":
@@ -369,17 +417,29 @@ def verify_and_execute_claims(
                     claim_pairs.append((f"{ent_b} {plan.predicate}".strip(), sents_b[0].text))
                     claim_slots.append(1)
                 try:
-                    pol_list = (
-                        head6_rt.predict_polarity_batch(claim_pairs)
-                        if hasattr(head6_rt, "predict_polarity_batch")
-                        else [head6_rt.predict_polarity(q_c, ev_c) for q_c, ev_c in claim_pairs]
-                    )
-                    h6_used = True
-                    th = float(getattr(getattr(head6_rt, "heads", None), "polarity_threshold", 0.55) or 0.55)
+                    pol_list: List[Tuple[str, float, Dict[str, float]]] = []
+                    if head7_rt is not None and hasattr(head7_rt, "verify_and_extract_batch"):
+                        for q_c, ev_c in claim_pairs:
+                            v8_out = head7_rt.verify_and_extract_batch(q_c, [ev_c], run_span=False, run_nli=True)
+                            nli_d = (v8_out[0].get("nli") or {}) if v8_out else {}
+                            pol_list.append((str(nli_d.get("label") or "NEUTRAL"), float(nli_d.get("confidence") or 0.0), dict(nli_d.get("probs") or {})))
+                        h6_origin = "head6_v6_neural"
+                    elif head6_rt is not None:
+                        pol_list = (
+                            head6_rt.predict_polarity_batch(claim_pairs)
+                            if hasattr(head6_rt, "predict_polarity_batch")
+                            else [head6_rt.predict_polarity(q_c, ev_c) for q_c, ev_c in claim_pairs]
+                        )
+                    h6_used = bool(pol_list)
+                    th = 0.52 if h6_origin == "head6_v6_neural" else float(getattr(getattr(head6_rt, "heads", None), "polarity_threshold", 0.55) or 0.55)
                     for slot, (lbl, conf, probs) in zip(claim_slots, pol_list):
                         h6_probs_last = probs
+                        h6_lbl_last = str(lbl)
+                        h6_conf_last = float(conf)
                         if float(conf) >= th:
                             mapped = "SUPPORT" if lbl == "YES" else ("REFUTE" if lbl == "NO" else "UNKNOWN")
+                            if mapped != "UNKNOWN":
+                                h6_decided = True
                             if slot == 0:
                                 st_a, rsn_a = mapped, f"Head 6 ({lbl} {conf:.2f})"
                             else:
@@ -411,48 +471,70 @@ def verify_and_execute_claims(
                         {"entity": ent_b, "status": st_b, "reason": rsn_b, "sentence_id": sents_b[0].sentence_id},
                     ],
                     head6_attempted=h6_used,
+                    head6_raw_label=h6_lbl_last,
+                    head6_raw_conf=round(h6_conf_last, 4),
                     head6_raw_probs=h6_probs_last,
-                    head6_influenced=h6_used,
+                    head6_decided=h6_decided,
+                    head6_corroborated=False,
+                    head6_influenced=h6_decided,
+                    final_origin="head6_neural" if h6_decided else "typed_executor",
                     executor_used="3state_conjunction",
                 )
 
-    # --- Case 4: Single-Entity Binary Question (Per-Sentence Head 6 + Explicit Negation Polarity Alignment) ---
+    # --- Case 4: Single-Entity Binary Question (Atomic Clause Scoping + Head 6 Verification) ---
     if plan.answer_type == "binary" and chain:
         top_sent = chain[0]
-        ev_focus = " ".join(s.text for s in chain[:2])
         q_fold = plan.folded
-        ev_fold = fold_vi(top_sent.text)
-
-        # Check explicit negation alignment FIRST on the top grounded sentence
-        q_has_neg = bool(re.search(r"\b(without|khong duoc|chua|never)\b", q_fold))
         # Distinguish Vietnamese yes/no question marker "... không?" from negation inside predicate
         q_pred_only = re.sub(r"\b(?:dung|phai)?\s*khong\s*\??$", "", q_fold).strip()
         q_has_neg = bool(re.search(r"\b(without|never|not|khong duoc|khong ho tro)\b", q_pred_only))
 
-        ev_has_neg = bool(_EN_NEG_RE.search(top_sent.text)) or bool(_VI_NEG_RE.search(ev_fold))
+        # Select the atomic clause matching the queried predicate (prevents mixed-clause false NO!)
+        target_clause = _select_predicate_clause(q_pred_only, top_sent.text)
+        ev_focus = target_clause if len(target_clause) >= 16 else " ".join(s.text for s in chain[:2])
+        ev_fold = fold_vi(target_clause)
+        ev_has_neg = bool(_EN_NEG_RE.search(target_clause)) or bool(_VI_NEG_RE.search(ev_fold))
 
-        # Run Head 6 on focused evidence (1–2 top sentences, NOT 4 concatenated truncated chunks)
+        # Run Head 6 v6 (Cross-Attn Clause NLI) or legacy Head 6 on focused predicate clause
+        h6_env_on = os.environ.get("USE_HEAD6_POLARITY", "1").strip().lower() not in ("0", "false", "no", "off")
         h6_label, h6_conf, h6_probs = "NEUTRAL", 0.0, {}
         h6_attempted = False
-        if head6_rt is not None and hasattr(head6_rt, "predict_polarity"):
+        h6_origin = "head6_neural"
+        if h6_env_on and head7_rt is not None and hasattr(head7_rt, "verify_and_extract_batch"):
+            try:
+                v8_nli = head7_rt.verify_and_extract_batch(plan.query, [ev_focus], run_span=False, run_nli=True)
+                if v8_nli and v8_nli[0].get("nli"):
+                    nd = v8_nli[0]["nli"]
+                    h6_label = str(nd.get("label") or "NEUTRAL")
+                    h6_conf = float(nd.get("confidence") or 0.0)
+                    h6_probs = dict(nd.get("probs") or {})
+                    h6_attempted = True
+                    h6_origin = "head6_v6_neural"
+            except Exception:
+                pass
+        elif h6_env_on and head6_rt is not None and hasattr(head6_rt, "predict_polarity"):
             try:
                 h6_label, h6_conf, h6_probs = head6_rt.predict_polarity(plan.query, ev_focus)
                 h6_attempted = True
             except Exception:
                 pass
 
-        # Deterministic negation-alignment verification (when query tokens strongly match the top sentence!)
+        # Deterministic clause-scoped verification (numeric contradiction + scoped negation alignment)
         q_toks = content_tokens(q_pred_only)
-        s_toks = content_tokens(top_sent.text)
-        tok_cov = len(q_toks & s_toks) / max(1, len(q_toks))
+        s_toks = content_tokens(target_clause)
+        full_s_toks = content_tokens(top_sent.text)
+        tok_cov = len(q_toks & full_s_toks) / max(1, len(q_toks))
+        clause_cov = len(q_toks & s_toks) / max(1, len(q_toks))
 
         final_verdict = ""
         exec_name = ""
-        h6_inf = False
+        h6_decided = False
+        h6_corroborated = False
+        final_origin = ""
 
-        if use_relation_executor and tok_cov >= 0.45:
+        if use_relation_executor and (tok_cov >= 0.42 or clause_cov >= 0.38):
             q_typed_nums = re.findall(
-                r"(\d+(?:[.,]\d+)?)\s*(%|gb|mb|tb|ms|w|kw|mmhg|nam|tin chi|diem|ty dong|trieu dong|ielts)?",
+                r"(\d+(?:[.,]\d+)?)\s*(%|gb|mb|tb|ms|w|kw|mmhg|nam|tin chi|diem|ty dong|trieu dong)?",
                 q_pred_only,
             )
             num_contradiction = False
@@ -478,24 +560,31 @@ def verify_and_execute_claims(
             if num_contradiction:
                 final_verdict = "NO"
                 exec_name = "numeric_contradiction_refute"
+                final_origin = "typed_executor"
             elif ev_has_neg and not q_has_neg:
                 final_verdict = "NO"
-                exec_name = "negation_refute"
+                exec_name = "clause_negation_refute"
+                final_origin = "typed_executor"
             elif ev_has_neg and q_has_neg:
                 final_verdict = "YES"
-                exec_name = "negation_aligned_yes"
+                exec_name = "clause_negation_aligned_yes"
+                final_origin = "typed_executor"
             elif not ev_has_neg and not q_has_neg and tok_cov >= 0.55:
                 final_verdict = "YES"
-                exec_name = "entailment_overlap_yes"
+                exec_name = "clause_entailment_overlap_yes"
+                final_origin = "typed_executor"
 
-        # Let calibrated Head 6 decide whenever deterministic check is undecided OR corroborates
-        th = float(getattr(getattr(head6_rt, "heads", None), "polarity_threshold", 0.55) or 0.55) if head6_rt else 0.55
+        # Strictly separate causal Head 6 decision vs passive corroboration (zero credit inflation!)
+        th = 0.52 if h6_origin == "head6_v6_neural" else (
+            float(getattr(getattr(head6_rt, "heads", None), "polarity_threshold", 0.55) or 0.55) if head6_rt else 0.55
+        )
         if not final_verdict and h6_attempted and h6_label in ("YES", "NO") and float(h6_conf) >= th:
             final_verdict = h6_label
-            h6_inf = True
-            exec_name = "head6_neural"
+            h6_decided = True
+            exec_name = h6_origin
+            final_origin = h6_origin
         elif final_verdict and h6_attempted and h6_label == final_verdict:
-            h6_inf = True
+            h6_corroborated = True
 
         if final_verdict in ("YES", "NO"):
             prefix = ("**Có.** " if final_verdict == "YES" else "**Không.** ") if plan.is_vi else ("**Yes.** " if final_verdict == "YES" else "**No.** ")
@@ -506,8 +595,13 @@ def verify_and_execute_claims(
                 derivation=f"single_binary ({exec_name}, tok_cov={tok_cov:.2f}, h6={h6_label}:{h6_conf:.2f})",
                 claims=[{"entity": plan.query[:60], "status": "SUPPORT" if final_verdict == "YES" else "REFUTE", "sentence_id": top_sent.sentence_id}],
                 head6_attempted=h6_attempted,
+                head6_raw_label=str(h6_label),
+                head6_raw_conf=round(float(h6_conf), 4),
                 head6_raw_probs=h6_probs,
-                head6_influenced=h6_inf,
+                head6_decided=h6_decided,
+                head6_corroborated=h6_corroborated,
+                head6_influenced=h6_decided,
+                final_origin=final_origin,
                 executor_used=exec_name,
             )
 

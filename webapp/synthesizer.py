@@ -73,6 +73,20 @@ def _get_head6_runtime() -> Any:
     return None
 
 
+def _get_head7_runtime() -> Any:
+    raw = os.environ.get("USE_HEAD7_TOKEN_INTERACTION", "1").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return None
+    try:
+        from src.unified_encoder.token_interaction_runtime import TokenInteractionRuntime
+
+        if TokenInteractionRuntime.is_enabled():
+            return TokenInteractionRuntime.get_instance()
+    except Exception:
+        return None
+    return None
+
+
 _EN_YESNO_START_RE = re.compile(
     r"^\s*(?:are|were|is|was|do|does|did|have|has|had|can|could|will|would|should)\b",
     re.IGNORECASE,
@@ -217,12 +231,14 @@ def _apply_v7_reasoning_and_finish(
     is_overview_any: bool,
     is_compare: bool,
     fallback_span_source: str,
+    resolved_bridges: Optional[List[str]] = None,
+    fact_graph: Any = None,
+    force_table: bool = False,
 ) -> SynthesisResult:
     """
-    Shared v7.0 Grounded Reasoning & Lead Answer finalizer.
-    Runs Evidence Fusion + Per-Entity Claim Verifier (Head 6 + Typed Executor) +
-    Upstream Batch Head 5 Lead Answer BEFORE final formatting, falling back cleanly
-    to legacy Head 5/6 when `USE_V7_EVIDENCE_FUSION=0` (for strict Ablation R0 vs R4).
+    Shared v7/v8 Grounded Reasoning & Lead Answer finalizer.
+    Runs Evidence Fusion + Per-Entity Claim Verifier (Head 6 v6 + Typed Executor) +
+    Upstream Batch Head 5 v2 Multi-Span Lead Answer + Grounded Comparison Table BEFORE formatting.
     """
     use_v7 = os.environ.get("USE_V7_EVIDENCE_FUSION", "1").strip().lower() not in ("0", "false", "no", "off")
     use_exec = os.environ.get("USE_V7_RELATION_EXECUTOR", "1").strip().lower() not in ("0", "false", "no", "off")
@@ -231,12 +247,15 @@ def _apply_v7_reasoning_and_finish(
         try:
             from webapp.reasoning.lead_answer import build_grounded_lead_answer
 
+            head7_rt = _get_head7_runtime()
             v7 = build_grounded_lead_answer(
                 query,
                 citations,
                 head3_rt=_get_head3_runtime(),
                 head5_rt=_get_head5_runtime(),
                 head6_rt=_get_head6_runtime(),
+                head7_rt=head7_rt,
+                resolved_bridges=resolved_bridges or (),
                 use_evidence_fusion=True,
                 use_relation_executor=use_exec,
                 is_overview=is_overview_any,
@@ -252,7 +271,7 @@ def _apply_v7_reasoning_and_finish(
                 )
                 return SynthesisResult(
                     answer=msg,
-                    engine_name="Struct-HOPE v7 Grounded Reasoner (Abstention)",
+                    engine_name="Struct-HOPE v8 Grounded Reasoner (Abstention)",
                     telemetry={
                         "v7_abstain_missing_entity": True,
                         "missing_entities": v7.missing_entities,
@@ -263,12 +282,21 @@ def _apply_v7_reasoning_and_finish(
                     },
                 )
 
+            # Grounded Attribute x Entity Comparison Table (NotebookLM structured synthesis)
+            planned_ents = list((v7.telemetry or {}).get("planned_entities") or [])
+            cmp_table = None
+            if fact_graph is not None and len(planned_ents) >= 2 and (force_table or v7.answer_type == "comparison" or is_compare):
+                is_vi_q = any(ord(ch) > 127 for ch in (query or ""))
+                cmp_table = fact_graph.build_comparison_table(planned_ents, is_vi=is_vi_q)
+
             final_ans = "\n\n".join(parts)
+            if cmp_table and cmp_table not in final_ans:
+                final_ans = f"{cmp_table}\n\n{final_ans}"
             if v7.lead_answer:
                 final_ans = f"{v7.lead_answer}\n\n{final_ans}"
             return SynthesisResult(
                 answer=final_ans,
-                engine_name="Struct-HOPE v7 Grounded Synthesizer",
+                engine_name="Struct-HOPE v8 Grounded Synthesizer" if head7_rt is not None else "Struct-HOPE v7 Grounded Synthesizer",
                 telemetry={
                     "extracted_span": v7.lead_span,
                     "span_confidence": float(v7.telemetry.get("head5_confidence") or 0.0),
@@ -278,6 +306,8 @@ def _apply_v7_reasoning_and_finish(
                     "lead_answer": v7.lead_answer,
                     "answer_type": v7.answer_type,
                     "verdict": v7.verdict,
+                    "comparison_winner": v7.comparison_winner,
+                    "head7_used": bool(head7_rt is not None),
                     "evidence_chain": v7.evidence_chain,
                     "highlight_target": v7.highlight_target,
                     "claims": v7.claims,
@@ -1016,7 +1046,11 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
 
         is_chapter_overview = bool((extra or {}).get("is_chapter_overview")) or bool(primary.get("is_section_exact"))
         detail_level = str((extra or {}).get("detail_level") or "detailed").strip().lower()
-        is_concise = detail_level == "concise"
+        depth_mode = str((extra or {}).get("depth_mode") or "").strip().lower()
+        is_concise = (detail_level == "concise") or (depth_mode == "simple")
+        force_table = bool((extra or {}).get("force_table"))
+        resolved_bridges = list((extra or {}).get("resolved_bridges") or [])
+        fact_graph = (extra or {}).get("fact_graph")
         contradictions = list((extra or {}).get("contradictions") or [])
 
         def _append_contradiction_block() -> None:
@@ -1248,6 +1282,9 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
                 is_overview_any=is_overview_any,
                 is_compare=is_compare,
                 fallback_span_source=exact_para or exact_cit.get("text", ""),
+                resolved_bridges=resolved_bridges,
+                fact_graph=fact_graph,
+                force_table=force_table,
             )
 
         lead_sents = _filter_unique(
@@ -1435,4 +1472,7 @@ class StructuredExtractiveSynthesizer(BaseSynthesizer):
             is_overview_any=is_overview_any,
             is_compare=is_compare,
             fallback_span_source=span_source,
+            resolved_bridges=resolved_bridges,
+            fact_graph=fact_graph,
+            force_table=force_table,
         )

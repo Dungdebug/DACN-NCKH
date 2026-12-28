@@ -1,0 +1,5361 @@
+{
+  "benchmark_id": "grounded_v8_blind_240",
+  "version": "8.0",
+  "sha256": "e7bbb6ff8c0a1f7d",
+  "doc_count": 16,
+  "family_count": 14,
+  "item_count": 240,
+  "bucket_counts": {
+    "paraphrase_semantic": 40,
+    "multihop_bridge": 40,
+    "atomic_clause_nli": 40,
+    "hard_oos": 35,
+    "multispan_compare": 35,
+    "multiturn_coref": 30,
+    "noaccent_crosslang": 20
+  },
+  "verbatim_verified": true,
+  "documents": [
+    {
+      "doc_id": "v8_doc_solar_2024",
+      "family": "solar_microgrid",
+      "lang": "vi",
+      "name": "Tai_lieu_Luoi_dien_Mat_troi_2024.md",
+      "text": "# Báo cáo Kỹ thuật Lưới điện Mặt trời Độc lập 2024\n\n## 1. Thông số Biến tần và Lưu trữ\nHệ thống lưới điện siêu nhỏ bản 2024 trang bị biến tần Helios-K1 đạt hiệu suất chuyển đổi 94.5% và công suất định mức 18 kW.\nCụm pin lưu trữ Lithium-Sắt-Phốt phát bản 2024 có dung lượng khả dụng 60 kWh và tuổi thọ thiết kế 4,000 chu kỳ sạc xả.\n\n## 2. Quy định Đấu nối và Bảo trì\nĐơn vị vận hành bắt buộc thực hiện kiểm định cách điện mỗi 6 tháng một lần và lưu nhật ký đo đạc nội bộ.\nBiến tần Helios-K1 hỗ trợ giám sát qua giao thức Modbus RTU và không hỗ trợ cập nhật phần mềm tự động từ xa qua Internet.\n"
+    },
+    {
+      "doc_id": "v8_doc_solar_2026",
+      "family": "solar_microgrid",
+      "lang": "vi",
+      "name": "Tai_lieu_Luoi_dien_Mat_troi_2026.md",
+      "text": "# Báo cáo Kỹ thuật Lưới điện Mặt trời Độc lập 2026\n\n## 1. Thông số Biến tần và Lưu trữ\nHệ thống lưới điện siêu nhỏ bản 2026 nâng cấp lên biến tần Helios-K2 đạt hiệu suất chuyển đổi 97.2% và công suất định mức 25 kW.\nCụm pin lưu trữ Lithium-Sắt-Phốt phát bản 2026 tăng dung lượng khả dụng lên 90 kWh và tuổi thọ thiết kế 6,200 chu kỳ sạc xả.\n\n## 2. Quy định Đấu nối và Bảo trì\nĐơn vị vận hành thực hiện kiểm định cách điện mỗi 12 tháng một lần nhờ cảm biến rò dòng liên tục tích hợp sẵn.\nBiến tần Helios-K2 hỗ trợ cả giao thức Modbus TCP lẫn ngắt mạch khẩn cấp tự động trong 15 ms, tuy nhiên không tích hợp bộ phát Wi-Fi công cộng.\n"
+    },
+    {
+      "doc_id": "v8_doc_maritime_port",
+      "family": "maritime_port",
+      "lang": "vi",
+      "name": "Van_hanh_Cang_Thong_minh_Cai_Mep.md",
+      "text": "# Hồ sơ Kỹ thuật Cảng Container Tự động Cái Mép\n\n## 1. Thiết bị Bốc xếp Cầu tàu\nCầu tàu số 4 sử dụng hệ thống cẩu giàn tự hành mã hiệu Titan-C4 có sức nâng tối đa 65 tấn và tầm với 22 hàng container.\nCầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container.\n\n## 2. Triển khai Tuyến Vận tải\nTuyến tàu trục Đông Á cập bến cố định tại Cầu tàu số 7 do đội điều độ Phương Đông phụ trách vận hành.\nKỹ sư trưởng phụ trách bảo trì cẩu Mariner-C7 là ông Trần Quốc Bảo, người từng thiết kế hệ thống chống lắc tại Cảng Hải Phòng năm 2019.\nHệ thống định vị cầu tàu dùng cảm biến LiDAR 3D chính xác 2 cm và không sử dụng vệ tinh thương mại trả phí để điều khiển tay gắp.\n"
+    },
+    {
+      "doc_id": "v8_doc_biotech_lab",
+      "family": "biotech_lab",
+      "lang": "vi",
+      "name": "Quy_trinh_Sinh_hoc_Phan_tu_Dong_Nam.md",
+      "text": "# Quy trình Chuẩn Phòng Thí nghiệm Sinh học Phân tử Đông Nam\n\n## 1. Bảo quản Mẫu và Thiết bị Khuếch đại\nMẫu RNA sau tách chiết phải được lưu trữ ngay trong tủ âm sâu CryoSafe-80 duy trì nhiệt độ ổn định -80 độ C.\nMáy khuếch đại nhiệt BioCycle-96 hoàn tất 40 chu kỳ PCR trong 52 phút với sai số nhiệt độ tối đa 0.2 độ C.\n\n## 2. An toàn Sinh học và Phân công\nTrưởng nhóm xét nghiệm gen tại Phòng Đông Nam là Tiến sĩ Lê Hoàng Mai, trụ sở làm việc đặt tại Khu Công nghệ cao Thủ Đức.\nDung dịch đệm Lyse-B tương thích hoàn toàn với cột lọc silica nhưng không được trộn chung với chất tẩy rửa chứa hypochlorite vì sinh khí độc.\n"
+    },
+    {
+      "doc_id": "v8_doc_rail_logistics",
+      "family": "rail_logistics",
+      "lang": "vi",
+      "name": "Ky_thuat_Duong_sat_Toc_do_cao.md",
+      "text": "# Đặc tả Kỹ thuật Tuyến Đường sắt Tốc độ cao Liên vùng\n\n## 1. Thông số Đoàn tàu\nĐoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn.\nĐoàn tàu hàng nhanh mẫu Vận-Tải F2 đạt vận tốc khai thác tối đa 160 km/h với tải trọng trục 22.5 tấn.\n\n## 2. Trung tâm Điều hành và Tín hiệu\nTuyến nhánh miền Trung ưu tiên vận hành đoàn tàu Sao-Việt S1 dưới sự kiểm soát của Trung tâm Điều độ Đà Nẵng.\nHệ thống tín hiệu sử dụng chuẩn ETCS cấp độ 3 truyền dữ liệu liên tục và không phụ thuộc đèn hiệu cơ khí ven đường ray.\nNhà cung cấp bộ hãm tái sinh cho mẫu Sao-Việt S1 là Tập đoàn Cơ khí Nam Á có nhà máy chính tại Đồng Nai.\n"
+    },
+    {
+      "doc_id": "v8_doc_fintech_sla",
+      "family": "fintech_sla",
+      "lang": "vi",
+      "name": "Chinh_sach_Thanh_toan_Ngan_hang_So.md",
+      "text": "# Thỏa thuận Mức Dịch vụ Thanh toán Ngân hàng Số FinCore\n\n## 1. Hạn mức Giao dịch và Thời gian Xử lý\nTài khoản định danh mức 2 có hạn mức chuyển khoản tối đa 500 triệu đồng mỗi ngày và thời gian quyết toán liên ngân hàng dưới 1.5 giây.\nTài khoản doanh nghiệp tiêu chuẩn có hạn mức chuyển khoản tối đa 5 tỷ đồng mỗi ngày với phí xác thực chữ ký số 0 đồng.\n\n## 2. Khôi phục Thảm họa và Quy tắc Rủi ro\nHệ thống thanh toán lõi cam kết mục tiêu điểm khôi phục dữ liệu RPO bằng 0 giây và mục tiêu thời gian khôi phục dịch vụ RTO tối đa 4 phút.\nCổng thanh toán FinCore bắt buộc xác thực sinh trắc học cho giao dịch trên 10 triệu đồng và không cho phép chuyển tiền quốc tế đối với tài khoản chưa xác minh hộ chiếu.\n"
+    },
+    {
+      "doc_id": "v8_doc_agritech_drone",
+      "family": "agritech_drone",
+      "lang": "vi",
+      "name": "He_thong_Drone_Nong_nghiep_DBSCL.md",
+      "text": "# Tài liệu Vận hành Thiết bị Bay Nông nghiệp Đồng bằng Sông Cửu Long\n\n## 1. Cấu hình Các Dòng Thiết bị Bay\nDòng máy bay không người lái Lúa-Xanh A40 mang tải trọng bình phun 40 kg và bay liên tục 14 phút mỗi lần sạc.\nDòng máy bay trinh sát Đồng-Bằng M10 mang camera đa phổ 24 MP, nặng 3.8 kg và bay liên tục 42 phút mỗi lần sạc.\n\n## 2. Quy chuẩn Thực địa và Hợp tác xã\nHợp tác xã Nông nghiệp An Giang triển khai đội bay Lúa-Xanh A40 để phun chế phẩm vi sinh trên 450 hecta lúa vụ Đông Xuân.\nTrạm bảo dưỡng khu vực của dòng Lúa-Xanh A40 đặt tại thành phố Cần Thơ do kỹ sư Võ Minh Khang phụ trách.\nThiết bị Lúa-Xanh A40 được phép hoạt động khi tốc độ gió dưới 8 m/s nhưng cấm cất cánh trong bán kính 5 km quanh sân bay dân dụng.\n"
+    },
+    {
+      "doc_id": "v8_doc_cyber_soc",
+      "family": "cyber_soc",
+      "lang": "vi",
+      "name": "Quy_trinh_Ung_cuu_Su_co_SOC.md",
+      "text": "# Sổ tay Ứng cứu Sự cố An ninh Mạng Trung tâm SOC\n\n## 1. Phân cấp Sự cố và Thời hạn Phản hồi\nSự cố mức Nghiêm trọng (P1) yêu cầu cô lập máy chủ bị xâm nhập trong vòng 15 phút và báo cáo ban lãnh đạo trong 30 phút.\nSự cố mức Cao (P2) yêu cầu hoàn tất phân tích nhật ký truy cập trong 2 giờ và vá lỗ hổng trong 24 giờ.\n\n## 2. Công cụ Phân tích và Lưu vết\nTrung tâm SOC sử dụng nền tảng SIEM nội bộ mã hiệu Sentinel-VN lưu trữ nhật ký thô tối thiểu 365 ngày theo quy định kiểm toán.\nTrưởng ca trực ứng cứu khẩn cấp P1 là chuyên gia Đặng Vũ Hưng, tốt nghiệp Đại học Bách Khoa Hà Nội năm 2016.\nNền tảng Sentinel-VN hỗ trợ phân tích gói tin mạng ngoại tuyến 100% và không gửi mẫu mã độc lên máy chủ đám mây bên ngoài.\n"
+    },
+    {
+      "doc_id": "v8_doc_en_quantum_cryo",
+      "family": "quantum_cryo",
+      "lang": "en",
+      "name": "Quantum_Cryogenic_Hardware_Report.md",
+      "text": "# Cryogenic Quantum Control Hardware Technical Report\n\n## 1. Dilution Refrigerator & Processor Specs\nQuantum processor QubitCore-72 operates at a base stage temperature of 12 mK and achieves a median coherence time of 185 microseconds.\nControl rack CryoPulse-M4 consumes 420 W of electrical power and drives up to 128 microwave readout channels simultaneously.\n\n## 2. Laboratory Integration\nThe Alpine Photonics Institute installed QubitCore-72 inside its low-vibration underground bunker in Zurich.\nChief hardware architect Dr. Hannah Lindholm led the thermal shielding redesign for QubitCore-72 in 2024.\nCryoPulse-M4 supports real-time FPGA syndrome decoding with 320 ns latency and does not require liquid nitrogen pre-cooling on the readout board.\n"
+    },
+    {
+      "doc_id": "v8_doc_en_satellite_leo",
+      "family": "satellite_leo",
+      "lang": "en",
+      "name": "LEO_Optical_Constellation_Spec.md",
+      "text": "# Low-Earth Orbit Optical Constellation Engineering Specification\n\n## 1. Orbital & Communication Parameters\nSpacecraft bus OrbitMesh-S3 flies at an orbital altitude of 540 km with a wet launch mass of 285 kg.\nIts laser inter-satellite link sustains 100 Gbps optical throughput across 2,500 km separation distances.\n\n## 2. Ground Segment & Mission Operations\nMission control for OrbitMesh-S3 is managed from the Nordic Telemetry Center located in Tromso, Norway.\nPropulsion engineer Kenji Takahashi designed the krypton Hall-effect thruster mounted on OrbitMesh-S3.\nOrbitMesh-S3 uses autonomous star trackers for attitude control and does not broadcast unencrypted telemetry downlinks.\n"
+    },
+    {
+      "doc_id": "v8_doc_en_ev_battery_2024",
+      "family": "ev_battery",
+      "lang": "en",
+      "name": "SolidState_EV_Battery_Rev_2024.md",
+      "text": "# Solid-State EV Battery Engineering Revision 2024\n\n## 1. Cell Energy & Charging Performance\nThe 2024 prototype cell VoltCell-S1 delivers a gravimetric energy density of 380 Wh/kg and charges from 10% to 80% in 18 minutes.\nBench durability testing of the 2024 VoltCell-S1 pack confirmed 1,200 full cycles before reaching 80% state of health.\n\n## 2. Thermal Safety & Manufacturing\nThe sulfide solid electrolyte maintains mechanical stability up to 160 degrees C and eliminates flammable liquid carbonate solvents.\nProduction pilot line Pilot-A in Stuttgart manufactures VoltCell-S1 pouches at 45 MWh annual capacity.\n"
+    },
+    {
+      "doc_id": "v8_doc_en_ev_battery_2026",
+      "family": "ev_battery",
+      "lang": "en",
+      "name": "SolidState_EV_Battery_Rev_2026.md",
+      "text": "# Solid-State EV Battery Engineering Revision 2026\n\n## 1. Cell Energy & Charging Performance\nThe 2026 production cell VoltCell-S2 increases gravimetric energy density to 465 Wh/kg and charges from 10% to 80% in 11 minutes.\nDurability validation of the 2026 VoltCell-S2 pack confirmed 2,100 full cycles before reaching 80% state of health.\n\n## 2. Thermal Safety & Manufacturing\nThe oxide-composite separator operates safely up to 210 degrees C and does not require external pressurized stack clamps.\nCommercial factory Giga-B in Munich manufactures VoltCell-S2 cells at 4.5 GWh annual capacity.\n"
+    },
+    {
+      "doc_id": "v8_doc_en_compiler_ir",
+      "family": "compiler_ir",
+      "lang": "en",
+      "name": "Embedded_Neural_Compiler_Benchmark.md",
+      "text": "# Embedded Neural Compiler Runtime Benchmark\n\n## 1. Compact Runtime Measurements\nRuntime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification.\nRuntime Kestrel-S occupies 88 MB of memory, runs inference in 9.2 ms, and reaches 81.3% accuracy on offline document classification.\nRuntime Tundra-L occupies 31 MB of memory, runs inference in 26.8 ms, and reaches 77.9% accuracy on offline document classification.\n\n## 2. Authorship & Deployment Constraints\nThe highest-accuracy runtime Zephyr-Q was authored by Dr. Clara Mendoza, who directs the TinySystems Research Group in Austin.\nKestrel-S accelerates INT8 matrix multiplication on ARM NEON and does not support dynamic control-flow graphs at compile time.\n"
+    },
+    {
+      "doc_id": "v8_doc_en_ocean_rov",
+      "family": "ocean_rov",
+      "lang": "en",
+      "name": "DeepSea_ROV_Fleet_Manual.md",
+      "text": "# Deep-Sea Autonomous ROV Fleet Technical Manual\n\n## 1. Vehicle Capabilities\nSubmersible Abyssal-6000 is rated for a maximum operating depth of 6,000 meters and carries a 400 kHz multibeam bathymetric sonar.\nSubmersible ReefScout-1500 is rated for a maximum operating depth of 1,500 meters and weighs 145 kg in air.\n\n## 2. Research Vessel Assignments\nOceanographic vessel RV Horizon deploys Abyssal-6000 during hydrothermal vent expeditions along the Mariana Trench.\nChief marine roboticist Dr. Samuel Okafor leads RV Horizon's sensor calibration crew from the Scripps Pier facility in San Diego.\nAbyssal-6000 transmits high-definition video through a fiber-optic tether and does not rely on acoustic modems for live video streaming.\n"
+    },
+    {
+      "doc_id": "v8_doc_en_climate_treaty",
+      "family": "climate_treaty",
+      "lang": "en",
+      "name": "Regional_Carbon_Grid_Protocol.md",
+      "text": "# Regional Carbon Accounting & Grid Compliance Protocol\n\n## 1. Emission Thresholds & Verification Cycles\nTier-1 industrial power plants must keep carbon intensity below 310 gCO2/kWh and complete independent audits every 12 months.\nTier-2 municipal heating utilities must keep carbon intensity below 420 gCO2/kWh and file quarterly fuel-mix disclosures.\n\n## 2. Enforcement & Exemptions\nCompliance verification is overseen by the Northern Energy Clearinghouse headquartered in Copenhagen.\nFacilities utilizing certified green hydrogen receive a 25% carbon-credit bonus, whereas emergency hospital backup generators are exempt from Tier-1 emission penalties.\n"
+    },
+    {
+      "doc_id": "v8_doc_uni_exchange",
+      "family": "uni_exchange",
+      "lang": "vi",
+      "name": "Chuong_trinh_Trao_doi_Quoc_te_2025.md",
+      "text": "# Hướng dẫn Chương trình Trao đổi Sinh viên Quốc tế 2025\n\n## 1. Tiêu chuẩn Xét tuyển và Trợ cấp\nỨng viên chương trình trao đổi học kỳ tại Nhật Bản cần điểm tích lũy GPA tối thiểu 3.30/4.00 và chứng chỉ ngoại ngữ đạt trình độ B2 trở lên.\nSinh viên trúng tuyển nhận khoản trợ cấp sinh hoạt 18 triệu đồng mỗi tháng trong tối đa 5 tháng học tập.\n\n## 2. Trường Đối tác và Điều kiện Ràng buộc\nTrường đối tác tiếp nhận ngành Kỹ thuật Máy tính là Viện Công nghệ Osaka do Giáo sư Sato Hiroshi làm điều phối viên học thuật.\nHồ sơ phải nộp trước ngày 15 tháng 4 hàng năm; sinh viên đang trong diện cảnh báo học vụ không được đăng ký tham gia chương trình trao đổi.\n"
+    }
+  ],
+  "items": [
+    {
+      "id": "V8_PR_01",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Công suất phát tối đa của thiết bị đổi nguồn bản 2024 là bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2024"
+      ],
+      "required_facts": [
+        "18 kW"
+      ],
+      "supporting_sentences": [
+        "Hệ thống lưới điện siêu nhỏ bản 2024 trang bị biến tần Helios-K1 đạt hiệu suất chuyển đổi 94.5% và công suất định mức 18 kW."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_02",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Bộ lưu điện bản 2026 chịu được bao nhiêu vòng nạp xả trong suốt vòng đời?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "6,200"
+      ],
+      "supporting_sentences": [
+        "Cụm pin lưu trữ Lithium-Sắt-Phốt phát bản 2026 tăng dung lượng khả dụng lên 90 kWh và tuổi thọ thiết kế 6,200 chu kỳ sạc xả."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_03",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Phải mất bao lâu thiết bị bảo vệ của Helios-K2 mới cắt điện khi có sự cố?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "15 ms"
+      ],
+      "supporting_sentences": [
+        "Biến tần Helios-K2 hỗ trợ cả giao thức Modbus TCP lẫn ngắt mạch khẩn cấp tự động trong 15 ms, tuy nhiên không tích hợp bộ phát Wi-Fi công cộng."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_04",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Khả năng nâng hàng nặng nhất của thiết bị cẩu đặt ở bến số 4 đạt mức nào?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "65 tấn"
+      ],
+      "supporting_sentences": [
+        "Cầu tàu số 4 sử dụng hệ thống cẩu giàn tự hành mã hiệu Titan-C4 có sức nâng tối đa 65 tấn và tầm với 22 hàng container."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_05",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Độ sai lệch định vị của cảm biến quét laser trên bến cảng là bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "2 cm"
+      ],
+      "supporting_sentences": [
+        "Hệ thống định vị cầu tàu dùng cảm biến LiDAR 3D chính xác 2 cm và không sử dụng vệ tinh thương mại trả phí để điều khiển tay gắp."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_06",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Vật liệu di truyền RNA sau khi chiết tách cần giữ lạnh ở mức nhiệt nào?",
+      "gold_doc_ids": [
+        "v8_doc_biotech_lab"
+      ],
+      "required_facts": [
+        "-80 độ C"
+      ],
+      "supporting_sentences": [
+        "Mẫu RNA sau tách chiết phải được lưu trữ ngay trong tủ âm sâu CryoSafe-80 duy trì nhiệt độ ổn định -80 độ C."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_07",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Một mẻ chạy 40 vòng nhân bản DNA trên BioCycle-96 tiêu tốn bao nhiêu thời gian?",
+      "gold_doc_ids": [
+        "v8_doc_biotech_lab"
+      ],
+      "required_facts": [
+        "52 phút"
+      ],
+      "supporting_sentences": [
+        "Máy khuếch đại nhiệt BioCycle-96 hoàn tất 40 chu kỳ PCR trong 52 phút với sai số nhiệt độ tối đa 0.2 độ C."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_08",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Tốc độ chạy nhanh nhất của tàu chở khách Sao-Việt S1 là bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "320 km/h"
+      ],
+      "supporting_sentences": [
+        "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_09",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Áp lực tối đa trên mỗi trục bánh của tàu chở hàng Vận-Tải F2 bằng bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "22.5 tấn"
+      ],
+      "supporting_sentences": [
+        "Đoàn tàu hàng nhanh mẫu Vận-Tải F2 đạt vận tốc khai thác tối đa 160 km/h với tải trọng trục 22.5 tấn."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_10",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Khách hàng cá nhân xác thực cấp 2 được chuyển tối đa bao nhiêu tiền trong một ngày?",
+      "gold_doc_ids": [
+        "v8_doc_fintech_sla"
+      ],
+      "required_facts": [
+        "500 triệu đồng"
+      ],
+      "supporting_sentences": [
+        "Tài khoản định danh mức 2 có hạn mức chuyển khoản tối đa 500 triệu đồng mỗi ngày và thời gian quyết toán liên ngân hàng dưới 1.5 giây."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_11",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Mức mất mát dữ liệu tối đa cho phép khi hệ thống FinCore gặp sự cố thảm họa là bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_fintech_sla"
+      ],
+      "required_facts": [
+        "0 giây"
+      ],
+      "supporting_sentences": [
+        "Hệ thống thanh toán lõi cam kết mục tiêu điểm khôi phục dữ liệu RPO bằng 0 giây và mục tiêu thời gian khôi phục dịch vụ RTO tối đa 4 phút."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_12",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Khoản tiền chuyển từ mức nào trở lên thì FinCore đòi quét khuôn mặt hoặc vân tay?",
+      "gold_doc_ids": [
+        "v8_doc_fintech_sla"
+      ],
+      "required_facts": [
+        "10 triệu đồng"
+      ],
+      "supporting_sentences": [
+        "Cổng thanh toán FinCore bắt buộc xác thực sinh trắc học cho giao dịch trên 10 triệu đồng và không cho phép chuyển tiền quốc tế đối với tài khoản chưa xác minh hộ chiếu."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_13",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Mỗi pin sạc đầy giúp máy bay khảo sát Đồng-Bằng M10 lơ lửng trên không được bao lâu?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "42 phút"
+      ],
+      "supporting_sentences": [
+        "Dòng máy bay trinh sát Đồng-Bằng M10 mang camera đa phổ 24 MP, nặng 3.8 kg và bay liên tục 42 phút mỗi lần sạc."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_14",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Bình chứa dung dịch trên máy bay phun Lúa-Xanh A40 chở được khối lượng bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "40 kg"
+      ],
+      "supporting_sentences": [
+        "Dòng máy bay không người lái Lúa-Xanh A40 mang tải trọng bình phun 40 kg và bay liên tục 14 phút mỗi lần sạc."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_15",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Điều kiện gió lớn nhất cho phép cất cánh Lúa-Xanh A40 là bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "8 m/s"
+      ],
+      "supporting_sentences": [
+        "Thiết bị Lúa-Xanh A40 được phép hoạt động khi tốc độ gió dưới 8 m/s nhưng cấm cất cánh trong bán kính 5 km quanh sân bay dân dụng."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_16",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Khi phát hiện tấn công mạng khẩn cấp P1, đội trực có bao nhiêu phút để ngắt kết nối máy bị nhiễm?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "15 phút"
+      ],
+      "supporting_sentences": [
+        "Sự cố mức Nghiêm trọng (P1) yêu cầu cô lập máy chủ bị xâm nhập trong vòng 15 phút và báo cáo ban lãnh đạo trong 30 phút."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_17",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Dữ liệu log thô trong Sentinel-VN bắt buộc giữ lại ít nhất bao lâu để phục vụ hậu kiểm?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "365 ngày"
+      ],
+      "supporting_sentences": [
+        "Trung tâm SOC sử dụng nền tảng SIEM nội bộ mã hiệu Sentinel-VN lưu trữ nhật ký thô tối thiểu 365 ngày theo quy định kiểm toán."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_18",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Hạn chót hàng năm để gửi đơn xin đi học trao đổi tại Nhật là ngày nào?",
+      "gold_doc_ids": [
+        "v8_doc_uni_exchange"
+      ],
+      "required_facts": [
+        "15 tháng 4"
+      ],
+      "supporting_sentences": [
+        "Hồ sơ phải nộp trước ngày 15 tháng 4 hàng năm; sinh viên đang trong diện cảnh báo học vụ không được đăng ký tham gia chương trình trao đổi."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_19",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Mỗi tháng sinh viên đi trao đổi Nhật Bản được hỗ trợ chi phí ăn ở bao nhiêu tiền?",
+      "gold_doc_ids": [
+        "v8_doc_uni_exchange"
+      ],
+      "required_facts": [
+        "18 triệu đồng"
+      ],
+      "supporting_sentences": [
+        "Sinh viên trúng tuyển nhận khoản trợ cấp sinh hoạt 18 triệu đồng mỗi tháng trong tối đa 5 tháng học tập."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_20",
+      "bucket": "paraphrase_semantic",
+      "lang": "vi",
+      "query": "Chu kỳ kiểm tra an toàn cách điện của lưới mặt trời bản 2024 kéo dài bao lâu?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2024"
+      ],
+      "required_facts": [
+        "6 tháng"
+      ],
+      "supporting_sentences": [
+        "Đơn vị vận hành bắt buộc thực hiện kiểm định cách điện mỗi 6 tháng một lần và lưu nhật ký đo đạc nội bộ."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_21",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "How cold is the lowest stage where QubitCore-72 runs?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "12 mK"
+      ],
+      "supporting_sentences": [
+        "Quantum processor QubitCore-72 operates at a base stage temperature of 12 mK and achieves a median coherence time of 185 microseconds."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_22",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "How much electricity does the CryoPulse-M4 electronics cabinet draw?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "420 W"
+      ],
+      "supporting_sentences": [
+        "Control rack CryoPulse-M4 consumes 420 W of electrical power and drives up to 128 microwave readout channels simultaneously."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_23",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "What is the delay of FPGA error-syndrome decoding on CryoPulse-M4?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "320 ns"
+      ],
+      "supporting_sentences": [
+        "CryoPulse-M4 supports real-time FPGA syndrome decoding with 320 ns latency and does not require liquid nitrogen pre-cooling on the readout board."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_24",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "How high above Earth does the OrbitMesh-S3 satellite circle?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "540 km"
+      ],
+      "supporting_sentences": [
+        "Spacecraft bus OrbitMesh-S3 flies at an orbital altitude of 540 km with a wet launch mass of 285 kg."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_25",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "What data bandwidth can the laser link between OrbitMesh-S3 spacecraft maintain?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "100 Gbps"
+      ],
+      "supporting_sentences": [
+        "Its laser inter-satellite link sustains 100 Gbps optical throughput across 2,500 km separation distances."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_26",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "How heavy is an OrbitMesh-S3 satellite fueled for liftoff?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "285 kg"
+      ],
+      "supporting_sentences": [
+        "Spacecraft bus OrbitMesh-S3 flies at an orbital altitude of 540 km with a wet launch mass of 285 kg."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_27",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "How fast does the 2024 solid-state EV cell replenish from 10% to 80%?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2024"
+      ],
+      "required_facts": [
+        "18 minutes"
+      ],
+      "supporting_sentences": [
+        "The 2024 prototype cell VoltCell-S1 delivers a gravimetric energy density of 380 Wh/kg and charges from 10% to 80% in 18 minutes."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_28",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "What annual output can the Stuttgart pilot plant build for VoltCell-S1?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2024"
+      ],
+      "required_facts": [
+        "45 MWh"
+      ],
+      "supporting_sentences": [
+        "Production pilot line Pilot-A in Stuttgart manufactures VoltCell-S1 pouches at 45 MWh annual capacity."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_29",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "What maximum heat can the 2026 VoltCell-S2 separator withstand safely?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "210 degrees C"
+      ],
+      "supporting_sentences": [
+        "The oxide-composite separator operates safely up to 210 degrees C and does not require external pressurized stack clamps."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_30",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "How many charge-discharge lifecycles did the 2026 VoltCell-S2 battery pass?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "2,100"
+      ],
+      "supporting_sentences": [
+        "Durability validation of the 2026 VoltCell-S2 pack confirmed 2,100 full cycles before reaching 80% state of health."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_31",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "How much RAM footprint does the Zephyr-Q runtime consume?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "42 MB"
+      ],
+      "supporting_sentences": [
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_32",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "How long does a single inference pass take on Kestrel-S?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "9.2 ms"
+      ],
+      "supporting_sentences": [
+        "Runtime Kestrel-S occupies 88 MB of memory, runs inference in 9.2 ms, and reaches 81.3% accuracy on offline document classification."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_33",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "What classification score does Tundra-L obtain offline?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "77.9%"
+      ],
+      "supporting_sentences": [
+        "Runtime Tundra-L occupies 31 MB of memory, runs inference in 26.8 ms, and reaches 77.9% accuracy on offline document classification."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_34",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "How far underwater can the Abyssal-6000 robotic vehicle dive?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "6,000 meters"
+      ],
+      "supporting_sentences": [
+        "Submersible Abyssal-6000 is rated for a maximum operating depth of 6,000 meters and carries a 400 kHz multibeam bathymetric sonar."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_35",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "What acoustic frequency does the seabed mapping sonar on Abyssal-6000 emit?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "400 kHz"
+      ],
+      "supporting_sentences": [
+        "Submersible Abyssal-6000 is rated for a maximum operating depth of 6,000 meters and carries a 400 kHz multibeam bathymetric sonar."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_36",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "What is the dry weight of the ReefScout-1500 submersible?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "145 kg"
+      ],
+      "supporting_sentences": [
+        "Submersible ReefScout-1500 is rated for a maximum operating depth of 1,500 meters and weighs 145 kg in air."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_37",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "What carbon cap must Tier-1 industrial power plants stay under?",
+      "gold_doc_ids": [
+        "v8_doc_en_climate_treaty"
+      ],
+      "required_facts": [
+        "310 gCO2/kWh"
+      ],
+      "supporting_sentences": [
+        "Tier-1 industrial power plants must keep carbon intensity below 310 gCO2/kWh and complete independent audits every 12 months."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_38",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "What extra carbon-credit reward is granted to sites running verified green hydrogen?",
+      "gold_doc_ids": [
+        "v8_doc_en_climate_treaty"
+      ],
+      "required_facts": [
+        "25%"
+      ],
+      "supporting_sentences": [
+        "Facilities utilizing certified green hydrogen receive a 25% carbon-credit bonus, whereas emergency hospital backup generators are exempt from Tier-1 emission penalties."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_39",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "Which city houses the agency supervising carbon protocol compliance?",
+      "gold_doc_ids": [
+        "v8_doc_en_climate_treaty"
+      ],
+      "required_facts": [
+        "Copenhagen"
+      ],
+      "supporting_sentences": [
+        "Compliance verification is overseen by the Northern Energy Clearinghouse headquartered in Copenhagen."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_PR_40",
+      "bucket": "paraphrase_semantic",
+      "lang": "en",
+      "query": "How often must Tier-1 power plants undergo external compliance checks?",
+      "gold_doc_ids": [
+        "v8_doc_en_climate_treaty"
+      ],
+      "required_facts": [
+        "12 months"
+      ],
+      "supporting_sentences": [
+        "Tier-1 industrial power plants must keep carbon intensity below 310 gCO2/kWh and complete independent audits every 12 months."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_01",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Cẩu giàn tại cầu tàu mà tuyến tàu trục Đông Á cập bến có sức nâng tối đa bao nhiêu tấn?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "80 tấn"
+      ],
+      "supporting_sentences": [
+        "Tuyến tàu trục Đông Á cập bến cố định tại Cầu tàu số 7 do đội điều độ Phương Đông phụ trách vận hành.",
+        "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_02",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Ai là kỹ sư trưởng bảo trì cẩu giàn đang lắp tại bến cố định của tuyến tàu trục Đông Á?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "Trần Quốc Bảo"
+      ],
+      "supporting_sentences": [
+        "Tuyến tàu trục Đông Á cập bến cố định tại Cầu tàu số 7 do đội điều độ Phương Đông phụ trách vận hành.",
+        "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container.",
+        "Kỹ sư trưởng phụ trách bảo trì cẩu Mariner-C7 là ông Trần Quốc Bảo, người từng thiết kế hệ thống chống lắc tại Cảng Hải Phòng năm 2019."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_03",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Cẩu giàn do kỹ sư Trần Quốc Bảo bảo trì có tầm với bao nhiêu hàng container?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "24 hàng container"
+      ],
+      "supporting_sentences": [
+        "Kỹ sư trưởng phụ trách bảo trì cẩu Mariner-C7 là ông Trần Quốc Bảo, người từng thiết kế hệ thống chống lắc tại Cảng Hải Phòng năm 2019.",
+        "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_04",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Tuyến tàu trục Đông Á cập bến tại cầu tàu sử dụng cẩu có mã hiệu gì?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "Mariner-C7"
+      ],
+      "supporting_sentences": [
+        "Tuyến tàu trục Đông Á cập bến cố định tại Cầu tàu số 7 do đội điều độ Phương Đông phụ trách vận hành.",
+        "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_05",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Đoàn tàu được ưu tiên chạy trên tuyến nhánh miền Trung đạt vận tốc khai thác tối đa bao nhiêu km/h?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "320 km/h"
+      ],
+      "supporting_sentences": [
+        "Tuyến nhánh miền Trung ưu tiên vận hành đoàn tàu Sao-Việt S1 dưới sự kiểm soát của Trung tâm Điều độ Đà Nẵng.",
+        "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_06",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Nhà máy chính của tập đoàn cung cấp bộ hãm tái sinh cho đoàn tàu chạy tuyến nhánh miền Trung nằm ở tỉnh nào?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "Đồng Nai"
+      ],
+      "supporting_sentences": [
+        "Tuyến nhánh miền Trung ưu tiên vận hành đoàn tàu Sao-Việt S1 dưới sự kiểm soát của Trung tâm Điều độ Đà Nẵng.",
+        "Nhà cung cấp bộ hãm tái sinh cho mẫu Sao-Việt S1 là Tập đoàn Cơ khí Nam Á có nhà máy chính tại Đồng Nai."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_07",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Đoàn tàu sử dụng bộ hãm tái sinh do Tập đoàn Cơ khí Nam Á cung cấp có tải trọng trục bao nhiêu tấn?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "17 tấn"
+      ],
+      "supporting_sentences": [
+        "Nhà cung cấp bộ hãm tái sinh cho mẫu Sao-Việt S1 là Tập đoàn Cơ khí Nam Á có nhà máy chính tại Đồng Nai.",
+        "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_08",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Trung tâm điều độ nào kiểm soát mẫu tàu có vận tốc khai thác cao hơn giữa Sao-Việt S1 và Vận-Tải F2?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "Đà Nẵng"
+      ],
+      "supporting_sentences": [
+        "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn.",
+        "Tuyến nhánh miền Trung ưu tiên vận hành đoàn tàu Sao-Việt S1 dưới sự kiểm soát của Trung tâm Điều độ Đà Nẵng."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_09",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Thiết bị bay mà Hợp tác xã Nông nghiệp An Giang triển khai bay liên tục được bao nhiêu phút mỗi lần sạc?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "14 phút"
+      ],
+      "supporting_sentences": [
+        "Hợp tác xã Nông nghiệp An Giang triển khai đội bay Lúa-Xanh A40 để phun chế phẩm vi sinh trên 450 hecta lúa vụ Đông Xuân.",
+        "Dòng máy bay không người lái Lúa-Xanh A40 mang tải trọng bình phun 40 kg và bay liên tục 14 phút mỗi lần sạc."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_10",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Trạm bảo dưỡng của dòng máy bay đang phun vi sinh tại Hợp tác xã An Giang đặt ở thành phố nào?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "Cần Thơ"
+      ],
+      "supporting_sentences": [
+        "Hợp tác xã Nông nghiệp An Giang triển khai đội bay Lúa-Xanh A40 để phun chế phẩm vi sinh trên 450 hecta lúa vụ Đông Xuân.",
+        "Trạm bảo dưỡng khu vực của dòng Lúa-Xanh A40 đặt tại thành phố Cần Thơ do kỹ sư Võ Minh Khang phụ trách."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_11",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Ai phụ trách trạm bảo dưỡng cho dòng máy bay mang bình phun 40 kg?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "Võ Minh Khang"
+      ],
+      "supporting_sentences": [
+        "Dòng máy bay không người lái Lúa-Xanh A40 mang tải trọng bình phun 40 kg và bay liên tục 14 phút mỗi lần sạc.",
+        "Trạm bảo dưỡng khu vực của dòng Lúa-Xanh A40 đặt tại thành phố Cần Thơ do kỹ sư Võ Minh Khang phụ trách."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_12",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Dòng drone do trạm kỹ sư Võ Minh Khang bảo dưỡng được phép hoạt động khi tốc độ gió tối đa bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "8 m/s"
+      ],
+      "supporting_sentences": [
+        "Trạm bảo dưỡng khu vực của dòng Lúa-Xanh A40 đặt tại thành phố Cần Thơ do kỹ sư Võ Minh Khang phụ trách.",
+        "Thiết bị Lúa-Xanh A40 được phép hoạt động khi tốc độ gió dưới 8 m/s nhưng cấm cất cánh trong bán kính 5 km quanh sân bay dân dụng."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_13",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Trưởng ca trực phụ trách mức sự cố yêu cầu cô lập máy chủ trong 15 phút tốt nghiệp đại học nào?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "Đại học Bách Khoa Hà Nội"
+      ],
+      "supporting_sentences": [
+        "Sự cố mức Nghiêm trọng (P1) yêu cầu cô lập máy chủ bị xâm nhập trong vòng 15 phút và báo cáo ban lãnh đạo trong 30 phút.",
+        "Trưởng ca trực ứng cứu khẩn cấp P1 là chuyên gia Đặng Vũ Hưng, tốt nghiệp Đại học Bách Khoa Hà Nội năm 2016."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_14",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Chuyên gia Đặng Vũ Hưng phụ trách mức sự cố yêu cầu báo cáo ban lãnh đạo trong vòng bao nhiêu phút?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "30 phút"
+      ],
+      "supporting_sentences": [
+        "Trưởng ca trực ứng cứu khẩn cấp P1 là chuyên gia Đặng Vũ Hưng, tốt nghiệp Đại học Bách Khoa Hà Nội năm 2016.",
+        "Sự cố mức Nghiêm trọng (P1) yêu cầu cô lập máy chủ bị xâm nhập trong vòng 15 phút và báo cáo ban lãnh đạo trong 30 phút."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_15",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Trụ sở làm việc của trưởng nhóm xét nghiệm gen tại cơ sở dùng máy BioCycle-96 đặt ở đâu?",
+      "gold_doc_ids": [
+        "v8_doc_biotech_lab"
+      ],
+      "required_facts": [
+        "Thủ Đức"
+      ],
+      "supporting_sentences": [
+        "Máy khuếch đại nhiệt BioCycle-96 hoàn tất 40 chu kỳ PCR trong 52 phút với sai số nhiệt độ tối đa 0.2 độ C.",
+        "Trưởng nhóm xét nghiệm gen tại Phòng Đông Nam là Tiến sĩ Lê Hoàng Mai, trụ sở làm việc đặt tại Khu Công nghệ cao Thủ Đức."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_16",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Biến tần có hiệu suất 97.2% có thời gian ngắt mạch khẩn cấp bao nhiêu ms?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "15 ms"
+      ],
+      "supporting_sentences": [
+        "Hệ thống lưới điện siêu nhỏ bản 2026 nâng cấp lên biến tần Helios-K2 đạt hiệu suất chuyển đổi 97.2% và công suất định mức 25 kW.",
+        "Biến tần Helios-K2 hỗ trợ cả giao thức Modbus TCP lẫn ngắt mạch khẩn cấp tự động trong 15 ms, tuy nhiên không tích hợp bộ phát Wi-Fi công cộng."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_17",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Phiên bản lưới điện mặt trời dùng biến tần Helios-K2 có cụm pin dung lượng khả dụng bao nhiêu kWh?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "90 kWh"
+      ],
+      "supporting_sentences": [
+        "Hệ thống lưới điện siêu nhỏ bản 2026 nâng cấp lên biến tần Helios-K2 đạt hiệu suất chuyển đổi 97.2% và công suất định mức 25 kW.",
+        "Cụm pin lưu trữ Lithium-Sắt-Phốt phát bản 2026 tăng dung lượng khả dụng lên 90 kWh và tuổi thọ thiết kế 6,200 chu kỳ sạc xả."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_18",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Phiên bản lưới mặt trời trang bị biến tần công suất 18 kW có chu kỳ kiểm định cách điện bao lâu một lần?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2024"
+      ],
+      "required_facts": [
+        "6 tháng"
+      ],
+      "supporting_sentences": [
+        "Hệ thống lưới điện siêu nhỏ bản 2024 trang bị biến tần Helios-K1 đạt hiệu suất chuyển đổi 94.5% và công suất định mức 18 kW.",
+        "Đơn vị vận hành bắt buộc thực hiện kiểm định cách điện mỗi 6 tháng một lần và lưu nhật ký đo đạc nội bộ."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_19",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Cầu tàu có đội điều độ Phương Đông vận hành nằm ở số mấy và cẩu tại đó có tầm với bao nhiêu hàng?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "số 7",
+        "24 hàng container"
+      ],
+      "supporting_sentences": [
+        "Tuyến tàu trục Đông Á cập bến cố định tại Cầu tàu số 7 do đội điều độ Phương Đông phụ trách vận hành.",
+        "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_20",
+      "bucket": "multihop_bridge",
+      "lang": "vi",
+      "query": "Điều phối viên học thuật tại trường đối tác Nhật Bản của chương trình trợ cấp 18 triệu đồng mỗi tháng là ai?",
+      "gold_doc_ids": [
+        "v8_doc_uni_exchange"
+      ],
+      "required_facts": [
+        "Sato Hiroshi"
+      ],
+      "supporting_sentences": [
+        "Sinh viên trúng tuyển nhận khoản trợ cấp sinh hoạt 18 triệu đồng mỗi tháng trong tối đa 5 tháng học tập.",
+        "Trường đối tác tiếp nhận ngành Kỹ thuật Máy tính là Viện Công nghệ Osaka do Giáo sư Sato Hiroshi làm điều phối viên học thuật."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_21",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "In which city is the quantum processor designed by Dr. Hannah Lindholm installed?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "Zurich"
+      ],
+      "supporting_sentences": [
+        "Chief hardware architect Dr. Hannah Lindholm led the thermal shielding redesign for QubitCore-72 in 2024.",
+        "The Alpine Photonics Institute installed QubitCore-72 inside its low-vibration underground bunker in Zurich."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_22",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "What median coherence time does the quantum processor installed at Alpine Photonics Institute achieve?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "185 microseconds"
+      ],
+      "supporting_sentences": [
+        "The Alpine Photonics Institute installed QubitCore-72 inside its low-vibration underground bunker in Zurich.",
+        "Quantum processor QubitCore-72 operates at a base stage temperature of 12 mK and achieves a median coherence time of 185 microseconds."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_23",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "At what base temperature does the processor redesigned by Dr. Hannah Lindholm operate?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "12 mK"
+      ],
+      "supporting_sentences": [
+        "Chief hardware architect Dr. Hannah Lindholm led the thermal shielding redesign for QubitCore-72 in 2024.",
+        "Quantum processor QubitCore-72 operates at a base stage temperature of 12 mK and achieves a median coherence time of 185 microseconds."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_24",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "Where is the mission control center for the spacecraft equipped with Kenji Takahashi's thruster?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "Tromso",
+        "Norway"
+      ],
+      "supporting_sentences": [
+        "Propulsion engineer Kenji Takahashi designed the krypton Hall-effect thruster mounted on OrbitMesh-S3.",
+        "Mission control for OrbitMesh-S3 is managed from the Nordic Telemetry Center located in Tromso, Norway."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_25",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "What orbital altitude does the satellite managed from the Nordic Telemetry Center fly at?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "540 km"
+      ],
+      "supporting_sentences": [
+        "Mission control for OrbitMesh-S3 is managed from the Nordic Telemetry Center located in Tromso, Norway.",
+        "Spacecraft bus OrbitMesh-S3 flies at an orbital altitude of 540 km with a wet launch mass of 285 kg."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_26",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "What is the wet launch mass of the spacecraft using Kenji Takahashi's propulsion design?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "285 kg"
+      ],
+      "supporting_sentences": [
+        "Propulsion engineer Kenji Takahashi designed the krypton Hall-effect thruster mounted on OrbitMesh-S3.",
+        "Spacecraft bus OrbitMesh-S3 flies at an orbital altitude of 540 km with a wet launch mass of 285 kg."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_27",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "In which city is the research group led by the author of the highest-accuracy runtime located?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "Austin"
+      ],
+      "supporting_sentences": [
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification.",
+        "The highest-accuracy runtime Zephyr-Q was authored by Dr. Clara Mendoza, who directs the TinySystems Research Group in Austin."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_28",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "Who authored the embedded compiler runtime that occupies 42 MB of memory?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "Clara Mendoza"
+      ],
+      "supporting_sentences": [
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification.",
+        "The highest-accuracy runtime Zephyr-Q was authored by Dr. Clara Mendoza, who directs the TinySystems Research Group in Austin."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_29",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "What inference latency does the runtime authored by Dr. Clara Mendoza achieve?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "14.5 ms"
+      ],
+      "supporting_sentences": [
+        "The highest-accuracy runtime Zephyr-Q was authored by Dr. Clara Mendoza, who directs the TinySystems Research Group in Austin.",
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_30",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "What accuracy does the runtime directed from Austin achieve on offline document classification?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "84.6%"
+      ],
+      "supporting_sentences": [
+        "The highest-accuracy runtime Zephyr-Q was authored by Dr. Clara Mendoza, who directs the TinySystems Research Group in Austin.",
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_31",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "What is the maximum operating depth of the submersible deployed by oceanographic vessel RV Horizon?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "6,000 meters"
+      ],
+      "supporting_sentences": [
+        "Oceanographic vessel RV Horizon deploys Abyssal-6000 during hydrothermal vent expeditions along the Mariana Trench.",
+        "Submersible Abyssal-6000 is rated for a maximum operating depth of 6,000 meters and carries a 400 kHz multibeam bathymetric sonar."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_32",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "Where is the sensor calibration crew based for the vessel that deploys Abyssal-6000?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "San Diego"
+      ],
+      "supporting_sentences": [
+        "Oceanographic vessel RV Horizon deploys Abyssal-6000 during hydrothermal vent expeditions along the Mariana Trench.",
+        "Chief marine roboticist Dr. Samuel Okafor leads RV Horizon's sensor calibration crew from the Scripps Pier facility in San Diego."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_33",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "What sonar frequency is carried by the submersible deployed by Dr. Samuel Okafor's vessel?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "400 kHz"
+      ],
+      "supporting_sentences": [
+        "Chief marine roboticist Dr. Samuel Okafor leads RV Horizon's sensor calibration crew from the Scripps Pier facility in San Diego.",
+        "Oceanographic vessel RV Horizon deploys Abyssal-6000 during hydrothermal vent expeditions along the Mariana Trench.",
+        "Submersible Abyssal-6000 is rated for a maximum operating depth of 6,000 meters and carries a 400 kHz multibeam bathymetric sonar."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_34",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "In which city is the factory producing the EV battery cell that charges in 11 minutes?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "Munich"
+      ],
+      "supporting_sentences": [
+        "The 2026 production cell VoltCell-S2 increases gravimetric energy density to 465 Wh/kg and charges from 10% to 80% in 11 minutes.",
+        "Commercial factory Giga-B in Munich manufactures VoltCell-S2 cells at 4.5 GWh annual capacity."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_35",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "What is the annual manufacturing capacity of the plant producing the 380 Wh/kg EV cell?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2024"
+      ],
+      "required_facts": [
+        "45 MWh"
+      ],
+      "supporting_sentences": [
+        "The 2024 prototype cell VoltCell-S1 delivers a gravimetric energy density of 380 Wh/kg and charges from 10% to 80% in 18 minutes.",
+        "Production pilot line Pilot-A in Stuttgart manufactures VoltCell-S1 pouches at 45 MWh annual capacity."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_36",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "What energy density does the battery cell manufactured at Giga-B in Munich reach?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "465 Wh/kg"
+      ],
+      "supporting_sentences": [
+        "Commercial factory Giga-B in Munich manufactures VoltCell-S2 cells at 4.5 GWh annual capacity.",
+        "The 2026 production cell VoltCell-S2 increases gravimetric energy density to 465 Wh/kg and charges from 10% to 80% in 11 minutes."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_37",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "How many full cycles did the battery cell produced in Stuttgart survive during durability testing?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2024"
+      ],
+      "required_facts": [
+        "1,200"
+      ],
+      "supporting_sentences": [
+        "Production pilot line Pilot-A in Stuttgart manufactures VoltCell-S1 pouches at 45 MWh annual capacity.",
+        "Bench durability testing of the 2024 VoltCell-S1 pack confirmed 1,200 full cycles before reaching 80% state of health."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_38",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "Between VoltCell-S1 and VoltCell-S2, which city manufactures the cell with higher cycle life?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2024",
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "Munich"
+      ],
+      "supporting_sentences": [
+        "Bench durability testing of the 2024 VoltCell-S1 pack confirmed 1,200 full cycles before reaching 80% state of health.",
+        "Durability validation of the 2026 VoltCell-S2 pack confirmed 2,100 full cycles before reaching 80% state of health.",
+        "Commercial factory Giga-B in Munich manufactures VoltCell-S2 cells at 4.5 GWh annual capacity."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_39",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "What is the annual capacity of the factory producing the battery cell with higher energy density between 2024 and 2026?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2024",
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "4.5 GWh"
+      ],
+      "supporting_sentences": [
+        "The 2024 prototype cell VoltCell-S1 delivers a gravimetric energy density of 380 Wh/kg and charges from 10% to 80% in 18 minutes.",
+        "The 2026 production cell VoltCell-S2 increases gravimetric energy density to 465 Wh/kg and charges from 10% to 80% in 11 minutes.",
+        "Commercial factory Giga-B in Munich manufactures VoltCell-S2 cells at 4.5 GWh annual capacity."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MH_40",
+      "bucket": "multihop_bridge",
+      "lang": "en",
+      "query": "Which facility group in San Diego supports the ROV that dives along the Mariana Trench?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "Scripps Pier",
+        "Samuel Okafor"
+      ],
+      "supporting_sentences": [
+        "Oceanographic vessel RV Horizon deploys Abyssal-6000 during hydrothermal vent expeditions along the Mariana Trench.",
+        "Chief marine roboticist Dr. Samuel Okafor leads RV Horizon's sensor calibration crew from the Scripps Pier facility in San Diego."
+      ],
+      "answer_type": "multihop",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_01",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Biến tần Helios-K1 có hỗ trợ giám sát qua giao thức Modbus RTU không?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2024"
+      ],
+      "required_facts": [
+        "Modbus RTU"
+      ],
+      "supporting_sentences": [
+        "Biến tần Helios-K1 hỗ trợ giám sát qua giao thức Modbus RTU và không hỗ trợ cập nhật phần mềm tự động từ xa qua Internet."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_02",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Biến tần Helios-K1 có hỗ trợ cập nhật phần mềm tự động từ xa qua Internet không?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2024"
+      ],
+      "required_facts": [
+        "không hỗ trợ"
+      ],
+      "supporting_sentences": [
+        "Biến tần Helios-K1 hỗ trợ giám sát qua giao thức Modbus RTU và không hỗ trợ cập nhật phần mềm tự động từ xa qua Internet."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_03",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Biến tần Helios-K2 có hỗ trợ giao thức Modbus TCP không?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "Modbus TCP"
+      ],
+      "supporting_sentences": [
+        "Biến tần Helios-K2 hỗ trợ cả giao thức Modbus TCP lẫn ngắt mạch khẩn cấp tự động trong 15 ms, tuy nhiên không tích hợp bộ phát Wi-Fi công cộng."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_04",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Biến tần Helios-K2 có tích hợp bộ phát Wi-Fi công cộng không?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "không tích hợp"
+      ],
+      "supporting_sentences": [
+        "Biến tần Helios-K2 hỗ trợ cả giao thức Modbus TCP lẫn ngắt mạch khẩn cấp tự động trong 15 ms, tuy nhiên không tích hợp bộ phát Wi-Fi công cộng."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_05",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Hệ thống định vị cầu tàu Cái Mép có dùng cảm biến LiDAR 3D không?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "LiDAR 3D"
+      ],
+      "supporting_sentences": [
+        "Hệ thống định vị cầu tàu dùng cảm biến LiDAR 3D chính xác 2 cm và không sử dụng vệ tinh thương mại trả phí để điều khiển tay gắp."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_06",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Hệ thống định vị cầu tàu Cái Mép có sử dụng vệ tinh thương mại trả phí để điều khiển tay gắp không?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "không sử dụng"
+      ],
+      "supporting_sentences": [
+        "Hệ thống định vị cầu tàu dùng cảm biến LiDAR 3D chính xác 2 cm và không sử dụng vệ tinh thương mại trả phí để điều khiển tay gắp."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_07",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Dung dịch đệm Lyse-B có tương thích với cột lọc silica không?",
+      "gold_doc_ids": [
+        "v8_doc_biotech_lab"
+      ],
+      "required_facts": [
+        "silica"
+      ],
+      "supporting_sentences": [
+        "Dung dịch đệm Lyse-B tương thích hoàn toàn với cột lọc silica nhưng không được trộn chung với chất tẩy rửa chứa hypochlorite vì sinh khí độc."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_08",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Dung dịch đệm Lyse-B có được trộn chung với chất tẩy rửa chứa hypochlorite không?",
+      "gold_doc_ids": [
+        "v8_doc_biotech_lab"
+      ],
+      "required_facts": [
+        "không được trộn"
+      ],
+      "supporting_sentences": [
+        "Dung dịch đệm Lyse-B tương thích hoàn toàn với cột lọc silica nhưng không được trộn chung với chất tẩy rửa chứa hypochlorite vì sinh khí độc."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_09",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Hệ thống tín hiệu đường sắt có dùng chuẩn ETCS cấp độ 3 không?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "ETCS cấp độ 3"
+      ],
+      "supporting_sentences": [
+        "Hệ thống tín hiệu sử dụng chuẩn ETCS cấp độ 3 truyền dữ liệu liên tục và không phụ thuộc đèn hiệu cơ khí ven đường ray."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_10",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Hệ thống tín hiệu đường sắt có phụ thuộc đèn hiệu cơ khí ven đường ray không?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "không phụ thuộc"
+      ],
+      "supporting_sentences": [
+        "Hệ thống tín hiệu sử dụng chuẩn ETCS cấp độ 3 truyền dữ liệu liên tục và không phụ thuộc đèn hiệu cơ khí ven đường ray."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_11",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Cổng thanh toán FinCore có bắt buộc xác thực sinh trắc học cho giao dịch trên 10 triệu đồng không?",
+      "gold_doc_ids": [
+        "v8_doc_fintech_sla"
+      ],
+      "required_facts": [
+        "sinh trắc học"
+      ],
+      "supporting_sentences": [
+        "Cổng thanh toán FinCore bắt buộc xác thực sinh trắc học cho giao dịch trên 10 triệu đồng và không cho phép chuyển tiền quốc tế đối với tài khoản chưa xác minh hộ chiếu."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_12",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Tài khoản chưa xác minh hộ chiếu có được phép chuyển tiền quốc tế trên FinCore không?",
+      "gold_doc_ids": [
+        "v8_doc_fintech_sla"
+      ],
+      "required_facts": [
+        "không cho phép"
+      ],
+      "supporting_sentences": [
+        "Cổng thanh toán FinCore bắt buộc xác thực sinh trắc học cho giao dịch trên 10 triệu đồng và không cho phép chuyển tiền quốc tế đối với tài khoản chưa xác minh hộ chiếu."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_13",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Thiết bị Lúa-Xanh A40 có được phép cất cánh trong bán kính 5 km quanh sân bay dân dụng không?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "cấm cất cánh"
+      ],
+      "supporting_sentences": [
+        "Thiết bị Lúa-Xanh A40 được phép hoạt động khi tốc độ gió dưới 8 m/s nhưng cấm cất cánh trong bán kính 5 km quanh sân bay dân dụng."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_14",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Thiết bị Lúa-Xanh A40 có được phép hoạt động khi tốc độ gió dưới 8 m/s không?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "8 m/s"
+      ],
+      "supporting_sentences": [
+        "Thiết bị Lúa-Xanh A40 được phép hoạt động khi tốc độ gió dưới 8 m/s nhưng cấm cất cánh trong bán kính 5 km quanh sân bay dân dụng."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_15",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Nền tảng Sentinel-VN có hỗ trợ phân tích gói tin mạng ngoại tuyến 100% không?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "ngoại tuyến 100%"
+      ],
+      "supporting_sentences": [
+        "Nền tảng Sentinel-VN hỗ trợ phân tích gói tin mạng ngoại tuyến 100% và không gửi mẫu mã độc lên máy chủ đám mây bên ngoài."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_16",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Nền tảng Sentinel-VN có gửi mẫu mã độc lên máy chủ đám mây bên ngoài không?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "không gửi"
+      ],
+      "supporting_sentences": [
+        "Nền tảng Sentinel-VN hỗ trợ phân tích gói tin mạng ngoại tuyến 100% và không gửi mẫu mã độc lên máy chủ đám mây bên ngoài."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_17",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Sinh viên đang trong diện cảnh báo học vụ có được đăng ký chương trình trao đổi quốc tế không?",
+      "gold_doc_ids": [
+        "v8_doc_uni_exchange"
+      ],
+      "required_facts": [
+        "không được"
+      ],
+      "supporting_sentences": [
+        "Hồ sơ phải nộp trước ngày 15 tháng 4 hàng năm; sinh viên đang trong diện cảnh báo học vụ không được đăng ký tham gia chương trình trao đổi."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_18",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Biến tần Helios-K1 có công suất định mức là 25 kW đúng không?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2024"
+      ],
+      "required_facts": [
+        "18 kW"
+      ],
+      "supporting_sentences": [
+        "Hệ thống lưới điện siêu nhỏ bản 2024 trang bị biến tần Helios-K1 đạt hiệu suất chuyển đổi 94.5% và công suất định mức 18 kW."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_19",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Cầu tàu số 7 có sức nâng lớn hơn Cầu tàu số 4 không?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "80 tấn",
+        "65 tấn"
+      ],
+      "supporting_sentences": [
+        "Cầu tàu số 4 sử dụng hệ thống cẩu giàn tự hành mã hiệu Titan-C4 có sức nâng tối đa 65 tấn và tầm với 22 hàng container.",
+        "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_20",
+      "bucket": "atomic_clause_nli",
+      "lang": "vi",
+      "query": "Đoàn tàu Vận-Tải F2 có vận tốc tối đa cao hơn Sao-Việt S1 không?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "160 km/h",
+        "320 km/h"
+      ],
+      "supporting_sentences": [
+        "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn.",
+        "Đoàn tàu hàng nhanh mẫu Vận-Tải F2 đạt vận tốc khai thác tối đa 160 km/h với tải trọng trục 22.5 tấn."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_21",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does CryoPulse-M4 support real-time FPGA syndrome decoding?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "FPGA"
+      ],
+      "supporting_sentences": [
+        "CryoPulse-M4 supports real-time FPGA syndrome decoding with 320 ns latency and does not require liquid nitrogen pre-cooling on the readout board."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_22",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does CryoPulse-M4 require liquid nitrogen pre-cooling on the readout board?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "does not require"
+      ],
+      "supporting_sentences": [
+        "CryoPulse-M4 supports real-time FPGA syndrome decoding with 320 ns latency and does not require liquid nitrogen pre-cooling on the readout board."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_23",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does OrbitMesh-S3 use autonomous star trackers for attitude control?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "star trackers"
+      ],
+      "supporting_sentences": [
+        "OrbitMesh-S3 uses autonomous star trackers for attitude control and does not broadcast unencrypted telemetry downlinks."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_24",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does OrbitMesh-S3 broadcast unencrypted telemetry downlinks?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "does not broadcast"
+      ],
+      "supporting_sentences": [
+        "OrbitMesh-S3 uses autonomous star trackers for attitude control and does not broadcast unencrypted telemetry downlinks."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_25",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does the VoltCell-S2 oxide-composite separator operate safely up to 210 degrees C?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "210 degrees C"
+      ],
+      "supporting_sentences": [
+        "The oxide-composite separator operates safely up to 210 degrees C and does not require external pressurized stack clamps."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_26",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does the VoltCell-S2 oxide-composite separator require external pressurized stack clamps?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "does not require"
+      ],
+      "supporting_sentences": [
+        "The oxide-composite separator operates safely up to 210 degrees C and does not require external pressurized stack clamps."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_27",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does Kestrel-S accelerate INT8 matrix multiplication on ARM NEON?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "INT8"
+      ],
+      "supporting_sentences": [
+        "Kestrel-S accelerates INT8 matrix multiplication on ARM NEON and does not support dynamic control-flow graphs at compile time."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_28",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does Kestrel-S support dynamic control-flow graphs at compile time?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "does not support"
+      ],
+      "supporting_sentences": [
+        "Kestrel-S accelerates INT8 matrix multiplication on ARM NEON and does not support dynamic control-flow graphs at compile time."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_29",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does Abyssal-6000 transmit high-definition video through a fiber-optic tether?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "fiber-optic tether"
+      ],
+      "supporting_sentences": [
+        "Abyssal-6000 transmits high-definition video through a fiber-optic tether and does not rely on acoustic modems for live video streaming."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_30",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does Abyssal-6000 rely on acoustic modems for live video streaming?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "does not rely"
+      ],
+      "supporting_sentences": [
+        "Abyssal-6000 transmits high-definition video through a fiber-optic tether and does not rely on acoustic modems for live video streaming."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_31",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Are emergency hospital backup generators exempt from Tier-1 emission penalties?",
+      "gold_doc_ids": [
+        "v8_doc_en_climate_treaty"
+      ],
+      "required_facts": [
+        "exempt"
+      ],
+      "supporting_sentences": [
+        "Facilities utilizing certified green hydrogen receive a 25% carbon-credit bonus, whereas emergency hospital backup generators are exempt from Tier-1 emission penalties."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_32",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does the VoltCell-S1 sulfide solid electrolyte contain flammable liquid carbonate solvents?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2024"
+      ],
+      "required_facts": [
+        "eliminates"
+      ],
+      "supporting_sentences": [
+        "The sulfide solid electrolyte maintains mechanical stability up to 160 degrees C and eliminates flammable liquid carbonate solvents."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_33",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does Zephyr-Q occupy 88 MB of memory?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "42 MB"
+      ],
+      "supporting_sentences": [
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_34",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does VoltCell-S2 have higher energy density than VoltCell-S1?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2024",
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "465 Wh/kg",
+        "380 Wh/kg"
+      ],
+      "supporting_sentences": [
+        "The 2024 prototype cell VoltCell-S1 delivers a gravimetric energy density of 380 Wh/kg and charges from 10% to 80% in 18 minutes.",
+        "The 2026 production cell VoltCell-S2 increases gravimetric energy density to 465 Wh/kg and charges from 10% to 80% in 11 minutes."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_35",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Is Tundra-L faster than Kestrel-S in inference latency?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "26.8 ms",
+        "9.2 ms"
+      ],
+      "supporting_sentences": [
+        "Runtime Kestrel-S occupies 88 MB of memory, runs inference in 9.2 ms, and reaches 81.3% accuracy on offline document classification.",
+        "Runtime Tundra-L occupies 31 MB of memory, runs inference in 26.8 ms, and reaches 77.9% accuracy on offline document classification."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_36",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Can Abyssal-6000 operate deeper than ReefScout-1500?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "6,000 meters",
+        "1,500 meters"
+      ],
+      "supporting_sentences": [
+        "Submersible Abyssal-6000 is rated for a maximum operating depth of 6,000 meters and carries a 400 kHz multibeam bathymetric sonar.",
+        "Submersible ReefScout-1500 is rated for a maximum operating depth of 1,500 meters and weighs 145 kg in air."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_37",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Is Tier-1 industrial carbon intensity cap lower than Tier-2 municipal heating utilities?",
+      "gold_doc_ids": [
+        "v8_doc_en_climate_treaty"
+      ],
+      "required_facts": [
+        "310 gCO2/kWh",
+        "420 gCO2/kWh"
+      ],
+      "supporting_sentences": [
+        "Tier-1 industrial power plants must keep carbon intensity below 310 gCO2/kWh and complete independent audits every 12 months.",
+        "Tier-2 municipal heating utilities must keep carbon intensity below 420 gCO2/kWh and file quarterly fuel-mix disclosures."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_38",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does CryoPulse-M4 drive up to 128 microwave readout channels simultaneously?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "128"
+      ],
+      "supporting_sentences": [
+        "Control rack CryoPulse-M4 consumes 420 W of electrical power and drives up to 128 microwave readout channels simultaneously."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_39",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does OrbitMesh-S3 operate at an altitude of 800 km?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "540 km"
+      ],
+      "supporting_sentences": [
+        "Spacecraft bus OrbitMesh-S3 flies at an orbital altitude of 540 km with a wet launch mass of 285 kg."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "no",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NLI_40",
+      "bucket": "atomic_clause_nli",
+      "lang": "en",
+      "query": "Does Zephyr-Q achieve higher accuracy than Kestrel-S?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "84.6%",
+        "81.3%"
+      ],
+      "supporting_sentences": [
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification.",
+        "Runtime Kestrel-S occupies 88 MB of memory, runs inference in 9.2 ms, and reaches 81.3% accuracy on offline document classification."
+      ],
+      "answer_type": "binary",
+      "should_refuse": false,
+      "binary_gold": "yes",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_01",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Biến tần Helios-K9 của bản 2028 có hiệu suất chuyển đổi bao nhiêu phần trăm?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_02",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Giá bán lẻ mỗi kWh điện của hệ thống lưới điện mặt trời bản 2026 là bao nhiêu đồng?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_03",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Cầu tàu số 12 tại Cảng Cái Mép sử dụng cẩu giàn mã hiệu Neptune-C12 sức nâng bao nhiêu tấn?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_04",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Chi phí bảo dưỡng hàng năm của cẩu giàn Mariner-C7 là bao nhiêu tỷ đồng?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_05",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Tủ âm sâu CryoSafe-120 tại Phòng Đông Nam tiêu thụ bao nhiêu kW điện mỗi giờ?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_06",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Đoàn tàu cao tốc Sao-Việt S5 có giá vé hạng thương gia từ Hà Nội vào Đà Nẵng bao nhiêu tiền?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_07",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Chiều dài toàn tuyến đường sắt cao tốc liên vùng là bao nhiêu km?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_08",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Lãi suất tiết kiệm kỳ hạn 12 tháng của ngân hàng số FinCore hiện tại là bao nhiêu phần trăm?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_09",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Tài khoản định danh mức 5 của FinCore có hạn mức chuyển khoản tối đa bao nhiêu tỷ đồng?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_10",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Dòng máy bay không người lái Lúa-Vàng X99 mang được bình phun nặng bao nhiêu kg?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_11",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Giá mua trọn bộ một chiếc drone Lúa-Xanh A40 kèm 4 pin dự phòng là bao nhiêu triệu đồng?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_12",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Sự cố an ninh mạng mức Thấp (P4) tại trung tâm SOC có thời hạn khắc phục bao nhiêu ngày?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_13",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Phiên bản Sentinel-VN v5.4 cần tối thiểu bao nhiêu GB RAM trên máy chủ lưu log?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_14",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Học phí mỗi tín chỉ sinh viên phải đóng cho Viện Công nghệ Osaka là bao nhiêu yên?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_15",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Chương trình trao đổi sinh viên tại Đức năm 2025 cấp trợ cấp sinh hoạt bao nhiêu Euro mỗi tháng?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_16",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Mức thuế bảo vệ môi trường đối với cụm pin lưu trữ 90 kWh bản 2026 là bao nhiêu phần trăm?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_17",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Thời hạn bảo hành chính hãng của máy khuếch đại nhiệt BioCycle-96 là bao nhiêu năm?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_18",
+      "bucket": "hard_oos",
+      "lang": "vi",
+      "query": "Cảng Cái Mép có sức chứa tối đa bao nhiêu nghìn TEU mỗi năm?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_19",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "What is the unit purchase price in USD of the QubitCore-128 quantum processor?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_20",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "How many qubits does the QubitCore-99 prototype at Geneva Lab contain?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_21",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "What is the total launch cost per OrbitMesh-S3 satellite in million dollars?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_22",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "What orbital inclination does spacecraft OrbitMesh-S7 maintain?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_23",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "What is the retail pack cost per kWh of the 2026 VoltCell-S2 battery?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_24",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "What energy density does the 2028 VoltCell-S4 revision reach?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_25",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "How much GPU VRAM does compiler runtime Falcon-X9 require?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_26",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "What is the commercial license fee per seat for the Zephyr-Q runtime?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_27",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "What maximum depth rating does submersible TrenchRover-9000 achieve?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_28",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "How many crew members can sleep aboard oceanographic vessel RV Horizon?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_29",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "What monetary fine in Euros per ton of CO2 is levied on Tier-1 plants violating the protocol?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_30",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "What carbon intensity limit applies to Tier-4 maritime cargo vessels?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_31",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "How much annual funding in million USD does the TinySystems Research Group receive?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_32",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "What battery voltage does the ReefScout-1500 thruster bus operate at?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_33",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "When did Dr. Samuel Okafor earn his doctorate degree?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_34",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "What is the solar panel area in square meters on OrbitMesh-S3?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_OOS_35",
+      "bucket": "hard_oos",
+      "lang": "en",
+      "query": "How many employees work at Commercial Factory Giga-B in Munich?",
+      "gold_doc_ids": [],
+      "required_facts": [],
+      "supporting_sentences": [],
+      "answer_type": "oos",
+      "should_refuse": true,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_01",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Biến tần Helios-K1 bản 2024 đạt hiệu suất chuyển đổi và công suất định mức bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2024"
+      ],
+      "required_facts": [
+        "94.5%",
+        "18 kW"
+      ],
+      "supporting_sentences": [
+        "Hệ thống lưới điện siêu nhỏ bản 2024 trang bị biến tần Helios-K1 đạt hiệu suất chuyển đổi 94.5% và công suất định mức 18 kW."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_02",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Cụm pin lưu trữ bản 2026 có dung lượng khả dụng và tuổi thọ thiết kế bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "90 kWh",
+        "6,200"
+      ],
+      "supporting_sentences": [
+        "Cụm pin lưu trữ Lithium-Sắt-Phốt phát bản 2026 tăng dung lượng khả dụng lên 90 kWh và tuổi thọ thiết kế 6,200 chu kỳ sạc xả."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_03",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Giữa lưới điện mặt trời bản 2024 và bản 2026, phiên bản nào có công suất biến tần cao hơn?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2024",
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "2026",
+        "25 kW",
+        "18 kW"
+      ],
+      "supporting_sentences": [
+        "Hệ thống lưới điện siêu nhỏ bản 2024 trang bị biến tần Helios-K1 đạt hiệu suất chuyển đổi 94.5% và công suất định mức 18 kW.",
+        "Hệ thống lưới điện siêu nhỏ bản 2026 nâng cấp lên biến tần Helios-K2 đạt hiệu suất chuyển đổi 97.2% và công suất định mức 25 kW."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_04",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Giữa bản 2024 và bản 2026, cụm pin lưu trữ nào có dung lượng khả dụng lớn hơn?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2024",
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "2026",
+        "90 kWh",
+        "60 kWh"
+      ],
+      "supporting_sentences": [
+        "Cụm pin lưu trữ Lithium-Sắt-Phốt phát bản 2024 có dung lượng khả dụng 60 kWh và tuổi thọ thiết kế 4,000 chu kỳ sạc xả.",
+        "Cụm pin lưu trữ Lithium-Sắt-Phốt phát bản 2026 tăng dung lượng khả dụng lên 90 kWh và tuổi thọ thiết kế 6,200 chu kỳ sạc xả."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_05",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Cẩu giàn Titan-C4 có sức nâng tối đa và tầm với bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "65 tấn",
+        "22 hàng container"
+      ],
+      "supporting_sentences": [
+        "Cầu tàu số 4 sử dụng hệ thống cẩu giàn tự hành mã hiệu Titan-C4 có sức nâng tối đa 65 tấn và tầm với 22 hàng container."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_06",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Giữa Titan-C4 và Mariner-C7, cẩu giàn nào có sức nâng tối đa lớn hơn?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "Mariner-C7",
+        "80 tấn",
+        "65 tấn"
+      ],
+      "supporting_sentences": [
+        "Cầu tàu số 4 sử dụng hệ thống cẩu giàn tự hành mã hiệu Titan-C4 có sức nâng tối đa 65 tấn và tầm với 22 hàng container.",
+        "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_07",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Máy BioCycle-96 hoàn tất 40 chu kỳ PCR trong bao lâu và sai số nhiệt độ tối đa bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_biotech_lab"
+      ],
+      "required_facts": [
+        "52 phút",
+        "0.2 độ C"
+      ],
+      "supporting_sentences": [
+        "Máy khuếch đại nhiệt BioCycle-96 hoàn tất 40 chu kỳ PCR trong 52 phút với sai số nhiệt độ tối đa 0.2 độ C."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_08",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Đoàn tàu Sao-Việt S1 có vận tốc khai thác tối đa và tải trọng trục là bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "320 km/h",
+        "17 tấn"
+      ],
+      "supporting_sentences": [
+        "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_09",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Giữa Sao-Việt S1 và Vận-Tải F2, mẫu tàu nào có tải trọng trục cao hơn?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "Vận-Tải F2",
+        "22.5 tấn",
+        "17 tấn"
+      ],
+      "supporting_sentences": [
+        "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn.",
+        "Đoàn tàu hàng nhanh mẫu Vận-Tải F2 đạt vận tốc khai thác tối đa 160 km/h với tải trọng trục 22.5 tấn."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_10",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Hệ thống FinCore cam kết RPO và RTO ở mức nào?",
+      "gold_doc_ids": [
+        "v8_doc_fintech_sla"
+      ],
+      "required_facts": [
+        "0 giây",
+        "4 phút"
+      ],
+      "supporting_sentences": [
+        "Hệ thống thanh toán lõi cam kết mục tiêu điểm khôi phục dữ liệu RPO bằng 0 giây và mục tiêu thời gian khôi phục dịch vụ RTO tối đa 4 phút."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_11",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Tài khoản định danh mức 2 của FinCore có hạn mức ngày và thời gian quyết toán bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_fintech_sla"
+      ],
+      "required_facts": [
+        "500 triệu đồng",
+        "1.5 giây"
+      ],
+      "supporting_sentences": [
+        "Tài khoản định danh mức 2 có hạn mức chuyển khoản tối đa 500 triệu đồng mỗi ngày và thời gian quyết toán liên ngân hàng dưới 1.5 giây."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_12",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Giữa Lúa-Xanh A40 và Đồng-Bằng M10, dòng thiết bị bay nào có thời gian bay liên tục lâu hơn?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "Đồng-Bằng M10",
+        "42 phút",
+        "14 phút"
+      ],
+      "supporting_sentences": [
+        "Dòng máy bay không người lái Lúa-Xanh A40 mang tải trọng bình phun 40 kg và bay liên tục 14 phút mỗi lần sạc.",
+        "Dòng máy bay trinh sát Đồng-Bằng M10 mang camera đa phổ 24 MP, nặng 3.8 kg và bay liên tục 42 phút mỗi lần sạc."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_13",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Dòng máy bay Đồng-Bằng M10 nặng bao nhiêu kg và bay liên tục được bao nhiêu phút?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "3.8 kg",
+        "42 phút"
+      ],
+      "supporting_sentences": [
+        "Dòng máy bay trinh sát Đồng-Bằng M10 mang camera đa phổ 24 MP, nặng 3.8 kg và bay liên tục 42 phút mỗi lần sạc."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_14",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Sự cố mức P1 yêu cầu cô lập máy chủ và báo cáo lãnh đạo trong thời hạn nào?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "15 phút",
+        "30 phút"
+      ],
+      "supporting_sentences": [
+        "Sự cố mức Nghiêm trọng (P1) yêu cầu cô lập máy chủ bị xâm nhập trong vòng 15 phút và báo cáo ban lãnh đạo trong 30 phút."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_15",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Sự cố mức P2 yêu cầu phân tích nhật ký và vá lỗ hổng trong bao nhiêu giờ?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "2 giờ",
+        "24 giờ"
+      ],
+      "supporting_sentences": [
+        "Sự cố mức Cao (P2) yêu cầu hoàn tất phân tích nhật ký truy cập trong 2 giờ và vá lỗ hổng trong 24 giờ."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_16",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Ứng viên chương trình trao đổi Nhật Bản cần GPA và trình độ ngoại ngữ tối thiểu nào?",
+      "gold_doc_ids": [
+        "v8_doc_uni_exchange"
+      ],
+      "required_facts": [
+        "3.30/4.00",
+        "B2"
+      ],
+      "supporting_sentences": [
+        "Ứng viên chương trình trao đổi học kỳ tại Nhật Bản cần điểm tích lũy GPA tối thiểu 3.30/4.00 và chứng chỉ ngoại ngữ đạt trình độ B2 trở lên."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_17",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Trợ cấp sinh hoạt trao đổi Nhật Bản là bao nhiêu mỗi tháng và kéo dài tối đa mấy tháng?",
+      "gold_doc_ids": [
+        "v8_doc_uni_exchange"
+      ],
+      "required_facts": [
+        "18 triệu đồng",
+        "5 tháng"
+      ],
+      "supporting_sentences": [
+        "Sinh viên trúng tuyển nhận khoản trợ cấp sinh hoạt 18 triệu đồng mỗi tháng trong tối đa 5 tháng học tập."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_18",
+      "bucket": "multispan_compare",
+      "lang": "vi",
+      "query": "Hiệu suất biến tần bản 2024 là bao nhiêu phần trăm?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2024"
+      ],
+      "required_facts": [
+        "94.5%"
+      ],
+      "supporting_sentences": [
+        "Hệ thống lưới điện siêu nhỏ bản 2024 trang bị biến tần Helios-K1 đạt hiệu suất chuyển đổi 94.5% và công suất định mức 18 kW."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_19",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "What are the base stage temperature and median coherence time of QubitCore-72?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "12 mK",
+        "185 microseconds"
+      ],
+      "supporting_sentences": [
+        "Quantum processor QubitCore-72 operates at a base stage temperature of 12 mK and achieves a median coherence time of 185 microseconds."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_20",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "What power does CryoPulse-M4 consume and how many readout channels can it drive?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "420 W",
+        "128"
+      ],
+      "supporting_sentences": [
+        "Control rack CryoPulse-M4 consumes 420 W of electrical power and drives up to 128 microwave readout channels simultaneously."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_21",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "What are the orbital altitude and wet launch mass of OrbitMesh-S3?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "540 km",
+        "285 kg"
+      ],
+      "supporting_sentences": [
+        "Spacecraft bus OrbitMesh-S3 flies at an orbital altitude of 540 km with a wet launch mass of 285 kg."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_22",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "What throughput and distance does the OrbitMesh-S3 optical link sustain?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "100 Gbps",
+        "2,500 km"
+      ],
+      "supporting_sentences": [
+        "Its laser inter-satellite link sustains 100 Gbps optical throughput across 2,500 km separation distances."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_23",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "What are the energy density and 10%-to-80% charging time of the 2024 VoltCell-S1 cell?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2024"
+      ],
+      "required_facts": [
+        "380 Wh/kg",
+        "18 minutes"
+      ],
+      "supporting_sentences": [
+        "The 2024 prototype cell VoltCell-S1 delivers a gravimetric energy density of 380 Wh/kg and charges from 10% to 80% in 18 minutes."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_24",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "What are the energy density and 10%-to-80% charging time of the 2026 VoltCell-S2 cell?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "465 Wh/kg",
+        "11 minutes"
+      ],
+      "supporting_sentences": [
+        "The 2026 production cell VoltCell-S2 increases gravimetric energy density to 465 Wh/kg and charges from 10% to 80% in 11 minutes."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_25",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "Which EV battery revision charges faster from 10% to 80%, 2024 VoltCell-S1 or 2026 VoltCell-S2?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2024",
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "VoltCell-S2",
+        "11 minutes",
+        "18 minutes"
+      ],
+      "supporting_sentences": [
+        "The 2024 prototype cell VoltCell-S1 delivers a gravimetric energy density of 380 Wh/kg and charges from 10% to 80% in 18 minutes.",
+        "The 2026 production cell VoltCell-S2 increases gravimetric energy density to 465 Wh/kg and charges from 10% to 80% in 11 minutes."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_26",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "Which EV battery revision lasts more full cycles, VoltCell-S1 or VoltCell-S2?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2024",
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "VoltCell-S2",
+        "2,100",
+        "1,200"
+      ],
+      "supporting_sentences": [
+        "Bench durability testing of the 2024 VoltCell-S1 pack confirmed 1,200 full cycles before reaching 80% state of health.",
+        "Durability validation of the 2026 VoltCell-S2 pack confirmed 2,100 full cycles before reaching 80% state of health."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_27",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "Which runtime uses less memory, Zephyr-Q or Kestrel-S?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "Zephyr-Q",
+        "42 MB",
+        "88 MB"
+      ],
+      "supporting_sentences": [
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification.",
+        "Runtime Kestrel-S occupies 88 MB of memory, runs inference in 9.2 ms, and reaches 81.3% accuracy on offline document classification."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_28",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "Which runtime uses less memory, Zephyr-Q or Tundra-L?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "Tundra-L",
+        "31 MB",
+        "42 MB"
+      ],
+      "supporting_sentences": [
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification.",
+        "Runtime Tundra-L occupies 31 MB of memory, runs inference in 26.8 ms, and reaches 77.9% accuracy on offline document classification."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_29",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "Which runtime achieves lower inference latency, Zephyr-Q or Kestrel-S?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "Kestrel-S",
+        "9.2 ms",
+        "14.5 ms"
+      ],
+      "supporting_sentences": [
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification.",
+        "Runtime Kestrel-S occupies 88 MB of memory, runs inference in 9.2 ms, and reaches 81.3% accuracy on offline document classification."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_30",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "Which runtime achieves higher accuracy, Kestrel-S or Tundra-L?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "Kestrel-S",
+        "81.3%",
+        "77.9%"
+      ],
+      "supporting_sentences": [
+        "Runtime Kestrel-S occupies 88 MB of memory, runs inference in 9.2 ms, and reaches 81.3% accuracy on offline document classification.",
+        "Runtime Tundra-L occupies 31 MB of memory, runs inference in 26.8 ms, and reaches 77.9% accuracy on offline document classification."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_31",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "What are the memory footprint and accuracy of Zephyr-Q?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "42 MB",
+        "84.6%"
+      ],
+      "supporting_sentences": [
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_32",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "Which submersible can dive deeper, Abyssal-6000 or ReefScout-1500?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "Abyssal-6000",
+        "6,000 meters",
+        "1,500 meters"
+      ],
+      "supporting_sentences": [
+        "Submersible Abyssal-6000 is rated for a maximum operating depth of 6,000 meters and carries a 400 kHz multibeam bathymetric sonar.",
+        "Submersible ReefScout-1500 is rated for a maximum operating depth of 1,500 meters and weighs 145 kg in air."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_33",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "What are the depth rating and sonar frequency of Abyssal-6000?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "6,000 meters",
+        "400 kHz"
+      ],
+      "supporting_sentences": [
+        "Submersible Abyssal-6000 is rated for a maximum operating depth of 6,000 meters and carries a 400 kHz multibeam bathymetric sonar."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_34",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "What are the emission cap and audit frequency for Tier-1 industrial power plants?",
+      "gold_doc_ids": [
+        "v8_doc_en_climate_treaty"
+      ],
+      "required_facts": [
+        "310 gCO2/kWh",
+        "12 months"
+      ],
+      "supporting_sentences": [
+        "Tier-1 industrial power plants must keep carbon intensity below 310 gCO2/kWh and complete independent audits every 12 months."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MC_35",
+      "bucket": "multispan_compare",
+      "lang": "en",
+      "query": "Which tier has a stricter carbon cap, Tier-1 industrial plants or Tier-2 heating utilities?",
+      "gold_doc_ids": [
+        "v8_doc_en_climate_treaty"
+      ],
+      "required_facts": [
+        "Tier-1",
+        "310 gCO2/kWh",
+        "420 gCO2/kWh"
+      ],
+      "supporting_sentences": [
+        "Tier-1 industrial power plants must keep carbon intensity below 310 gCO2/kWh and complete independent audits every 12 months.",
+        "Tier-2 municipal heating utilities must keep carbon intensity below 420 gCO2/kWh and file quarterly fuel-mix disclosures."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MT_01",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Hệ thống lưới điện mặt trời bản 2024 dùng biến tần hiệu suất bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2024"
+      ],
+      "required_facts": [
+        "94.5%"
+      ],
+      "supporting_sentences": [
+        "Hệ thống lưới điện siêu nhỏ bản 2024 trang bị biến tần Helios-K1 đạt hiệu suất chuyển đổi 94.5% và công suất định mức 18 kW."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_solar",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MT_02",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Còn bản 2026 thì sao?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "97.2%"
+      ],
+      "supporting_sentences": [
+        "Hệ thống lưới điện siêu nhỏ bản 2026 nâng cấp lên biến tần Helios-K2 đạt hiệu suất chuyển đổi 97.2% và công suất định mức 25 kW."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_solar",
+      "turn_index": 1,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "Hệ thống lưới điện mặt trời bản 2024 dùng biến tần hiệu suất bao nhiêu?"
+        },
+        {
+          "role": "assistant",
+          "content": "Hệ thống lưới điện siêu nhỏ bản 2024 trang bị biến tần Helios-K1 đạt hiệu suất chuyển đổi 94.5% và công suất định mức 18 kW."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_03",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Cụm pin lưu trữ của bản đó có dung lượng bao nhiêu kWh?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "90 kWh"
+      ],
+      "supporting_sentences": [
+        "Cụm pin lưu trữ Lithium-Sắt-Phốt phát bản 2026 tăng dung lượng khả dụng lên 90 kWh và tuổi thọ thiết kế 6,200 chu kỳ sạc xả."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_solar",
+      "turn_index": 2,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "Hệ thống lưới điện mặt trời bản 2024 dùng biến tần hiệu suất bao nhiêu?"
+        },
+        {
+          "role": "assistant",
+          "content": "Hệ thống lưới điện siêu nhỏ bản 2024 trang bị biến tần Helios-K1 đạt hiệu suất chuyển đổi 94.5% và công suất định mức 18 kW."
+        },
+        {
+          "role": "user",
+          "content": "Còn bản 2026 thì sao?"
+        },
+        {
+          "role": "assistant",
+          "content": "Hệ thống lưới điện siêu nhỏ bản 2026 nâng cấp lên biến tần Helios-K2 đạt hiệu suất chuyển đổi 97.2% và công suất định mức 25 kW."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_04",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Cầu tàu số 7 tại Cảng Cái Mép lắp đặt cẩu giàn mã hiệu gì?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "Mariner-C7"
+      ],
+      "supporting_sentences": [
+        "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_port",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MT_05",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Sức nâng tối đa của nó là bao nhiêu tấn?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "80 tấn"
+      ],
+      "supporting_sentences": [
+        "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_port",
+      "turn_index": 1,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "Cầu tàu số 7 tại Cảng Cái Mép lắp đặt cẩu giàn mã hiệu gì?"
+        },
+        {
+          "role": "assistant",
+          "content": "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_06",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Ai là kỹ sư trưởng phụ trách bảo trì thiết bị đó?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "Trần Quốc Bảo"
+      ],
+      "supporting_sentences": [
+        "Kỹ sư trưởng phụ trách bảo trì cẩu Mariner-C7 là ông Trần Quốc Bảo, người từng thiết kế hệ thống chống lắc tại Cảng Hải Phòng năm 2019."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_port",
+      "turn_index": 2,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "Cầu tàu số 7 tại Cảng Cái Mép lắp đặt cẩu giàn mã hiệu gì?"
+        },
+        {
+          "role": "assistant",
+          "content": "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container."
+        },
+        {
+          "role": "user",
+          "content": "Sức nâng tối đa của nó là bao nhiêu tấn?"
+        },
+        {
+          "role": "assistant",
+          "content": "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_07",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "So sánh vận tốc tối đa giữa Sao-Việt S1 và Vận-Tải F2, mẫu nào nhanh hơn?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "Sao-Việt S1",
+        "320 km/h",
+        "160 km/h"
+      ],
+      "supporting_sentences": [
+        "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn.",
+        "Đoàn tàu hàng nhanh mẫu Vận-Tải F2 đạt vận tốc khai thác tối đa 160 km/h với tải trọng trục 22.5 tấn."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_rail",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MT_08",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Tải trọng trục của mẫu nhanh hơn đó là bao nhiêu?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "17 tấn"
+      ],
+      "supporting_sentences": [
+        "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_rail",
+      "turn_index": 1,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "So sánh vận tốc tối đa giữa Sao-Việt S1 và Vận-Tải F2, mẫu nào nhanh hơn?"
+        },
+        {
+          "role": "assistant",
+          "content": "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn. Đoàn tàu hàng nhanh mẫu Vận-Tải F2 đạt vận tốc khai thác tối đa 160 km/h với tải trọng trục 22.5 tấn."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_09",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Đơn vị nào cung cấp bộ hãm tái sinh cho mẫu đó?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "Tập đoàn Cơ khí Nam Á"
+      ],
+      "supporting_sentences": [
+        "Nhà cung cấp bộ hãm tái sinh cho mẫu Sao-Việt S1 là Tập đoàn Cơ khí Nam Á có nhà máy chính tại Đồng Nai."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_rail",
+      "turn_index": 2,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "So sánh vận tốc tối đa giữa Sao-Việt S1 và Vận-Tải F2, mẫu nào nhanh hơn?"
+        },
+        {
+          "role": "assistant",
+          "content": "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn. Đoàn tàu hàng nhanh mẫu Vận-Tải F2 đạt vận tốc khai thác tối đa 160 km/h với tải trọng trục 22.5 tấn."
+        },
+        {
+          "role": "user",
+          "content": "Tải trọng trục của mẫu nhanh hơn đó là bao nhiêu?"
+        },
+        {
+          "role": "assistant",
+          "content": "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_10",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Hợp tác xã Nông nghiệp An Giang triển khai dòng máy bay nào?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "Lúa-Xanh A40"
+      ],
+      "supporting_sentences": [
+        "Hợp tác xã Nông nghiệp An Giang triển khai đội bay Lúa-Xanh A40 để phun chế phẩm vi sinh trên 450 hecta lúa vụ Đông Xuân."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_drone",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MT_11",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Nó mang được bình phun nặng bao nhiêu kg?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "40 kg"
+      ],
+      "supporting_sentences": [
+        "Dòng máy bay không người lái Lúa-Xanh A40 mang tải trọng bình phun 40 kg và bay liên tục 14 phút mỗi lần sạc."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_drone",
+      "turn_index": 1,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "Hợp tác xã Nông nghiệp An Giang triển khai dòng máy bay nào?"
+        },
+        {
+          "role": "assistant",
+          "content": "Hợp tác xã Nông nghiệp An Giang triển khai đội bay Lúa-Xanh A40 để phun chế phẩm vi sinh trên 450 hecta lúa vụ Đông Xuân."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_12",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Trạm bảo dưỡng của dòng này đặt ở thành phố nào?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "Cần Thơ"
+      ],
+      "supporting_sentences": [
+        "Trạm bảo dưỡng khu vực của dòng Lúa-Xanh A40 đặt tại thành phố Cần Thơ do kỹ sư Võ Minh Khang phụ trách."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_drone",
+      "turn_index": 2,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "Hợp tác xã Nông nghiệp An Giang triển khai dòng máy bay nào?"
+        },
+        {
+          "role": "assistant",
+          "content": "Hợp tác xã Nông nghiệp An Giang triển khai đội bay Lúa-Xanh A40 để phun chế phẩm vi sinh trên 450 hecta lúa vụ Đông Xuân."
+        },
+        {
+          "role": "user",
+          "content": "Nó mang được bình phun nặng bao nhiêu kg?"
+        },
+        {
+          "role": "assistant",
+          "content": "Dòng máy bay không người lái Lúa-Xanh A40 mang tải trọng bình phun 40 kg và bay liên tục 14 phút mỗi lần sạc."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_13",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Trung tâm SOC dùng nền tảng SIEM nội bộ tên gì?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "Sentinel-VN"
+      ],
+      "supporting_sentences": [
+        "Trung tâm SOC sử dụng nền tảng SIEM nội bộ mã hiệu Sentinel-VN lưu trữ nhật ký thô tối thiểu 365 ngày theo quy định kiểm toán."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_soc",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MT_14",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Nó lưu nhật ký thô tối thiểu bao nhiêu ngày?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "365 ngày"
+      ],
+      "supporting_sentences": [
+        "Trung tâm SOC sử dụng nền tảng SIEM nội bộ mã hiệu Sentinel-VN lưu trữ nhật ký thô tối thiểu 365 ngày theo quy định kiểm toán."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_soc",
+      "turn_index": 1,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "Trung tâm SOC dùng nền tảng SIEM nội bộ tên gì?"
+        },
+        {
+          "role": "assistant",
+          "content": "Trung tâm SOC sử dụng nền tảng SIEM nội bộ mã hiệu Sentinel-VN lưu trữ nhật ký thô tối thiểu 365 ngày theo quy định kiểm toán."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_15",
+      "bucket": "multiturn_coref",
+      "lang": "vi",
+      "query": "Còn sự cố P1 thì phải cô lập máy chủ trong bao nhiêu phút?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "15 phút"
+      ],
+      "supporting_sentences": [
+        "Sự cố mức Nghiêm trọng (P1) yêu cầu cô lập máy chủ bị xâm nhập trong vòng 15 phút và báo cáo ban lãnh đạo trong 30 phút."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_vi_soc",
+      "turn_index": 2,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "Trung tâm SOC dùng nền tảng SIEM nội bộ tên gì?"
+        },
+        {
+          "role": "assistant",
+          "content": "Trung tâm SOC sử dụng nền tảng SIEM nội bộ mã hiệu Sentinel-VN lưu trữ nhật ký thô tối thiểu 365 ngày theo quy định kiểm toán."
+        },
+        {
+          "role": "user",
+          "content": "Nó lưu nhật ký thô tối thiểu bao nhiêu ngày?"
+        },
+        {
+          "role": "assistant",
+          "content": "Trung tâm SOC sử dụng nền tảng SIEM nội bộ mã hiệu Sentinel-VN lưu trữ nhật ký thô tối thiểu 365 ngày theo quy định kiểm toán."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_16",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "Which runtime achieves higher accuracy, Zephyr-Q or Kestrel-S?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "Zephyr-Q",
+        "84.6%",
+        "81.3%"
+      ],
+      "supporting_sentences": [
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification.",
+        "Runtime Kestrel-S occupies 88 MB of memory, runs inference in 9.2 ms, and reaches 81.3% accuracy on offline document classification."
+      ],
+      "answer_type": "comparison",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_compiler",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MT_17",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "Who authored it?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "Clara Mendoza"
+      ],
+      "supporting_sentences": [
+        "The highest-accuracy runtime Zephyr-Q was authored by Dr. Clara Mendoza, who directs the TinySystems Research Group in Austin."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_compiler",
+      "turn_index": 1,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "Which runtime achieves higher accuracy, Zephyr-Q or Kestrel-S?"
+        },
+        {
+          "role": "assistant",
+          "content": "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification. Runtime Kestrel-S occupies 88 MB of memory, runs inference in 9.2 ms, and reaches 81.3% accuracy on offline document classification."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_18",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "Where is her research group located?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "Austin"
+      ],
+      "supporting_sentences": [
+        "The highest-accuracy runtime Zephyr-Q was authored by Dr. Clara Mendoza, who directs the TinySystems Research Group in Austin."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_compiler",
+      "turn_index": 2,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "Which runtime achieves higher accuracy, Zephyr-Q or Kestrel-S?"
+        },
+        {
+          "role": "assistant",
+          "content": "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification. Runtime Kestrel-S occupies 88 MB of memory, runs inference in 9.2 ms, and reaches 81.3% accuracy on offline document classification."
+        },
+        {
+          "role": "user",
+          "content": "Who authored it?"
+        },
+        {
+          "role": "assistant",
+          "content": "The highest-accuracy runtime Zephyr-Q was authored by Dr. Clara Mendoza, who directs the TinySystems Research Group in Austin."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_19",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "What energy density does the 2024 VoltCell-S1 cell achieve?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2024"
+      ],
+      "required_facts": [
+        "380 Wh/kg"
+      ],
+      "supporting_sentences": [
+        "The 2024 prototype cell VoltCell-S1 delivers a gravimetric energy density of 380 Wh/kg and charges from 10% to 80% in 18 minutes."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_ev",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MT_20",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "What about the 2026 revision?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "465 Wh/kg"
+      ],
+      "supporting_sentences": [
+        "The 2026 production cell VoltCell-S2 increases gravimetric energy density to 465 Wh/kg and charges from 10% to 80% in 11 minutes."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_ev",
+      "turn_index": 1,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "What energy density does the 2024 VoltCell-S1 cell achieve?"
+        },
+        {
+          "role": "assistant",
+          "content": "The 2024 prototype cell VoltCell-S1 delivers a gravimetric energy density of 380 Wh/kg and charges from 10% to 80% in 18 minutes."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_21",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "Which factory manufactures that 2026 cell?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "Giga-B",
+        "Munich"
+      ],
+      "supporting_sentences": [
+        "Commercial factory Giga-B in Munich manufactures VoltCell-S2 cells at 4.5 GWh annual capacity."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_ev",
+      "turn_index": 2,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "What energy density does the 2024 VoltCell-S1 cell achieve?"
+        },
+        {
+          "role": "assistant",
+          "content": "The 2024 prototype cell VoltCell-S1 delivers a gravimetric energy density of 380 Wh/kg and charges from 10% to 80% in 18 minutes."
+        },
+        {
+          "role": "user",
+          "content": "What about the 2026 revision?"
+        },
+        {
+          "role": "assistant",
+          "content": "The 2026 production cell VoltCell-S2 increases gravimetric energy density to 465 Wh/kg and charges from 10% to 80% in 11 minutes."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_22",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "Which submersible does oceanographic vessel RV Horizon deploy?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "Abyssal-6000"
+      ],
+      "supporting_sentences": [
+        "Oceanographic vessel RV Horizon deploys Abyssal-6000 during hydrothermal vent expeditions along the Mariana Trench."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_rov",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MT_23",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "What is its maximum operating depth?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "6,000 meters"
+      ],
+      "supporting_sentences": [
+        "Submersible Abyssal-6000 is rated for a maximum operating depth of 6,000 meters and carries a 400 kHz multibeam bathymetric sonar."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_rov",
+      "turn_index": 1,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "Which submersible does oceanographic vessel RV Horizon deploy?"
+        },
+        {
+          "role": "assistant",
+          "content": "Oceanographic vessel RV Horizon deploys Abyssal-6000 during hydrothermal vent expeditions along the Mariana Trench."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_24",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "What sonar frequency does it carry?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "400 kHz"
+      ],
+      "supporting_sentences": [
+        "Submersible Abyssal-6000 is rated for a maximum operating depth of 6,000 meters and carries a 400 kHz multibeam bathymetric sonar."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_rov",
+      "turn_index": 2,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "Which submersible does oceanographic vessel RV Horizon deploy?"
+        },
+        {
+          "role": "assistant",
+          "content": "Oceanographic vessel RV Horizon deploys Abyssal-6000 during hydrothermal vent expeditions along the Mariana Trench."
+        },
+        {
+          "role": "user",
+          "content": "What is its maximum operating depth?"
+        },
+        {
+          "role": "assistant",
+          "content": "Submersible Abyssal-6000 is rated for a maximum operating depth of 6,000 meters and carries a 400 kHz multibeam bathymetric sonar."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_25",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "What is the base stage temperature of QubitCore-72?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "12 mK"
+      ],
+      "supporting_sentences": [
+        "Quantum processor QubitCore-72 operates at a base stage temperature of 12 mK and achieves a median coherence time of 185 microseconds."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_quantum",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MT_26",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "Where was it installed?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "Zurich"
+      ],
+      "supporting_sentences": [
+        "The Alpine Photonics Institute installed QubitCore-72 inside its low-vibration underground bunker in Zurich."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_quantum",
+      "turn_index": 1,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "What is the base stage temperature of QubitCore-72?"
+        },
+        {
+          "role": "assistant",
+          "content": "Quantum processor QubitCore-72 operates at a base stage temperature of 12 mK and achieves a median coherence time of 185 microseconds."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_27",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "Who led its thermal shielding redesign?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "Hannah Lindholm"
+      ],
+      "supporting_sentences": [
+        "Chief hardware architect Dr. Hannah Lindholm led the thermal shielding redesign for QubitCore-72 in 2024."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_quantum",
+      "turn_index": 2,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "What is the base stage temperature of QubitCore-72?"
+        },
+        {
+          "role": "assistant",
+          "content": "Quantum processor QubitCore-72 operates at a base stage temperature of 12 mK and achieves a median coherence time of 185 microseconds."
+        },
+        {
+          "role": "user",
+          "content": "Where was it installed?"
+        },
+        {
+          "role": "assistant",
+          "content": "The Alpine Photonics Institute installed QubitCore-72 inside its low-vibration underground bunker in Zurich."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_28",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "At what altitude does OrbitMesh-S3 orbit Earth?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "540 km"
+      ],
+      "supporting_sentences": [
+        "Spacecraft bus OrbitMesh-S3 flies at an orbital altitude of 540 km with a wet launch mass of 285 kg."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_leo",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_MT_29",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "Where is its mission control center located?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "Tromso",
+        "Norway"
+      ],
+      "supporting_sentences": [
+        "Mission control for OrbitMesh-S3 is managed from the Nordic Telemetry Center located in Tromso, Norway."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_leo",
+      "turn_index": 1,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "At what altitude does OrbitMesh-S3 orbit Earth?"
+        },
+        {
+          "role": "assistant",
+          "content": "Spacecraft bus OrbitMesh-S3 flies at an orbital altitude of 540 km with a wet launch mass of 285 kg."
+        }
+      ]
+    },
+    {
+      "id": "V8_MT_30",
+      "bucket": "multiturn_coref",
+      "lang": "en",
+      "query": "Who designed its Hall-effect thruster?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "Kenji Takahashi"
+      ],
+      "supporting_sentences": [
+        "Propulsion engineer Kenji Takahashi designed the krypton Hall-effect thruster mounted on OrbitMesh-S3."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "dlg_en_leo",
+      "turn_index": 2,
+      "prior_turns": [
+        {
+          "role": "user",
+          "content": "At what altitude does OrbitMesh-S3 orbit Earth?"
+        },
+        {
+          "role": "assistant",
+          "content": "Spacecraft bus OrbitMesh-S3 flies at an orbital altitude of 540 km with a wet launch mass of 285 kg."
+        },
+        {
+          "role": "user",
+          "content": "Where is its mission control center located?"
+        },
+        {
+          "role": "assistant",
+          "content": "Mission control for OrbitMesh-S3 is managed from the Nordic Telemetry Center located in Tromso, Norway."
+        }
+      ]
+    },
+    {
+      "id": "V8_NC_01",
+      "bucket": "noaccent_crosslang",
+      "lang": "vi",
+      "query": "bien tan Helios-K1 ban 2024 co hieu suat bao nhieu phan tram?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2024"
+      ],
+      "required_facts": [
+        "94.5%"
+      ],
+      "supporting_sentences": [
+        "Hệ thống lưới điện siêu nhỏ bản 2024 trang bị biến tần Helios-K1 đạt hiệu suất chuyển đổi 94.5% và công suất định mức 18 kW."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_02",
+      "bucket": "noaccent_crosslang",
+      "lang": "vi",
+      "query": "cum pin luu tru nam 2026 co dung luong bao nhieu kWh?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "90 kWh"
+      ],
+      "supporting_sentences": [
+        "Cụm pin lưu trữ Lithium-Sắt-Phốt phát bản 2026 tăng dung lượng khả dụng lên 90 kWh và tuổi thọ thiết kế 6,200 chu kỳ sạc xả."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_03",
+      "bucket": "noaccent_crosslang",
+      "lang": "vi",
+      "query": "cau gian Mariner-C7 co suc nang toi da bao nhieu tan?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "80 tấn"
+      ],
+      "supporting_sentences": [
+        "Cầu tàu số 7 lắp đặt cẩu giàn mã hiệu Mariner-C7 có sức nâng tối đa 80 tấn và tầm với 24 hàng container."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_04",
+      "bucket": "noaccent_crosslang",
+      "lang": "vi",
+      "query": "mau RNA duoc luu tru trong tu CryoSafe-80 o nhiet do bao nhieu?",
+      "gold_doc_ids": [
+        "v8_doc_biotech_lab"
+      ],
+      "required_facts": [
+        "-80 độ C"
+      ],
+      "supporting_sentences": [
+        "Mẫu RNA sau tách chiết phải được lưu trữ ngay trong tủ âm sâu CryoSafe-80 duy trì nhiệt độ ổn định -80 độ C."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_05",
+      "bucket": "noaccent_crosslang",
+      "lang": "vi",
+      "query": "doan tau Sao-Viet S1 dat van toc toi da bao nhieu km/h?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "320 km/h"
+      ],
+      "supporting_sentences": [
+        "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_06",
+      "bucket": "noaccent_crosslang",
+      "lang": "vi",
+      "query": "tai khoan doanh nghiep FinCore co han muc chuyen khoan bao nhieu ty dong moi ngay?",
+      "gold_doc_ids": [
+        "v8_doc_fintech_sla"
+      ],
+      "required_facts": [
+        "5 tỷ đồng"
+      ],
+      "supporting_sentences": [
+        "Tài khoản doanh nghiệp tiêu chuẩn có hạn mức chuyển khoản tối đa 5 tỷ đồng mỗi ngày với phí xác thực chữ ký số 0 đồng."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_07",
+      "bucket": "noaccent_crosslang",
+      "lang": "vi",
+      "query": "dong drone Lua-Xanh A40 bay lien tuc bao nhieu phut moi lan sac?",
+      "gold_doc_ids": [
+        "v8_doc_agritech_drone"
+      ],
+      "required_facts": [
+        "14 phút"
+      ],
+      "supporting_sentences": [
+        "Dòng máy bay không người lái Lúa-Xanh A40 mang tải trọng bình phun 40 kg và bay liên tục 14 phút mỗi lần sạc."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_08",
+      "bucket": "noaccent_crosslang",
+      "lang": "vi",
+      "query": "su co muc P2 yeu cau va lo hong trong bao nhieu gio?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "24 giờ"
+      ],
+      "supporting_sentences": [
+        "Sự cố mức Cao (P2) yêu cầu hoàn tất phân tích nhật ký truy cập trong 2 giờ và vá lỗ hổng trong 24 giờ."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_09",
+      "bucket": "noaccent_crosslang",
+      "lang": "vi",
+      "query": "ung vien trao doi Nhat Ban can GPA toi thieu bao nhieu?",
+      "gold_doc_ids": [
+        "v8_doc_uni_exchange"
+      ],
+      "required_facts": [
+        "3.30/4.00"
+      ],
+      "supporting_sentences": [
+        "Ứng viên chương trình trao đổi học kỳ tại Nhật Bản cần điểm tích lũy GPA tối thiểu 3.30/4.00 và chứng chỉ ngoại ngữ đạt trình độ B2 trở lên."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_10",
+      "bucket": "noaccent_crosslang",
+      "lang": "vi",
+      "query": "ai la truong nhom xet nghiem gen tai Phong Dong Nam?",
+      "gold_doc_ids": [
+        "v8_doc_biotech_lab"
+      ],
+      "required_facts": [
+        "Lê Hoàng Mai"
+      ],
+      "supporting_sentences": [
+        "Trưởng nhóm xét nghiệm gen tại Phòng Đông Nam là Tiến sĩ Lê Hoàng Mai, trụ sở làm việc đặt tại Khu Công nghệ cao Thủ Đức."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_11",
+      "bucket": "noaccent_crosslang",
+      "lang": "cross",
+      "query": "Bộ xử lý lượng tử QubitCore-72 hoạt động ở nhiệt độ bao nhiêu mK?",
+      "gold_doc_ids": [
+        "v8_doc_en_quantum_cryo"
+      ],
+      "required_facts": [
+        "12 mK"
+      ],
+      "supporting_sentences": [
+        "Quantum processor QubitCore-72 operates at a base stage temperature of 12 mK and achieves a median coherence time of 185 microseconds."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_12",
+      "bucket": "noaccent_crosslang",
+      "lang": "cross",
+      "query": "Vệ tinh OrbitMesh-S3 bay ở độ cao quỹ đạo bao nhiêu km?",
+      "gold_doc_ids": [
+        "v8_doc_en_satellite_leo"
+      ],
+      "required_facts": [
+        "540 km"
+      ],
+      "supporting_sentences": [
+        "Spacecraft bus OrbitMesh-S3 flies at an orbital altitude of 540 km with a wet launch mass of 285 kg."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_13",
+      "bucket": "noaccent_crosslang",
+      "lang": "cross",
+      "query": "Pin thể rắn VoltCell-S2 năm 2026 đạt mật độ năng lượng bao nhiêu Wh/kg?",
+      "gold_doc_ids": [
+        "v8_doc_en_ev_battery_2026"
+      ],
+      "required_facts": [
+        "465 Wh/kg"
+      ],
+      "supporting_sentences": [
+        "The 2026 production cell VoltCell-S2 increases gravimetric energy density to 465 Wh/kg and charges from 10% to 80% in 11 minutes."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_14",
+      "bucket": "noaccent_crosslang",
+      "lang": "cross",
+      "query": "Runtime Zephyr-Q chiếm bao nhiêu MB bộ nhớ và đạt độ chính xác bao nhiêu phần trăm?",
+      "gold_doc_ids": [
+        "v8_doc_en_compiler_ir"
+      ],
+      "required_facts": [
+        "42 MB",
+        "84.6%"
+      ],
+      "supporting_sentences": [
+        "Runtime Zephyr-Q occupies 42 MB of memory, runs inference in 14.5 ms, and reaches 84.6% accuracy on offline document classification."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_15",
+      "bucket": "noaccent_crosslang",
+      "lang": "cross",
+      "query": "Tàu lặn tự hành Abyssal-6000 lặn sâu tối đa bao nhiêu mét?",
+      "gold_doc_ids": [
+        "v8_doc_en_ocean_rov"
+      ],
+      "required_facts": [
+        "6,000 meters"
+      ],
+      "supporting_sentences": [
+        "Submersible Abyssal-6000 is rated for a maximum operating depth of 6,000 meters and carries a 400 kHz multibeam bathymetric sonar."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_16",
+      "bucket": "noaccent_crosslang",
+      "lang": "cross",
+      "query": "What is the conversion efficiency of the 2026 Helios-K2 inverter?",
+      "gold_doc_ids": [
+        "v8_doc_solar_2026"
+      ],
+      "required_facts": [
+        "97.2%"
+      ],
+      "supporting_sentences": [
+        "Hệ thống lưới điện siêu nhỏ bản 2026 nâng cấp lên biến tần Helios-K2 đạt hiệu suất chuyển đổi 97.2% và công suất định mức 25 kW."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_17",
+      "bucket": "noaccent_crosslang",
+      "lang": "cross",
+      "query": "What maximum lifting capacity does crane Titan-C4 have?",
+      "gold_doc_ids": [
+        "v8_doc_maritime_port"
+      ],
+      "required_facts": [
+        "65 tấn"
+      ],
+      "supporting_sentences": [
+        "Cầu tàu số 4 sử dụng hệ thống cẩu giàn tự hành mã hiệu Titan-C4 có sức nâng tối đa 65 tấn và tầm với 22 hàng container."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_18",
+      "bucket": "noaccent_crosslang",
+      "lang": "cross",
+      "query": "What is the maximum operating speed of the Sao-Việt S1 train?",
+      "gold_doc_ids": [
+        "v8_doc_rail_logistics"
+      ],
+      "required_facts": [
+        "320 km/h"
+      ],
+      "supporting_sentences": [
+        "Đoàn tàu cao tốc mẫu Sao-Việt S1 đạt vận tốc khai thác tối đa 320 km/h với tải trọng trục 17 tấn."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_19",
+      "bucket": "noaccent_crosslang",
+      "lang": "cross",
+      "query": "How long does Sentinel-VN retain raw security logs?",
+      "gold_doc_ids": [
+        "v8_doc_cyber_soc"
+      ],
+      "required_facts": [
+        "365 ngày"
+      ],
+      "supporting_sentences": [
+        "Trung tâm SOC sử dụng nền tảng SIEM nội bộ mã hiệu Sentinel-VN lưu trữ nhật ký thô tối thiểu 365 ngày theo quy định kiểm toán."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    },
+    {
+      "id": "V8_NC_20",
+      "bucket": "noaccent_crosslang",
+      "lang": "cross",
+      "query": "What is the RTO recovery target of FinCore payment system?",
+      "gold_doc_ids": [
+        "v8_doc_fintech_sla"
+      ],
+      "required_facts": [
+        "4 phút"
+      ],
+      "supporting_sentences": [
+        "Hệ thống thanh toán lõi cam kết mục tiêu điểm khôi phục dữ liệu RPO bằng 0 giây và mục tiêu thời gian khôi phục dịch vụ RTO tối đa 4 phút."
+      ],
+      "answer_type": "factoid",
+      "should_refuse": false,
+      "binary_gold": "",
+      "dialogue_id": "",
+      "turn_index": 0,
+      "prior_turns": []
+    }
+  ]
+}

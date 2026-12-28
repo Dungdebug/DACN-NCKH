@@ -121,13 +121,40 @@ def _extract_entities_bilingual(query: str) -> Tuple[List[str], str]:
 
     if len(entities) < 2:
         m_than = re.search(
-            r"^\s*(?:is|was|are|were)\s+(.+?)\s+(?:older|younger|earlier|newer|higher|larger|bigger|more|less|lower|smaller|faster|slower)\s+than\s+(.+)$",
+            r"^\s*(?:is|was|are|were)\s+(.+?)\s+(?:older|younger|earlier|newer|higher|larger|bigger|more|less|lower|smaller|faster|slower)\s+than\s+([^,?]+)",
             q,
             re.IGNORECASE,
         )
         if m_than:
             entities = [m_than.group(1).strip(" \"'"), m_than.group(2).strip(" \"'")]
             predicate = q
+
+    if len(entities) < 2:
+        m_does_than = re.search(
+            r"^\s*(?:does|did|do)\s+(.+?)\s+(?:have|offer|provide|deliver|reach|achieve|require|use|cost|weigh|run)\s+(?:a\s+)?(?:higher|lower|more|less|larger|bigger|smaller|greater|faster|slower|longer|shorter|older|newer)\s+.+?\s+than\s+([^,?]+)",
+            q,
+            re.IGNORECASE,
+        )
+        if m_does_than:
+            entities = [m_does_than.group(1).strip(" \"'"), m_does_than.group(2).strip(" \"'")]
+            predicate = q
+
+    if len(entities) < 2:
+        m_vi_cmp_bin = re.search(
+            r"^(.+?)\s+(?:có|co|đạt|dat)\s+.+?\s+(?:cao\s+hơn|cao\s+hon|thấp\s+hơn|thap\s+hon|lớn\s+hơn|lon\s+hon|nhỏ\s+hơn|nho\s+hon|nhanh\s+hơn|nhanh\s+hon|chậm\s+hơn|cham\s+hon|nhiều\s+hơn|nhieu\s+hon|ít\s+hơn|it\s+hon|sớm\s+hơn|som\s+hon|muộn\s+hơn|muon\s+hon)\s+(?:so\s+với\s+|so\s+voi\s+)?(.+?)(?:\s+(?:không|khong|đúng\s+không|phải\s+không))?$",
+            q,
+            re.IGNORECASE,
+        )
+        if m_vi_cmp_bin:
+            a_v = m_vi_cmp_bin.group(1).strip(" ,\"'")
+            b_v = m_vi_cmp_bin.group(2).strip(" ,\"'")
+            if a_v and b_v and len(a_v) <= 60 and len(b_v) <= 60:
+                # Strip leading generic classifiers when B is a short code ("Đoàn tàu Vận-Tải F2" vs "Sao-Việt S1")
+                m_lead_cls = re.match(r"^(?:đoàn\s+tàu|doan\s+tau|mô\s+hình|mo\s+hinh|biến\s+tần|bien\s+tan|cẩu\s+giàn|cau\s+gian|dòng|mẫu|hệ\s+thống)\s+(.+)$", a_v, re.IGNORECASE)
+                if m_lead_cls and len(b_v.split()) <= 3:
+                    a_v = m_lead_cls.group(1).strip()
+                entities = [a_v, b_v]
+                predicate = q
 
     # 3. Vietnamese dual-entity patterns:
     # "Giữa nút biên Alpha-1 và Beta-2, ..." | "Giữa chương trình kỹ sư năm 2024 và năm 2026, ..."
@@ -141,16 +168,15 @@ def _extract_entities_bilingual(query: str) -> Tuple[List[str], str]:
         if m_vi_between:
             a_raw = m_vi_between.group(1).strip(" ,")
             b_raw = m_vi_between.group(2).strip(" ,")
-            # Strip leading generic noun on A when B is a short code/year ("nút biên Alpha-1" & "Beta-2")
+            # Generic leading classifier stripping when B is a short code/year ("mô hình A" & "B")
             m_prefix = re.match(
-                r"^(?:nút\s+biên|nut\s+bien|mô\s+hình|mo\s+hinh|tài\s+liệu|tai\s+lieu|chương\s+trình\s+(?:kỹ\s+sư|cử\s+nhân)|chuong\s+trinh\s+(?:ky\s+su|cu\s+nhan))\s+(.+)$",
+                r"^([a-zà-ỹ]+\s+[a-zà-ỹ]+(?:\s+[a-zà-ỹ]+)?)\s+([A-Z0-9][^\s,]*|\d{4}|(?:năm|khóa)\s+\d{4})$",
                 a_raw,
                 re.IGNORECASE,
             )
             if m_prefix and len(b_raw.split()) <= 3:
-                prefix_noun = a_raw[: m_prefix.start(1)].strip()
-                a_clean = m_prefix.group(1).strip()
-                # Keep full noun for year-distinguished programs ("chương trình kỹ sư 2024" vs "chương trình kỹ sư 2026")
+                prefix_noun = m_prefix.group(1).strip()
+                a_clean = m_prefix.group(2).strip()
                 if re.search(r"\b(?:19|20)\d{2}\b", a_clean) and re.search(r"\b(?:19|20)\d{2}\b", b_raw):
                     entities = [f"{prefix_noun} {a_clean}".strip(), f"{prefix_noun} {b_raw}".strip()]
                 else:
@@ -169,12 +195,26 @@ def _extract_entities_bilingual(query: str) -> Tuple[List[str], str]:
             a_raw = m_vi_both.group(1).strip(" ,")
             b_raw = m_vi_both.group(2).strip(" ,")
             pred_raw = m_vi_both.group(3).strip()
-            m_prog = re.match(r"^(chương\s+trình\s+(?:cử\s+nhân|kỹ\s+sư)|chuong\s+trinh\s+(?:cu\s+nhan|ky\s+su))\s+(.+)$", a_raw, re.IGNORECASE)
-            if m_prog and len(b_raw.split()) <= 3:
-                entities = [a_raw, f"{m_prog.group(1)} {b_raw}"]
+            m_shared = re.match(r"^([a-zà-ỹ]+(?:\s+[a-zà-ỹ]+){1,3})\s+((?:năm|khóa|bản|mẫu|phiên\s+bản)\s+\S+|\d{4})$", a_raw, re.IGNORECASE)
+            if m_shared and len(b_raw.split()) <= 3:
+                entities = [a_raw, f"{m_shared.group(1)} {b_raw}"]
             else:
                 entities = [a_raw, b_raw]
             predicate = pred_raw
+
+    # 4. General VI/EN comparison pairs: "So sánh X và Y" / "Compare X and Y" / "X vs Y"
+    if len(entities) < 2:
+        m_cmp = re.search(
+            r"(?:so\s+sánh|so\s+sanh|đối\s+chiếu|doi\s+chieu|compare)\s+(.+?)\s+(?:và|va|với|voi|and|vs\.?|versus)\s+([^,?.;]+)",
+            q,
+            re.IGNORECASE,
+        )
+        if m_cmp:
+            a_c = re.sub(r"^(?:giữa|giua|between)\s+", "", m_cmp.group(1).strip(" ,\"'"), flags=re.IGNORECASE)
+            b_c = re.sub(r"\s+(?:về|ve|theo|trong|on|in|for|by|as\s+a\s+table).*$", "", m_cmp.group(2).strip(" ,\"'"), flags=re.IGNORECASE)
+            if a_c and b_c and a_c.lower() != b_c.lower():
+                entities = [a_c, b_c]
+                predicate = q
 
     return entities[:2], predicate
 
@@ -227,18 +267,22 @@ def plan_query(query: str) -> QueryPlan:
         span_type = "year"
     elif re.search(r"\b(bao nhieu phan tram|phan tram|ty le|percent|percentage)\b", folded):
         span_type = "percent"
-    elif re.search(r"\b(bao nhieu|how much|how many|muc nao|toi thieu|toi da|thong luong|do tre|vram|tin chi|diem|trieu|ty dong|mmhg|ielts)\b", folded):
+    elif re.search(
+        r"\b(bao nhieu|how much|how many|how long|how deep|how cold|how far|muc nao|toi thieu|toi da|"
+        r"thong luong|do tre|vram|tin chi|diem|trieu|ty dong|mmhg|ielts|altitude|depth|mass|weight|"
+        r"distance|capacity|latency|frequency|bandwidth|power|voltage|temperature|stipend|tro cap|hoc bong)\b",
+        folded,
+    ):
         span_type = "number"
-    elif re.search(r"\b(who|ai la|giang vien|ky su|giam doc|governor|author|ceo)\b", folded):
+    elif re.search(r"\b(who|ai la|giang vien|ky su|giam doc|governor|author|ceo|truong ca|truong nhom|dieu phoi vien)\b", folded):
         span_type = "person"
-    elif re.search(r"\b(where|o dau|toa nha|tinh nao|province|located)\b", folded):
+    elif re.search(r"\b(where|o dau|toa nha|tinh nao|thanh pho|tru so|province|city|located|headquarters|stationed|based)\b", folded):
         span_type = "place"
 
+    # Domain-agnostic grammatical role cues (temporal, financial, performance verbs)
     for cue in (
         "founded", "admitted", "first students", "merged", "born", "formed",
-        "van hanh thuong mai", "thuong mai", "ra mat", "thu nghiem",
-        "xuat sac", "gioi", "ky su", "cu nhan", "canh bao", "do 1", "do 2",
-        "quic", "tcp", "vram", "doanh thu", "loi nhuan", "r&d", "ielts",
+        "thuong mai", "ra mat", "thu nghiem", "doanh thu", "loi nhuan", "thong luong", "toi thieu", "toi da",
     ):
         if cue in folded:
             role_cues.append(cue)
@@ -306,15 +350,23 @@ def build_sentence_evidence_pool(
     max_chunks: int = 5,
     max_sentences: int = 28,
     head3_rt: Any = None,
+    resolved_bridges: Sequence[str] = (),
 ) -> List[SentenceEvidence]:
     """
     Extracts candidate sentences with exact offsets from top citations and batch-scores them
-    with Head 3 (`SentenceRefusalHead`) when available.
+    with Head 3 (`SentenceRefusalHead`) when available, applying v8 bridge variable binding.
     """
     raw_items: List[SentenceEvidence] = []
     seen_norm: Set[Tuple[str, str]] = set()
     q_toks = content_tokens(query)
     q_years = set(re.findall(r"\b(?:19|20)\d{2}\b", query))
+    bridge_norms = [fold_vi(b) for b in (resolved_bridges or ()) if fold_vi(b)]
+
+    def _bridge_delta(sec: str, txt: str) -> float:
+        if not bridge_norms:
+            return 0.0
+        hay = fold_vi(f"{sec} {txt}")
+        return 0.10 if any(bn in hay for bn in bridge_norms) else 0.0
 
     def _year_pin_delta(d_name: str, sec: str, txt: str) -> float:
         if len(q_years) != 1:
@@ -347,6 +399,7 @@ def build_sentence_evidence_pool(
             s_toks = content_tokens(s_txt)
             lex_ov = len(q_toks & s_toks) / max(1, len(q_toks)) if q_toks else 0.0
             y_delta = _year_pin_delta(doc_name, section, s_txt)
+            b_delta = _bridge_delta(section, s_txt)
             raw_items.append(
                 SentenceEvidence(
                     doc_id=doc_id,
@@ -361,7 +414,7 @@ def build_sentence_evidence_pool(
                     end_offset=s_end,
                     page_number=int(page_num) if page_num is not None else None,
                     citation_index=cit_index,
-                    score=round(0.45 * lex_ov + 0.15 * max(0.0, 1.0 - 0.12 * c_idx) + y_delta, 4),
+                    score=round(0.45 * lex_ov + 0.15 * max(0.0, 1.0 - 0.12 * c_idx) + y_delta + b_delta, 4),
                 )
             )
             if len(raw_items) >= max_sentences:
@@ -383,7 +436,8 @@ def build_sentence_evidence_pool(
                     s_toks = content_tokens(it.text)
                     lex_ov = len(q_toks & s_toks) / max(1, len(q_toks)) if q_toks else 0.0
                     y_delta = _year_pin_delta(it.doc_name, it.section, it.text)
-                    comb = 0.42 * ans_p + 0.28 * rel_p + 0.30 * lex_ov + y_delta
+                    b_delta = _bridge_delta(it.section, it.text)
+                    comb = 0.42 * ans_p + 0.28 * rel_p + 0.30 * lex_ov + y_delta + b_delta
                     scored.append(
                         SentenceEvidence(
                             doc_id=it.doc_id,
@@ -439,6 +493,7 @@ def select_evidence_chain(
     pool: Sequence[SentenceEvidence],
     *,
     max_sentences: int = 3,
+    resolved_bridges: Sequence[str] = (),
 ) -> Tuple[List[SentenceEvidence], List[str]]:
     """
     Selects a minimal, entity-covering multi-hop evidence chain `(selected_sentences, missing_entities)`.
@@ -473,6 +528,29 @@ def select_evidence_chain(
             elif best_s.sentence_id not in used_ids:
                 selected.append(best_s)
                 used_ids.add(best_s.sentence_id)
+
+    # 1b. Bridge-entity binding pass: ONLY fills secondary slots (never dethrones the primary top-scoring sentence!)
+    if resolved_bridges and not selected and pool:
+        selected.append(pool[0])
+        used_ids.add(pool[0].sentence_id)
+    if resolved_bridges and len(selected) < max_sentences:
+        for b_ent in resolved_bridges[:2]:
+            bf = fold_vi(b_ent)
+            if not bf:
+                continue
+            best_bs: Optional[SentenceEvidence] = None
+            best_bsc = -1.0
+            for s in pool:
+                if s.sentence_id in used_ids:
+                    continue
+                if bf in fold_vi(f"{s.section} {s.text}"):
+                    sc = s.score + 0.25
+                    if sc > best_bsc:
+                        best_bsc = sc
+                        best_bs = s
+            if best_bs is not None and len(selected) < max_sentences:
+                selected.append(best_bs)
+                used_ids.add(best_bs.sentence_id)
 
     # 2. Fill remaining slots by maximizing H3 relevance + query coverage + bridge overlap - redundancy
     q_toks = content_tokens(plan.query)

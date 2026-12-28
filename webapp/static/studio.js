@@ -136,7 +136,9 @@
   const composerSummarizeBtn = $id("summarizeChatBtn");
 
   // Dashboard Algorithm Map refs
+  const algoInventoryHost = $id("benchAlgoInventoryHost");
   const algoLayersHost = $id("benchAlgoLayersHost");
+  const algoV8Host = $id("benchAlgoV8Host");
   const algoAblationHost = $id("benchAlgoAblationHost");
   const algoStudioEvalHost = $id("benchAlgoStudioEvalHost");
   const algoRefreshBtn = $id("benchAlgoRefreshBtn");
@@ -936,7 +938,74 @@
       if (!res.ok) throw new Error(data.detail || "Không tải được bản đồ thuật toán");
       studioState.algoMapLoaded = true;
 
-      // 1. Render 6-layer Baseline vs Group Improvement comparison table
+      // 0. Render Dedicated Algorithm Inventory & Exact Counts (Baseline vs Group Improved v8.0)
+      if (algoInventoryHost && data.algorithm_inventory) {
+        const inv = data.algorithm_inventory;
+        const baseList = inv.baseline_algorithms || [];
+        const neuralList = inv.improved_neural_algorithms || [];
+        const sysList = inv.improved_system_algorithms || [];
+        const auditBadge = data.zero_llm_verified
+          ? `<span class="algo-metric-pill">AST Audit: PASS (0 LLM / 0 API ngoài)</span>`
+          : `<span class="algo-prov-badge tag-group_studio">Zero-LLM Audit: ${esc(data.zero_llm_audit_status || "chưa quét")}</span>`;
+
+        const renderItem = (it, badgeClass, badgeText) => `
+          <div class="algo-inv-item">
+            <div class="algo-inv-item-head">
+              <span class="algo-inv-id">${esc(it.id)}</span>
+              <strong class="algo-inv-name">${esc(it.name)}</strong>
+              <span class="algo-prov-badge ${badgeClass}">${esc(badgeText)}</span>
+            </div>
+            <div class="algo-inv-role">${esc(it.role)}</div>
+            <div class="algo-inv-file"><code>${esc(it.source_file)}</code></div>
+          </div>
+        `;
+
+        algoInventoryHost.innerHTML = `
+          <div class="algo-inv-kpis">
+            <div class="algo-inv-kpi base">
+              <div class="algo-inv-kpi-num">${esc(inv.baseline_count)}</div>
+              <div class="algo-inv-kpi-lbl">Thuật toán Mô hình Gốc (Baseline)</div>
+              <div class="algo-inv-kpi-sub">4 lõi bài báo HOPE + 3 cơ chế RAG phẳng</div>
+            </div>
+            <div class="algo-inv-kpi imp">
+              <div class="algo-inv-kpi-num">${esc(inv.improved_total_count)}</div>
+              <div class="algo-inv-kpi-lbl">Thuật toán Nhóm Cải tiến (v8.0)</div>
+              <div class="algo-inv-kpi-sub">${esc(inv.improved_neural_count)} Neural GPU + ${esc(inv.improved_system_count)} IR / SA-CMS / Suy luận</div>
+            </div>
+            <div class="algo-inv-kpi neural">
+              <div class="algo-inv-kpi-num">${esc(inv.improved_neural_count)}</div>
+              <div class="algo-inv-kpi-lbl">Mạng Neural tự viết &amp; train GPU</div>
+              <div class="algo-inv-kpi-sub">ST-CMS, Struct-DGD, VI50-SFT + 7 Heads (H1–H7)</div>
+            </div>
+            <div class="algo-inv-kpi sys">
+              <div class="algo-inv-kpi-num">${esc(inv.improved_system_count)}</div>
+              <div class="algo-inv-kpi-lbl">Thuật toán IR, SA-CMS &amp; Studio</div>
+              <div class="algo-inv-kpi-sub">Hybrid RRF, FactGraph, 2-Hop, 3-Turn, Mindmap/Quiz</div>
+            </div>
+          </div>
+          <div class="algo-inv-audit-row">${auditBadge}</div>
+          <div class="algo-inv-grid">
+            <div class="algo-inv-col">
+              <h4 class="algo-inv-col-title base">A. Mô hình Gốc — Baseline (${baseList.length} thuật toán)</h4>
+              <div class="algo-inv-list">
+                ${baseList.map((it) => renderItem(it, "tag-paper_plus_group", it.group)).join("")}
+              </div>
+            </div>
+            <div class="algo-inv-col">
+              <h4 class="algo-inv-col-title imp">B. Nhóm Cải tiến v8.0 — Mạng Neural tự viết &amp; huấn luyện GPU (${neuralList.length} thuật toán)</h4>
+              <div class="algo-inv-list">
+                ${neuralList.map((it) => renderItem(it, "tag-group_neural", it.provenance)).join("")}
+              </div>
+              <h4 class="algo-inv-col-title sys" style="margin-top:16px;">C. Nhóm Cải tiến v8.0 — Truy hồi IR, SA-CMS, Suy luận &amp; Study Studio (${sysList.length} thuật toán)</h4>
+              <div class="algo-inv-list">
+                ${sysList.map((it) => renderItem(it, "tag-group_ir", it.provenance)).join("")}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // 1. Render 7-layer Baseline vs Group Improvement comparison table
       const rows = (data.layers || [])
         .map(
           (l) => `
@@ -975,7 +1044,64 @@
         </div>
       `;
 
-      // 2. Render Head-by-Head Ablation Proof (H1–H6) from results/head_ablation_v4.json
+      // 2. Render Live Grounded-v8 (240q / 16 Unseen Docs) Strict Ablation Table
+      if (algoV8Host) {
+        const gv8 = data.grounded_v8_ablation;
+        if (gv8 && Array.isArray(gv8.variants) && gv8.variants.length) {
+          const comps = gv8.comparisons_vs_full || [];
+          algoV8Host.innerHTML = `
+            <div class="bench-table-scroll">
+              <table class="bench-table">
+                <thead>
+                  <tr>
+                    <th>Biến thể (Grounded-v8 • ${esc(gv8.n_items)}q mù)</th>
+                    <th>Strict Pass</th>
+                    <th>Full FR</th>
+                    <th>Binary Acc</th>
+                    <th>Refusal P/R (F1)</th>
+                    <th>H5 Raw (Ovr)</th>
+                    <th>H6 Dec (Corr)</th>
+                    <th>p50 / p95</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${gv8.variants
+                    .map((r) => {
+                      const ht = r.honest_telemetry || {};
+                      return `<tr class="${r.id === "full" ? "algo-row-full" : ""}">
+                        <td><strong>${esc(r.label)}</strong></td>
+                        <td><strong>${(Number(r.strict_pass_rate || 0) * 100).toFixed(2)}%</strong></td>
+                        <td>${(Number(r.full_fact_recall || 0) * 100).toFixed(1)}%</td>
+                        <td>${(Number(r.binary_accuracy || 0) * 100).toFixed(1)}%</td>
+                        <td>${(Number(r.refusal_precision || 0) * 100).toFixed(1)} / ${(Number(r.refusal_recall || 0) * 100).toFixed(1)}% (${(Number(r.refusal_f1 || 0) * 100).toFixed(1)}%)</td>
+                        <td>${esc(ht.h5_raw_accepted || 0)}/${esc(ht.h5_attempted || 0)} (${esc(ht.h5_rule_overridden || 0)})</td>
+                        <td>${esc(ht.h6_decided || 0)}/${esc(ht.h6_attempted || 0)} (${esc(ht.h6_corroborated || 0)})</td>
+                        <td>${Number(r.latency_p50_ms || 0).toFixed(0)} / ${Number(r.latency_p95_ms || 0).toFixed(0)} ms</td>
+                      </tr>`;
+                    })
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+            ${
+              comps.length
+                ? `<div class="algo-sub-note" style="margin-top:8px;">` +
+                  comps
+                    .map(
+                      (c) =>
+                        `<strong>Full vs ${esc(c.vs)}:</strong> ${Number(c.delta_pass_pp) >= 0 ? "+" : ""}${Number(c.delta_pass_pp).toFixed(2)} pp (95% CI [${c.bootstrap_95ci_pp[0]}, ${c.bootstrap_95ci_pp[1]}], p_holm=${c.p_holm})`
+                    )
+                    .join(" • ") +
+                  `</div>`
+                : ""
+            }
+          `;
+        } else {
+          algoV8Host.innerHTML = `<div class="studio-empty">Đang huấn luyện/chạy kiểm chứng <code>scripts/eval_grounded_v8.py</code> — sau khi hoàn tất sẽ tự động hiển thị bảng đối chứng thật 240 câu tại đây.</div>`;
+        }
+      }
+
+      // 3. Render Head-by-Head Ablation Proof (H1–H6) from results/head_ablation_v4.json
       if (algoAblationHost) {
         const abl = data.head_ablation_v4 || [];
         if (abl.length) {

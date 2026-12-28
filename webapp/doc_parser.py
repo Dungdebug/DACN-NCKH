@@ -94,7 +94,6 @@ _BOILERPLATE_PARA_RE = re.compile(
     r"(?:bộ\s*giáo\s*dục\s*và\s*đào\s*tạo|bo\s*giao\s*duc\s*va\s*dao\s*tao|"
     r"cộng\s*hòa\s*xã\s*hội\s*chủ\s*nghĩa\s*việt\s*nam|cong\s*hoa\s*xa\s*hoi\s*chu\s*nghia\s*viet\s*nam|"
     r"độc\s*lập\s*[-–]\s*tự\s*do\s*[-–]\s*hạnh\s*phúc|"
-    r"nhóm\s*sinh\s*viên\s*thực\s*hiện|giảng\s*viên\s*hướng\s*dẫn|"
     r"chúng\s*em\s*xin\s*cam\s*đoan|chúng\s*em\s*xin\s*chân\s*thành\s*cảm\s*ơn|"
     r"hình\s*\d+(?:\.\d+)*\s*:[^\n]{0,80}\.{3,}\s*\d+|"
     r"\.{5,}\s*\d+\s*$)",
@@ -105,6 +104,8 @@ _ABBREV_LINE_RE = re.compile(
 )
 _COVER_META_LINE_RE = re.compile(
     r"^\s*(?:người\s*thực\s*hiện|nguoi\s*thuc\s*hien|"
+    r"nhóm\s*sinh\s*viên\s*thực\s*hiện|nhom\s*sinh\s*vien\s*thuc\s*hien|"
+    r"giảng\s*viên\s*hướng\s*dẫn|giang\s*vien\s*huong\s*dan|"
     r"sinh\s*viên\s*thực\s*hiện|sinh\s*vien\s*thuc\s*hien|"
     r"học\s*viên\s*thực\s*hiện|hoc\s*vien\s*thuc\s*hien|"
     r"tác\s*giả|tac\s*gia|"
@@ -115,6 +116,33 @@ _COVER_META_LINE_RE = re.compile(
     r"ngày\s*(?:thực\s*hiện|nộp)|năm\s*học|học\s*kỳ)\s*[:\-–]",
     re.I,
 )
+_STRUCTURAL_TOC_LINE_RE = re.compile(
+    r"^\s*(?:(?:chương|chuong|chapter|phần|phan|mục|muc)\s+)?\d+(?:\.\d+)*\.?\s*[^\n]{3,90}?(?:\.{2,}\s*\d{1,4}|\s+\d{1,3}|[A-Za-zÀ-ỹ]\d{1,3})\s*$",
+    re.I,
+)
+
+
+def is_toc_chunk(ch: Any) -> bool:
+    """
+    Centralized structural Table-of-Contents detector shared by retrieval, reranking, and section routing.
+    Requires genuine TOC headings, dot leaders, boilerplate flag, OR >= 3 separate physical TOC lines
+    ending with page numbers — never mistakes mid-sentence decimal numbers (e.g. '14.8 million ... 118 MB') for TOC.
+    """
+    sec_l = _strip_accents(((getattr(ch, "section_path", "") or getattr(ch, "section", ""))).lower())
+    txt = getattr(ch, "text", "") or ""
+    if "muc luc" in sec_l or "table of contents" in sec_l or txt.count("....") >= 2 or getattr(ch, "is_boilerplate", False):
+        return True
+    if re.search(r"[A-ZÀ-Ỹ]{3,}\d{1,3}$", (getattr(ch, "section", "") or "").strip()):
+        return True
+    lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+    if len(lines) >= 3 and len(txt) < 2200:
+        toc_hits = sum(
+            1 for ln in lines
+            if _STRUCTURAL_TOC_LINE_RE.match(ln) and not re.search(r"[.,]\s+\d+\s*(?:%|mb|gb|tb|ms|w|kw|mmhg)\b", ln, re.I)
+        )
+        if toc_hits >= 3 and (toc_hits / len(lines)) >= 0.50:
+            return True
+    return False
 
 
 def is_boilerplate_section(section_title: str) -> bool:

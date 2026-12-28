@@ -72,6 +72,21 @@ def _get_head3_runtime() -> Any:
     return None
 
 
+def _get_head7_runtime() -> Any:
+    """Lazy loader for Struct-HOPE v8.0 Head 7B + Head 3 v4 6-Signal Sufficiency Gate."""
+    raw = os.environ.get("USE_HEAD7_TOKEN_INTERACTION", "1").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return None
+    try:
+        from src.unified_encoder.token_interaction_runtime import TokenInteractionRuntime
+
+        if TokenInteractionRuntime.is_enabled():
+            return TokenInteractionRuntime.get_instance()
+    except Exception:
+        return None
+    return None
+
+
 STANDARD_REFUSAL_MESSAGE = (
     "Không tìm thấy nội dung đủ căn cứ để trả lời câu hỏi này trong các tài liệu hiện đang hoạt động."
 )
@@ -660,8 +675,8 @@ class EvidenceVerifier:
                             if cand_sc > best_mh_score:
                                 best_mh_score = cand_sc
                                 best_mh_pair = (i, j)
-            if best_mh_pair is None and not q_diac:
-                # 2nd-hop title-bridge pair inside same doc (e.g. Hop 1 matches query bigram & names Hop 2's section title)
+            if best_mh_pair is None:
+                # 2nd-hop title-bridge pair inside same doc (bilingual EN + VI)
                 for idxs in by_doc_idx.values():
                     if len(idxs) < 2:
                         continue
@@ -849,8 +864,96 @@ class EvidenceVerifier:
                                     elif ass.label == "direct_answer" and rel_p < rel_thr * 0.55 and ans_p < ans_thr * 0.50 and lex_ev_by_idx.get(idx_p, 0.0) < 0.62:
                                         ass.label = "supporting"
 
-        # 2nd-hop same-doc bridge recovery (ONLY for non-accented EN long multi-hop queries AFTER winning doc has >=1 direct_answer)
-        if not section_scoped and not overview_mode and not q_diac and len(q_content_set) >= 6:
+        # Struct-HOPE AI v8.0: Head 7B Cross-Attention + Head 3 v4 6-Signal Sufficiency Gate
+        if not section_scoped and not overview_mode:
+            head7_rt = _get_head7_runtime()
+            if head7_rt is not None:
+                v8_indices: List[int] = []
+                v8_texts: List[str] = []
+                for idx_p, (ass, f, _) in enumerate(raw_pairs):
+                    if ass.label == "irrelevant" and ass.evidence_score <= 0.05:
+                        continue
+                    sec_hdr = f["section"]
+                    txt_body = f["text"]
+                    scored_txt = f"{sec_hdr}\n{txt_body}" if (sec_hdr and sec_hdr not in txt_body[:140]) else txt_body
+                    v8_indices.append(idx_p)
+                    v8_texts.append(scored_txt[:900])
+                if v8_texts:
+                    try:
+                        v8_rows = head7_rt.verify_and_extract_batch(
+                            query, v8_texts, run_span=False, run_nli=False
+                        )
+                    except Exception:
+                        v8_rows = []
+                    if len(v8_rows) == len(v8_indices):
+                        max_v8_rel = 0.0
+                        max_v8_ans = 0.0
+                        max_v8_ent = 0.0
+                        max_v8_attr = 0.0
+                        for idx_p, row in zip(v8_indices, v8_rows):
+                            suff = row.get("sufficiency") or {}
+                            p_rel = float(suff.get("p_relevant", 0.0))
+                            p_ent = float(suff.get("p_entity", 0.0))
+                            p_attr = float(suff.get("p_attribute", 0.0))
+                            p_compat = float(suff.get("p_compatible", 0.0))
+                            p_ans = float(suff.get("p_answerable", 0.0))
+                            min_sal = float(row.get("min_salient_sim", 0.0))
+                            ms_val = float(row.get("maxsim", 0.0))
+                            max_v8_rel = max(max_v8_rel, p_rel)
+                            max_v8_ans = max(max_v8_ans, p_ans)
+                            max_v8_ent = max(max_v8_ent, p_ent)
+                            max_v8_attr = max(max_v8_attr, p_attr)
+
+                            ass, f, _ = raw_pairs[idx_p]
+                            has_num_ok = (not is_numeric_q) or bool(
+                                _NUM_UNIT_RE.search(f["text"])
+                                or _YEAR_RE.search(f["text"])
+                                or re.search(r"\b\d+(?:[.,]\d+)?\b", f["text"])
+                            )
+                            # 1) Rescue true bilingual/paraphrase & no-accent answers using Head 7A MaxSim + Head 3 v4 6-signal grounding
+                            h3v4_strong = (p_ans >= 0.48 and p_ent >= 0.55 and p_compat >= 0.65 and has_num_ok)
+                            h3v4_para_rescue = (
+                                p_rel >= 0.68
+                                and p_ent >= 0.65
+                                and p_compat >= 0.75
+                                and ms_val >= 0.15
+                                and has_num_ok
+                            )
+                            if ass.label in ("supporting", "weak") and (h3v4_strong or h3v4_para_rescue):
+                                ass.label = "direct_answer"
+                                ass.evidence_score = max(
+                                    ass.evidence_score,
+                                    0.40 * ass.evidence_score + 0.30 * p_rel + 0.20 * p_ent + 0.10 * p_ans,
+                                )
+                                ass.reason = (
+                                    f"{ass.reason} [H7+H3v4 rescue rel={p_rel:.2f}, ent={p_ent:.2f}, "
+                                    f"ans={p_ans:.2f}, ms={ms_val:.2f}]"
+                                )
+                            else:
+                                neural_v8 = 0.35 * p_rel + 0.30 * p_ent + 0.25 * p_ans + 0.10 * max(0.0, min(1.0, ms_val))
+                                ass.evidence_score = max(0.0, min(1.0, 0.72 * ass.evidence_score + 0.28 * neural_v8))
+
+                        # 2) Conservative Neural OOS Rejection Gate (fires only when ALL candidates fail both relevance & entity grounding)
+                        if (
+                            max_v8_rel < 0.28
+                            and max_v8_ent < 0.30
+                            and max_v8_ans < 0.10
+                        ):
+                            for idx_p in v8_indices:
+                                ass = raw_pairs[idx_p][0]
+                                if (
+                                    ass.label == "direct_answer"
+                                    and ass.keyword_coverage < 0.45
+                                    and ass.bigram_coverage < 0.20
+                                ):
+                                    ass.label = "weak"
+                                    ass.reason = (
+                                        f"H7+H3v4 strict OOS gate (rel={max_v8_rel:.2f}, "
+                                        f"ent={max_v8_ent:.2f}, ans={max_v8_ans:.2f})."
+                                    )
+
+        # 2nd-hop same-doc bridge recovery (bilingual EN + VI long multi-hop queries AFTER winning doc has >=1 direct_answer)
+        if not section_scoped and not overview_mode and len(q_content_set) >= 6:
             direct_by_score = [
                 (idx_p, ass, f)
                 for idx_p, (ass, f, _) in enumerate(raw_pairs)

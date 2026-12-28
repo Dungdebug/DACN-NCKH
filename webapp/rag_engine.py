@@ -20,6 +20,7 @@ import difflib
 import hashlib
 import json
 import math
+import os
 import re
 import time
 import unicodedata
@@ -1925,16 +1926,9 @@ class DocumentRAGEngine:
         CHAPTER_TOKEN_BUDGET = 20000
 
         def _is_toc_chunk(ch: DocChunk) -> bool:
-            sec_l = strip_accents((ch.section_path or ch.section).lower())
-            if "muc luc" in sec_l or ch.text.count("....") >= 2 or ch.is_boilerplate:
-                return True
-            # Detect Word TOC lines where page numbers stick to section titles (e.g. "1.1.Khảo sát hiện trường3")
-            toc_line_hits = len(re.findall(r"(?:^|\s)\d+(?:\.\d+)+\.?[^\n]{4,80}\d{1,3}(?=\s|$)", ch.text))
-            if toc_line_hits >= 3 and len(ch.text) < 1800:
-                return True
-            if re.search(r"[A-ZÀ-Ỹ]{3,}\d{1,3}$", ch.section.strip()):
-                return True
-            return False
+            from webapp.doc_parser import is_toc_chunk
+
+            return is_toc_chunk(ch)
 
         if chap_nums and wants_all:
             with self.cms_memory.lock:
@@ -2162,6 +2156,10 @@ class DocumentRAGEngine:
         citations: List[Dict[str, Any]],
         detail_level: str = "detailed",
         contradictions: Optional[List[Dict[str, Any]]] = None,
+        resolved_bridges: Optional[List[str]] = None,
+        fact_graph: Any = None,
+        depth_mode: str = "",
+        force_table: bool = False,
     ) -> Any:
         q_tokens = set(self._fuzzy_expand_tokens(expand_query_tokens(query, include_ml_synonyms=any(c["doc_id"].startswith("builtin_") for c in citations))))
         norm_q = strip_accents(query.lower())
@@ -2179,6 +2177,10 @@ class DocumentRAGEngine:
                 "is_overview": bool(qa_info.get("is_overview")),
                 "is_compare": bool(qa_info["is_compare"]),
                 "detail_level": detail_level,
+                "depth_mode": depth_mode,
+                "force_table": force_table,
+                "resolved_bridges": list(resolved_bridges or []),
+                "fact_graph": fact_graph,
                 "contradictions": list(contradictions or []),
             },
         )
@@ -2527,6 +2529,33 @@ class DocumentRAGEngine:
             except Exception:
                 pass
 
+        # --- Conversational NotebookLM Studio Commands in DocChat (Quiz / Audio / 2-Doc Compare) ---
+        synthesis_directives: Dict[str, Any] = {"depth_mode": "", "force_table": False}
+        if norm_mode != "full_context":
+            try:
+                from webapp.studio.chat_router import detect_synthesis_directives, try_route_conversational_studio
+
+                synthesis_directives = detect_synthesis_directives(query)
+                ordered_allowed_st = [
+                    did for did in (active_doc_ids if active_doc_ids is not None else list(self.documents.keys()))
+                    if did in allowed_ids
+                ]
+                studio_chat = try_route_conversational_studio(self, query=query, allowed_doc_ids=ordered_allowed_st)
+                if studio_chat is not None:
+                    gates = self._compute_gate_activations(query, [], mode=norm_mode)
+                    tel_st = dict(studio_chat.get("telemetry") or {})
+                    tel_st["latency_sec"] = round(time.perf_counter() - t0, 3)
+                    return {
+                        "answer": studio_chat["answer"],
+                        "citations": studio_chat.get("citations") or [],
+                        "resolution": resolution,
+                        "context_fusion": ContextFusion.fuse(query, resolution, conv_state, user_ctx, []),
+                        "telemetry": tel_st,
+                        "gate_activations": gates,
+                    }
+            except Exception:
+                pass
+
         # --- Multi-Document Summary & Q&A Generator (Homegrown Zero-LLM: SA-CMS + H1/H3/H5/H6) ---
         if norm_mode != "full_context" and allowed_ids:
             try:
@@ -2751,6 +2780,55 @@ class DocumentRAGEngine:
         retrieval_timings: Dict[str, float] = {}
         retrieval_mode_label = "hybrid_retrieval_rrf" if eff_cfg.enabled else "legacy_sa_cms_rag"
 
+        # Struct-HOPE AI v8.0: Cached FactGraphIndex + Domain-Agnostic Rigid Code / Version / Dimension Audit
+        fact_graph = None
+        use_v8_fg = os.environ.get("USE_V8_FACT_GRAPH", "1").strip().lower() not in ("0", "false", "no", "off")
+        if use_v8_fg and allowed_ids:
+            try:
+                from webapp.reasoning.fact_graph import FactGraphIndex
+
+                fg_cache = getattr(self, "_fact_graph_cache", None)
+                if fg_cache is None:
+                    fg_cache = {}
+                    self._fact_graph_cache = fg_cache
+                fg_key = (tuple(sorted(allowed_ids)), len(self.chunks))
+                fact_graph = fg_cache.get(fg_key)
+                if fact_graph is None:
+                    allowed_chs = [ch for ch in self.chunks if ch.doc_id in allowed_ids]
+                    d_names = {d.doc_id: d.name for d in self.documents.values()}
+                    fact_graph = FactGraphIndex.build_from_chunks(allowed_chs, doc_names=d_names)
+                    if len(fg_cache) > 16:
+                        fg_cache.clear()
+                    fg_cache[fg_key] = fact_graph
+                if not qa_a.get("is_overview") and not qa_a.get("is_compare"):
+                    fg_audit = fact_graph.audit_query_grounding(retrieval_query)
+                    if not fg_audit.ok:
+                        gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
+                        context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, [])
+                        return {
+                            "answer": f"{STANDARD_REFUSAL_MESSAGE}\n\n> *{fg_audit.reason}*",
+                            "citations": [],
+                            "resolution": resolution,
+                            "context_fusion": context_fusion,
+                            "evidence_verification": {
+                                "should_answer": False,
+                                "fact_graph_refused": True,
+                                "reason": fg_audit.reason,
+                            },
+                            "telemetry": {
+                                "engine": "Struct-HOPE v8 Grounding Guard (FactGraphIndex)",
+                                "mode": "hybrid_sa_cms",
+                                "retrieval_mode": retrieval_mode_label,
+                                "refused": True,
+                                "v8_fact_graph_refused": True,
+                                "fact_graph_reason": fg_audit.reason,
+                                "latency_sec": round(time.perf_counter() - t0, 3),
+                            },
+                            "gate_activations": gates,
+                        }
+            except Exception:
+                fact_graph = None
+
         # Step 3a: Non-frozen SectionRoutingAdapter (only fires for explicit full-section title queries;
         # detail queries or non-matching queries return None and fall through 100% unchanged to FROZEN core)
         eff_sec_cfg = section_pipeline_config or self.section_pipeline_config
@@ -2926,6 +3004,25 @@ class DocumentRAGEngine:
                 "gate_activations": gates,
             }
 
+        # Struct-HOPE AI v8.0: True Iterative 2-Hop / Bridge-Entity Retrieval Controller (bounded <=2 rounds)
+        resolved_bridges: List[str] = []
+        v8_multihop_tel: Dict[str, Any] = {"enabled": False, "hops_executed": 0, "bridges": []}
+        if section_routed is None and not qa_a.get("is_overview") and citations:
+            try:
+                from webapp.reasoning.multihop_controller import run_iterative_multihop_recovery
+
+                allowed_chs_mh = [ch for ch in self.chunks if ch.doc_id in allowed_ids]
+                d_names_mh = {d.doc_id: d.name for d in self.documents.values()}
+                citations, resolved_bridges, v8_multihop_tel = run_iterative_multihop_recovery(
+                    retrieval_query,
+                    citations,
+                    allowed_chs_mh,
+                    d_names_mh,
+                    fact_graph=fact_graph,
+                )
+            except Exception:
+                pass
+
         context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, citations)
         t_syn0 = time.perf_counter()
         synth_res = self._synthesize_cms_rag_result(
@@ -2933,6 +3030,10 @@ class DocumentRAGEngine:
             citations,
             detail_level=detail_level,
             contradictions=contradictions,
+            resolved_bridges=resolved_bridges,
+            fact_graph=fact_graph,
+            depth_mode=str(synthesis_directives.get("depth_mode") or ""),
+            force_table=bool(synthesis_directives.get("force_table")),
         )
         answer = synth_res.answer
         synth_tel = getattr(synth_res, "telemetry", None) or {}
@@ -3044,6 +3145,9 @@ class DocumentRAGEngine:
             "head4_doc_router_active": h4_active,
             "head5_answer_span_active": h5_active,
             "head6_polarity_active": h6_active,
+            "head7_used": bool(synth_tel.get("head7_used")),
+            "v8_multihop": v8_multihop_tel,
+            "comparison_winner": str(synth_tel.get("comparison_winner") or ""),
             "extracted_span": str(synth_tel.get("extracted_span") or ""),
             "span_confidence": float(synth_tel.get("span_confidence") or 0.0),
             "polarity_label": str(synth_tel.get("polarity_label") or ""),

@@ -66,7 +66,59 @@ class UnifiedEncoderRuntime:
         )
         self._infer_lock = threading.Lock()
         self._cache_lock = threading.Lock()
-        self._passage_cache: "OrderedDict[Tuple[bool, str], np.ndarray]" = OrderedDict()
+        self._passage_cache: "OrderedDict[Tuple[str, bool, str], np.ndarray]" = OrderedDict()
+        self._h3_pair_cache: "OrderedDict[Tuple[str, str, str], Tuple[float, float]]" = OrderedDict()
+        self._bundle_sig: str = self._compute_bundle_sig()
+        self._validate_bundle_manifest()
+
+    def _compute_bundle_sig(self) -> str:
+        import hashlib
+
+        def _fhash(p: Any) -> str:
+            try:
+                fp = Path(str(p))
+                if not fp.is_file():
+                    return "none"
+                h = hashlib.sha256()
+                with fp.open("rb") as fh:
+                    h.update(fh.read(65536))
+                return h.hexdigest()[:12]
+            except Exception:
+                return "err"
+
+        b_hash = _fhash(getattr(self.encoder, "checkpoint_path", ""))
+        t_hash = _fhash(getattr(self.encoder, "tokenizer_path", ""))
+        h_hash = _fhash(self.checkpoint_path)
+        return f"{b_hash}:{t_hash}:{h_hash}"
+
+    def _validate_bundle_manifest(self) -> None:
+        manifest = self.meta.get("bundle_manifest") if isinstance(self.meta, dict) else None
+        if not isinstance(manifest, dict):
+            return
+        import hashlib
+
+        def _full_sha(p: Any) -> str:
+            fp = Path(str(p))
+            if not fp.is_file():
+                return ""
+            h = hashlib.sha256()
+            with fp.open("rb") as fh:
+                for blk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(blk)
+            return h.hexdigest()[:16]
+
+        exp_tok = str(manifest.get("tokenizer_sha256") or "")
+        exp_bb = str(manifest.get("backbone_sha256") or "")
+        cur_tok = _full_sha(getattr(self.encoder, "tokenizer_path", ""))
+        cur_bb = _full_sha(getattr(self.encoder, "checkpoint_path", ""))
+        if exp_tok and cur_tok and exp_tok != cur_tok:
+            raise RuntimeError(
+                f"Bundle mismatch: heads.pt expects tokenizer sha256={exp_tok}, active encoder has {cur_tok}"
+            )
+        if exp_bb and cur_bb and exp_bb != cur_bb:
+            raise RuntimeError(
+                f"Bundle mismatch: heads.pt expects backbone sha256={exp_bb}, active encoder has {cur_bb}"
+            )
 
     @classmethod
     def resolve_checkpoint_path(cls, checkpoint_path: Optional[Union[str, Path]] = None) -> Path:
@@ -167,7 +219,9 @@ class UnifiedEncoderRuntime:
         if not ckpt.is_file():
             return None
         resolved_dev = _resolve_device(device)
-        key = (str(ckpt.resolve()), resolved_dev)
+        bb_env = os.environ.get("STRUCT_HOPE_CKPT", "").strip()
+        tok_env = os.environ.get("STRUCT_HOPE_TOKENIZER", "").strip()
+        key = (str(ckpt.resolve()), bb_env, tok_env, resolved_dev)
         inst = cls._instances.get(key)
         if inst is not None:
             return inst
@@ -180,22 +234,25 @@ class UnifiedEncoderRuntime:
                     inst = cls(checkpoint_path=ckpt, device=resolved_dev)
                     cls._instances[key] = inst
                 except Exception:
+                    if os.environ.get("STRICT_EVAL_FAIL_FAST", "0").strip() == "1":
+                        raise
                     return None
             return inst
 
-    def _put_cache_locked(self, cache_key: Tuple[bool, str], vec: np.ndarray) -> None:
+    def _put_cache_locked(self, cache_key: Tuple[str, bool, str], vec: np.ndarray) -> None:
         self._passage_cache[cache_key] = vec
         self._passage_cache.move_to_end(cache_key)
         while len(self._passage_cache) > self._MAX_CACHE_ENTRIES:
             self._passage_cache.popitem(last=False)
 
     def _encode_passages_cached(self, texts: Sequence[str]) -> np.ndarray:
-        """Encode passages with bounded LRU in-memory cache keyed by (head1_active, text)."""
+        """Encode passages with bounded LRU in-memory cache keyed by (bundle_sig, head1_active, text)."""
         n = len(texts)
         if n == 0:
             return np.zeros((0, self.encoder.dim), dtype=np.float32)
 
         h1_active = self.encoder.is_head1_contrastive_active()
+        bsig = self._bundle_sig
         keys = [(t or "").strip()[:2000] for t in texts]
         out = np.zeros((n, self.encoder.dim), dtype=np.float32)
         missing_idx: List[int] = []
@@ -203,7 +260,7 @@ class UnifiedEncoderRuntime:
 
         with self._cache_lock:
             for i, k in enumerate(keys):
-                ck = (h1_active, k)
+                ck = (bsig, h1_active, k)
                 vec = self._passage_cache.get(ck)
                 if vec is not None:
                     self._passage_cache.move_to_end(ck)
@@ -222,7 +279,7 @@ class UnifiedEncoderRuntime:
                 for local_i, orig_i in enumerate(missing_idx):
                     vec = encoded[local_i]
                     out[orig_i] = vec
-                    self._put_cache_locked((h1_active, keys[orig_i]), vec)
+                    self._put_cache_locked((bsig, h1_active, keys[orig_i]), vec)
         return out
 
     def prewarm_passages(self, texts: Sequence[str]) -> int:
@@ -326,23 +383,53 @@ class UnifiedEncoderRuntime:
         if not is_torch_main_thread():
             return run_on_torch_thread(self.score_query_texts, query, texts)
 
-        q_vec = self.encoder.encode_query(query, max_length=self.max_length)  # (384,)
-        p_vecs = self._encode_passages_cached(texts)  # [N, 384]
-        lex_list = [extract_pair_lexical_features(query, t) for t in texts]
+        q_key = (query or "").strip()[:512]
+        bsig = self._bundle_sig
+        out: List[Optional[Tuple[float, float]]] = [None] * len(texts)
+        miss_idx: List[int] = []
+        miss_texts: List[str] = []
 
-        with self._infer_lock, torch.inference_mode():
-            u_t = (
-                torch.from_numpy(q_vec)
-                .to(device=self.device, dtype=torch.float32)
-                .unsqueeze(0)
-                .expand(len(texts), -1)
-                .contiguous()
-            )
-            v_t = torch.from_numpy(p_vecs).to(device=self.device, dtype=torch.float32)
-            lex_t = torch.tensor(lex_list, device=self.device, dtype=torch.float32)
-            probs = self.heads.score_sentence_refusal(u_t, v_t, lex_t, apply_temperature=True)  # [N, 2]
+        with self._cache_lock:
+            for i, t in enumerate(texts):
+                tk = (t or "").strip()[:1200]
+                ck = (bsig, q_key, tk)
+                hit = self._h3_pair_cache.get(ck)
+                if hit is not None:
+                    self._h3_pair_cache.move_to_end(ck)
+                    out[i] = hit
+                else:
+                    miss_idx.append(i)
+                    miss_texts.append(t)
 
-        return [(float(r), float(a)) for r, a in probs.tolist()]
+        if miss_texts:
+            q_vec = self.encoder.encode_query(query, max_length=self.max_length)  # (384,)
+            p_vecs = self._encode_passages_cached(miss_texts)  # [M, 384]
+            lex_list = [extract_pair_lexical_features(query, t) for t in miss_texts]
+
+            with self._infer_lock, torch.inference_mode():
+                u_t = (
+                    torch.from_numpy(q_vec)
+                    .to(device=self.device, dtype=torch.float32)
+                    .unsqueeze(0)
+                    .expand(len(miss_texts), -1)
+                    .contiguous()
+                )
+                v_t = torch.from_numpy(p_vecs).to(device=self.device, dtype=torch.float32)
+                lex_t = torch.tensor(lex_list, device=self.device, dtype=torch.float32)
+                probs = self.heads.score_sentence_refusal(u_t, v_t, lex_t, apply_temperature=True)  # [M, 2]
+
+            pairs = [(float(r), float(a)) for r, a in probs.tolist()]
+            with self._cache_lock:
+                for local_i, orig_i in enumerate(miss_idx):
+                    pair = pairs[local_i]
+                    out[orig_i] = pair
+                    ck = (bsig, q_key, (miss_texts[local_i] or "").strip()[:1200])
+                    self._h3_pair_cache[ck] = pair
+                    self._h3_pair_cache.move_to_end(ck)
+                    while len(self._h3_pair_cache) > 8192:
+                        self._h3_pair_cache.popitem(last=False)
+
+        return [p if p is not None else (0.0, 0.0) for p in out]
 
     def score_documents(
         self,

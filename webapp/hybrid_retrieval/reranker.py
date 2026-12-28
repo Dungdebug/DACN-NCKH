@@ -38,6 +38,21 @@ def _get_head4_runtime() -> Any:
         return None
     return None
 
+
+def _get_head7_runtime() -> Any:
+    """Lazy loader for Struct-HOPE v8.0 Head 7A Salience MaxSim runtime (`USE_HEAD7_TOKEN_INTERACTION`)."""
+    raw = os.environ.get("USE_HEAD7_TOKEN_INTERACTION", "1").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return None
+    try:
+        from src.unified_encoder.token_interaction_runtime import TokenInteractionRuntime
+
+        if TokenInteractionRuntime.is_enabled():
+            return TokenInteractionRuntime.get_instance()
+    except Exception:
+        return None
+    return None
+
 _TITLE_STOP = frozenset({
     "cho", "toi", "biet", "tat", "ca", "ve", "phan", "muc", "chuong", "section", "chapter",
     "la", "gi", "nhu", "the", "nao", "giai", "thich", "chi", "tiet", "hay", "neu", "trinh",
@@ -72,16 +87,9 @@ class HybridReranker:
 
     @staticmethod
     def _is_toc_chunk(ch: Any) -> bool:
-        sec_l = strip_accents(((getattr(ch, "section_path", "") or getattr(ch, "section", ""))).lower())
-        txt = getattr(ch, "text", "") or ""
-        if "muc luc" in sec_l or txt.count("....") >= 2 or getattr(ch, "is_boilerplate", False):
-            return True
-        toc_line_hits = len(re.findall(r"(?:^|\s)\d+(?:\.\d+)+\.?[^\n]{4,80}\d{1,3}(?=\s|$)", txt))
-        if toc_line_hits >= 3 and len(txt) < 1800:
-            return True
-        if re.search(r"[A-ZÀ-Ỹ]{3,}\d{1,3}$", (getattr(ch, "section", "") or "").strip()):
-            return True
-        return False
+        from webapp.doc_parser import is_toc_chunk
+
+        return is_toc_chunk(ch)
 
     @classmethod
     def deduplicate_and_prune(
@@ -503,6 +511,13 @@ class HybridReranker:
                     return exact_sec, True, False
                 return exact_sec[:12], True, True
 
+        # Temporal Single-Year Pinning BEFORE doc pruning (prevents 2024 vs 2026 doc swaps!)
+        cls._apply_temporal_year_pinning(req.resolved_query, reranked)
+
+        # Head 7A Token-Level Salience MaxSim Reranking (Struct-HOPE AI v8.0, ~1 ms cached on CUDA)
+        if not multi_doc_overview and not req.is_overview:
+            cls._apply_head7_maxsim_rerank(req.resolved_query, reranked, top_n=16)
+
         # Apply Head 4 Coarse-to-Fine DocRouter when >= 2 candidate docs exist (non-compare / non-overview)
         doc_router_probs: Dict[str, float] = {}
         if not explicit_multidoc and not multi_doc_overview and not req.is_compare and not req.is_overview:
@@ -614,6 +629,68 @@ class HybridReranker:
             top = filtered[: max(req.top_k, min(10, len(filtered)))]
 
         return top, matched_section_exact, token_budget_fallback
+
+    @staticmethod
+    def _apply_temporal_year_pinning(query: str, candidates: List[FusedCandidate]) -> None:
+        """Boosts candidates matching a single explicitly queried year (`2024` vs `2026`) before doc pruning."""
+        q_years = set(re.findall(r"\b(?:19|20)\d{2}\b", query or ""))
+        if len(q_years) != 1 or len(candidates) < 2:
+            return
+        for cand in candidates[:24]:
+            ctx = f"{getattr(cand.chunk, 'doc_name', '')} {getattr(cand.chunk, 'section', '')} {(getattr(cand.chunk, 'text', '') or '')[:320]}"
+            c_years = set(re.findall(r"(?:19|20)\d{2}", ctx))
+            if not c_years:
+                continue
+            if q_years & c_years:
+                cand.final_score = float(cand.final_score) * 1.24
+                cand.matched_signals.append("year_pin_match")
+            else:
+                cand.final_score = float(cand.final_score) * 0.72
+                cand.matched_signals.append("year_pin_mismatch")
+        candidates.sort(key=lambda c: c.final_score, reverse=True)
+
+    @staticmethod
+    def _apply_head7_maxsim_rerank(
+        query: str,
+        candidates: List[FusedCandidate],
+        *,
+        top_n: int = 16,
+    ) -> None:
+        """
+        Struct-HOPE AI v8.0 Stage-2 Token-Level Reranker using Head 7A (`SalienceMaxSimHead`).
+        Reranks top-N fused candidates using cached FP16 token embeddings (~1 ms on CUDA).
+        """
+        if len(candidates) < 2:
+            return
+        head7_rt = _get_head7_runtime()
+        if head7_rt is None:
+            return
+        pool = candidates[: min(len(candidates), top_n)]
+        texts = [
+            f"{c.chunk.section}\n{c.chunk.text[:480]}" if c.chunk.section else c.chunk.text[:480]
+            for c in pool
+        ]
+        try:
+            ms_rows = head7_rt.score_maxsim_batch(query, texts)
+        except Exception:
+            return
+        if len(ms_rows) != len(pool):
+            return
+        # Normalize MaxSim within candidate pool so relative token-level sharpness rescales cleanly
+        raw_ms = [float(r.get("maxsim", 0.0)) for r in ms_rows]
+        lo_m, hi_m = min(raw_ms), max(raw_ms)
+        span_m = max(hi_m - lo_m, 1e-4)
+        for cand, r in zip(pool, ms_rows):
+            ms_val = float(r.get("maxsim", 0.0))
+            min_sal = float(r.get("min_salient_sim", 0.0))
+            rel_norm = (ms_val - lo_m) / span_m
+            # Combine relative token MaxSim rank + salient token coverage (non-destructive boost)
+            mult = 0.94 + 0.16 * rel_norm + 0.06 * max(0.0, min(1.0, min_sal))
+            cand.final_score = float(cand.final_score) * mult
+            cand.channel_scores["head7_maxsim"] = round(ms_val, 4)
+            cand.channel_scores["head7_min_salient"] = round(min_sal, 4)
+            cand.matched_signals.append(f"h7_ms:{ms_val:.2f}")
+        candidates.sort(key=lambda c: c.final_score, reverse=True)
 
     @staticmethod
     def _apply_head3_stage2_rerank(
