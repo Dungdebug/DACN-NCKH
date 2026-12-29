@@ -129,6 +129,28 @@ _NUMERIC_QUERY_CUES = (
 
 # Domain-agnostic VI<->EN technical attribute bridge for cross-lingual multi-turn queries
 # (e.g., asking in Vietnamese about an English benchmark entity from the previous turn).
+_ACCENTLESS_VI_MARKERS: Tuple[str, ...] = (
+    "bao nhieu", "phan tram", "chinh xac", "do tre", "cong suat", "hieu suat",
+    "bo nho", "dung luong", "nhiet do", "van toc", "toc do", "tai trong",
+    "khoi luong", "phat thai", "chu ky", "tuoi tho", "tac gia", "ho tro",
+    "tinh nang", "thap hon", "cao hon", "lon hon", "nho hon", "nhanh hon",
+    "cham hon", "la gi", "nhu the nao", "o dau", "khi nao", "tai sao",
+    "co phai", "dung khong", "phai khong", "mau do", "cai nay", "cai do",
+    "so sanh", "ty le", "ti le", "sai so", "thoi gian", "tin chi", "nam nao",
+)
+_ACCENTLESS_VI_TOKENS = frozenset({
+    "khong", "nhieu", "cua", "nhung", "duoc", "trong", "giua", "thap",
+    "chinh", "phan", "tram", "nguoi", "thiet", "phuong", "chuong", "nhanh",
+})
+
+
+def _looks_like_accentless_vi(q_norm: str) -> bool:
+    if any(p in q_norm for p in _ACCENTLESS_VI_MARKERS):
+        return True
+    toks = set(re.findall(r"[a-z]+", q_norm))
+    return len(toks & _ACCENTLESS_VI_TOKENS) >= 2
+
+
 _BILINGUAL_ATTR_BRIDGE: Tuple[Tuple[Tuple[str, ...], Tuple[str, ...]], ...] = (
     (("do chinh xac", "chinh xac", "phan tram", "ty le"), ("accuracy", "precision", "f1", "percent", "%")),
     (("do tre", "thoi gian suy luan", "phan hoi"), ("latency", "inference", "ms", "milliseconds")),
@@ -424,7 +446,29 @@ class EvidenceVerifier:
         q_content = _content_tokens(query)
         q_content_set = set(q_content)
         q_diac = _diacritic_tokens(query)
+        q_is_vi = bool(q_diac) or _looks_like_accentless_vi(q_norm)
         q_bigrams = _bigrams(q_content)
+
+        # Reject empty, punctuation-only, or SQL-like single-digit noise queries (e.g. "???", "' OR '1'='1")
+        has_structural_ref = bool(
+            re.search(r"\b(?:chuong|muc|phan|bai|bang|hinh|trang|chapter|section|table|figure|page)\b", q_norm)
+        )
+        if not re.search(r"[a-z0-9]", q_norm) or (
+            not section_scoped
+            and not overview_mode
+            and not has_structural_ref
+            and (not q_content_set or all(t.isdigit() and len(t) <= 2 for t in q_content_set))
+        ):
+            return VerificationResult(
+                should_answer=False,
+                refusal_message=STANDARD_REFUSAL_MESSAGE,
+                confidence=0.0,
+                selected_hits=[],
+                assessments=[],
+                contradictions=[],
+                summary_counts=counts,
+                verify_ms=(time.perf_counter() - t0) * 1000.0,
+            )
 
         subj_tokens = _content_tokens(subject) if subject else []
         subj_set = set(subj_tokens) if subj_tokens else q_content_set
@@ -496,8 +540,9 @@ class EvidenceVerifier:
             text_norm = _strip_accents(text.lower())
 
             matched_terms = sorted(q_content_set & c_token_set) if q_content_set else []
-            # Cross-lingual VI->EN technical attribute bridging (strictly requires >=1 shared entity/code token!)
-            is_cross_lingual_vi_en = bool(q_diac and not c_diac and matched_terms)
+            has_meaningful_seed = any((not t.isdigit()) or len(t) >= 2 for t in matched_terms)
+            # Cross-lingual VI->EN technical attribute bridging (supports accented & accentless VI; requires >=1 shared entity/code token!)
+            is_cross_lingual_vi_en = bool(q_is_vi and not c_diac and has_meaningful_seed)
             cross_attr_hits = 0
             if is_cross_lingual_vi_en:
                 for vi_phrases, en_terms in _BILINGUAL_ATTR_BRIDGE:
@@ -593,7 +638,9 @@ class EvidenceVerifier:
             else:
                 # Short 2-word Vietnamese compounds ("triết học", "học sâu") must match BOTH syllables
                 # with phrase/bigram adjacency; 3-4 word queries without any bigram/phrase match require >= 75% coverage.
-                if len(subj_set) == 2:
+                if is_cross_lingual_vi_en and cross_attr_hits >= 1:
+                    has_core_match = subj_cov >= 0.50 and kw_cov >= 0.50
+                elif len(subj_set) == 2:
                     has_core_match = (
                         subj_cov >= 0.99
                         and (bg_cov > 0.0 or phrase_bonus > 0.0 or sec_subj_cov >= 0.99)
@@ -613,8 +660,15 @@ class EvidenceVerifier:
                         (subj_cov >= 0.50 and (kw_cov >= 0.45 or bg_cov >= 0.34 or phrase_bonus > 0))
                         or (sec_subj_cov >= 0.65 and kw_cov >= 0.35)
                         or heading_match_ok
-                        or (len(q_content_set) == 1 and kw_cov == 1.0 and diac_match_ratio >= 0.50)
+                        or (
+                            len(q_content_set) == 1
+                            and kw_cov == 1.0
+                            and diac_match_ratio >= 0.50
+                            and (has_structural_ref or any((not t.isdigit()) or len(t) >= 4 for t in matched_terms))
+                        )
                     )
+                if not has_structural_ref and matched_terms and all(t.isdigit() and len(t) == 1 for t in matched_terms):
+                    has_core_match = False
                 # Guard: numeric questions without any numbers in text cannot be direct_answer alone
                 if is_numeric_q and intent_penalty > 0:
                     has_core_match = False

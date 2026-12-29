@@ -207,6 +207,28 @@ def summarize_chat_session(
             )
             pending_q = None
 
+    allowed_scope: Optional[Set[str]] = set(active_doc_ids) if active_doc_ids is not None else None
+    if allowed_scope is not None and len(allowed_scope) == 0:
+        return {
+            "turn_count": 0,
+            "answered_count": 0,
+            "unanswered_count": 0,
+            "key_questions": [],
+            "topic_groups": [],
+            "core_facts": [],
+            "citations": [],
+            "unanswered_gaps": [],
+            "suggested_sections": [],
+            "export_markdown": "# Tóm tắt phiên hỏi đáp\n\nHiện chưa có tài liệu nào đang bật trong phạm vi để tóm tắt phiên hỏi đáp.",
+            "telemetry": {
+                "engine": "Struct-HOPE Chat Summarizer (Head 3 + Head 5 + Head 1 MMR)",
+                "mode": "chat_summary",
+                "refused": True,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "heads_used": [],
+            },
+        }
+
     if not turns:
         return {
             "turn_count": 0,
@@ -222,28 +244,44 @@ def summarize_chat_session(
             "telemetry": {"latency_ms": round((time.perf_counter() - t0) * 1000.0, 2), "heads_used": []},
         }
 
+    scoped_turns: List[Dict[str, Any]] = []
     answered_turns: List[Dict[str, Any]] = []
     unanswered_gaps: List[Dict[str, Any]] = []
-    allowed_scope: Optional[Set[str]] = set(active_doc_ids) if active_doc_ids is not None else None
     skipped_out_of_scope_turns = 0
     for t in turns:
-        if _is_refused_answer(t["answer"], t.get("telemetry")):
-            unanswered_gaps.append({"query": t["query"], "reason": "Không đủ bằng chứng trong tài liệu đang chọn"})
+        raw_cits = list(t.get("citations") or [])
+        cit_doc_ids = {str(c.get("doc_id") or "") for c in raw_cits if c.get("doc_id")}
+        # Strict scope filter: if active_doc_ids is locked (e.g. Focus Doc B), exclude turns cited solely from inactive docs
+        if allowed_scope is not None and cit_doc_ids and not (cit_doc_ids & allowed_scope):
+            skipped_out_of_scope_turns += 1
             continue
-        # Strict scope filter: if active_doc_ids is locked (e.g. Focus Doc B), exclude turns cited solely from Doc A
-        if allowed_scope is not None:
-            cit_doc_ids = {str(c.get("doc_id") or "") for c in (t.get("citations") or []) if c.get("doc_id")}
-            if cit_doc_ids and not (cit_doc_ids & allowed_scope):
-                skipped_out_of_scope_turns += 1
-                continue
-        answered_turns.append(t)
+        filtered_cits = (
+            [c for c in raw_cits if not c.get("doc_id") or str(c.get("doc_id")) in allowed_scope]
+            if allowed_scope is not None
+            else raw_cits
+        )
+        t_scoped = {**t, "citations": filtered_cits}
+        scoped_turns.append(t_scoped)
+        if _is_refused_answer(t_scoped["answer"], t_scoped.get("telemetry")):
+            unanswered_gaps.append({"query": t_scoped["query"], "reason": "Không đủ bằng chứng trong tài liệu đang chọn"})
+            continue
+        answered_turns.append(t_scoped)
 
     # Extract candidate grounded sentences per answered turn & score with Head 3 conditioned on turn query
     sent_pool: List[Dict[str, Any]] = []
     seen_s: Set[str] = set()
     all_citations: Dict[str, Dict[str, Any]] = {}
     touched_sections: Set[str] = set()
-    touched_doc_ids: Set[str] = set(active_doc_ids or [])
+    touched_doc_ids: Set[str] = set(allowed_scope) if allowed_scope is not None else set()
+    allowed_doc_names: Set[str] = set()
+    inactive_doc_names: Set[str] = set()
+    if allowed_scope is not None and engine is not None and hasattr(engine, "documents"):
+        for d_id, rec in engine.documents.items():
+            dn_norm = _strip_accents(str(getattr(rec, "name", d_id)).split(" (")[0].strip().lower())
+            if d_id in allowed_scope:
+                allowed_doc_names.add(dn_norm)
+            else:
+                inactive_doc_names.add(dn_norm)
 
     for t_idx, t in enumerate(answered_turns):
         q_t = t["query"]
@@ -255,6 +293,8 @@ def summarize_chat_session(
             primary_doc = str(cits[0].get("doc_name") or "").split(" (")[0]
             for c in cits:
                 did = str(c.get("doc_id") or "")
+                if allowed_scope is not None and did and did not in allowed_scope:
+                    continue
                 sec = str(c.get("section") or "")
                 if did:
                     touched_doc_ids.add(did)
@@ -277,6 +317,7 @@ def summarize_chat_session(
         raw_sents: List[str] = []
         current_doc_label = primary_doc
         current_sec_label = primary_sec
+        skip_inactive_block = False
         sent_meta: List[Tuple[str, str, str]] = []  # (sentence, doc_name, section)
         for raw_ln in t["answer"].splitlines():
             ln_s = raw_ln.strip()
@@ -287,8 +328,17 @@ def summarize_chat_session(
             if m_doc_h:
                 current_doc_label = strip_markdown_inline(m_doc_h.group(1)).strip()
                 current_sec_label = "Nội dung chính"
+                lbl_norm = _strip_accents(current_doc_label.lower())
+                skip_inactive_block = bool(
+                    allowed_scope is not None
+                    and lbl_norm in inactive_doc_names
+                    and lbl_norm not in allowed_doc_names
+                )
                 continue
             if ln_s.startswith("#"):
+                skip_inactive_block = False
+                continue
+            if skip_inactive_block:
                 continue
             for sub in _SENT_SPLIT_RE.split(ln_s):
                 cl = _clean_line(sub)
@@ -409,6 +459,8 @@ def summarize_chat_session(
             for (did, _sid), snode in engine.cms_memory._sections.items():
                 if did not in touched_doc_ids:
                     continue
+                if allowed_scope is not None and did not in allowed_scope:
+                    continue
                 if snode.section in touched_sections:
                     continue
                 suggested_sections.append(
@@ -424,19 +476,19 @@ def summarize_chat_session(
                     break
 
     # Compression ratio telemetry
-    history_words = sum(len((t["query"] + " " + t["answer"]).split()) for t in turns)
+    history_words = sum(len((t["query"] + " " + t["answer"]).split()) for t in scoped_turns)
     summary_words = sum(len(f["text"].split()) for f in core_facts)
     compression_ratio = round(summary_words / max(1, history_words), 3)
 
     # Build clean exportable Markdown study sheet
     md_lines = [
         "# Ghi chú Ôn tập từ Phiên Hỏi Đáp (Struct-HOPE Zero-LLM)",
-        f"- Tổng lượt hỏi: **{len(turns)}** (Đã trả lời: **{len(answered_turns)}**, Ngoài phạm vi: **{len(unanswered_gaps)}**)",
+        f"- Tổng lượt hỏi: **{len(scoped_turns)}** (Đã trả lời: **{len(answered_turns)}**, Ngoài phạm vi: **{len(unanswered_gaps)}**)",
         f"- Tỷ lệ nén: **{compression_ratio:.2f}×** ({summary_words} / {history_words} từ) • 100% trích xuất có nguồn",
         "",
         "## 1. Các câu hỏi đã đặt",
     ]
-    for i, t in enumerate(turns, 1):
+    for i, t in enumerate(scoped_turns, 1):
         md_lines.append(f"{i}. {t['query']}")
     md_lines.append("")
     md_lines.append("## 2. Kiến thức cốt lõi đã xác minh")
@@ -458,10 +510,10 @@ def summarize_chat_session(
 
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return {
-        "turn_count": len(turns),
+        "turn_count": len(scoped_turns),
         "answered_count": len(answered_turns),
         "unanswered_count": len(unanswered_gaps),
-        "key_questions": [t["query"] for t in turns],
+        "key_questions": [t["query"] for t in scoped_turns],
         "topic_groups": topic_groups,
         "core_facts": core_facts,
         "citations": list(all_citations.values()),

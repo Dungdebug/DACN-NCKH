@@ -25,8 +25,18 @@ def _norm(text: str) -> str:
 
 _QUIZ_CMD_RE = re.compile(
     r"(?:^|\b)(?:tao|sinh|lap|viet|ra|cho\s+(?:minh|toi|em)|generate|create|make)\s+"
-    r"(?:giup|ho)?\s*(?:(\d{1,2})\s*)?(?:cau\s*(?:hoi\s*)?)?"
-    r"(?:trac\s*nghiem|de\s*on(?:\s*tap)?|bai\s*kiem\s*tra|bo\s*quiz|quiz|flashcards?)\b",
+    r"(?:(?:giup|ho)\s+)?(?:(?:mot|a|an)\s+)?(?:1\s+(?=(?:bai|de|bo)\b))?"
+    r"(?:(\d+)(?!\d)[\s-]*)?(?:cau\s*(?:hoi\s*)?|questions?\s+)?"
+    r"(?:(?:bai|de)\s*(?:kiem\s*tra|thi|on(?:\s*tap)?)(?:\s+trac\s*nghiem)?|"
+    r"trac\s*nghiem|bo\s*quiz|quiz|mock\s*exam|practice\s*test|exam|flashcards?)\b",
+    re.IGNORECASE,
+)
+_QUIZ_COUNT_RE = re.compile(
+    r"\b(\d+)(?:\s*|-)(?:cau(?:\s*hoi)?|questions?)\b",
+    re.IGNORECASE,
+)
+_EXAM_MODE_RE = re.compile(
+    r"\b(?:bai\s*kiem\s*tra|de\s*kiem\s*tra|de\s*thi|de\s*on(?:\s*tap)?|mock\s*exam|practice\s*test|exam)\b",
     re.IGNORECASE,
 )
 _AUDIO_CMD_RE = re.compile(
@@ -92,11 +102,15 @@ def try_route_conversational_studio(
             }
         from webapp.studio.quiz_exam import generate_grounded_quiz_or_exam
 
-        n_q = int(m_quiz.group(1)) if m_quiz.group(1) else 5
-        n_q = max(3, min(12, n_q))
-        qz = generate_grounded_quiz_or_exam(engine, doc_ids=valid_ids, mode="quiz", num_questions=n_q)
+        m_cnt = _QUIZ_COUNT_RE.search(qn)
+        raw_n = m_cnt.group(1) if m_cnt else m_quiz.group(1)
+        n_q = int(raw_n) if raw_n else 5
+        n_q = max(3, min(20, n_q))
+        quiz_mode = "exam" if _EXAM_MODE_RE.search(qn) else "quiz"
+        qz = generate_grounded_quiz_or_exam(engine, doc_ids=valid_ids, mode=quiz_mode, num_questions=n_q)
         qs = qz.get("questions") or []
-        lines = [f"### Bộ {len(qs)} câu hỏi Trắc nghiệm bám nguồn (100% Zero-LLM)\n"]
+        title_lbl = "Đề kiểm tra" if quiz_mode == "exam" else "Bộ"
+        lines = [f"### {title_lbl} {len(qs)} câu hỏi Trắc nghiệm bám nguồn (100% Zero-LLM)\n"]
         cits: List[Dict[str, Any]] = []
         for idx, item in enumerate(qs, start=1):
             lines.append(f"**Câu {idx}:** {item.get('question', '')}")
@@ -105,24 +119,35 @@ def try_route_conversational_studio(
                 lines.append(f"- **{letter}.** {opt}")
             ans_idx = int(item.get("correct_index", 0) or 0)
             ans_letter = chr(65 + ans_idx) if 0 <= ans_idx < 6 else "A"
-            lines.append(f"> **Đáp án:** `{ans_letter}` — *{item.get('explanation', '')}* `[{idx}]`\n")
-            cits.append(
-                {
-                    "index": idx,
-                    "doc_id": item.get("doc_id", ""),
-                    "doc_name": item.get("doc_name", ""),
-                    "chunk_id": item.get("chunk_id", ""),
-                    "section": item.get("section", ""),
-                    "text": item.get("evidence_quote") or item.get("explanation", ""),
-                    "source_type": "local",
-                }
-            )
+            cit = item.get("citation") or {}
+            doc_id = cit.get("doc_id") or item.get("doc_id", "")
+            doc_name = cit.get("doc_name") or item.get("doc_name", "")
+            chunk_id = cit.get("chunk_id") or item.get("chunk_id", "")
+            section = cit.get("section") or item.get("section", "")
+            page_start = cit.get("page_start") if cit.get("page_start") is not None else item.get("page_start")
+            evidence = cit.get("evidence") or item.get("evidence_quote") or item.get("explanation", "")
+            expl = item.get("explanation", "")
+            src_suffix = f" (*{doc_name}*)" if doc_name and doc_name not in expl else ""
+            lines.append(f"> **Đáp án:** `{ans_letter}` — *{expl}*{src_suffix} `[{idx}]`\n")
+            cit_entry: Dict[str, Any] = {
+                "index": idx,
+                "doc_id": doc_id,
+                "doc_name": doc_name,
+                "chunk_id": chunk_id,
+                "section": section,
+                "text": evidence,
+                "source_type": "local",
+            }
+            if page_start is not None:
+                cit_entry["page_start"] = page_start
+            cits.append(cit_entry)
         return {
             "answer": "\n".join(lines).strip(),
-            "citations": cits[:8],
+            "citations": cits,
             "telemetry": {
                 "refused": False,
                 "studio_task": "quiz_chat",
+                "mode": quiz_mode,
                 "engine": "Struct-HOPE Grounded Quiz (H3 + H5 + H1)",
                 "question_count": len(qs),
             },
@@ -155,34 +180,93 @@ def try_route_conversational_studio(
         from webapp.studio.compare import compare_two_documents
 
         cmp = compare_two_documents(engine, doc_a_id=valid_ids[0], doc_b_id=valid_ids[1], max_sections=16)
-        doc_a = cmp.get("doc_a_name", valid_ids[0])
-        doc_b = cmp.get("doc_b_name", valid_ids[1])
+        doc_a_meta = cmp.get("doc_a") if isinstance(cmp.get("doc_a"), dict) else {}
+        doc_b_meta = cmp.get("doc_b") if isinstance(cmp.get("doc_b"), dict) else {}
+        doc_a_id = str(doc_a_meta.get("doc_id") or valid_ids[0])
+        doc_b_id = str(doc_b_meta.get("doc_id") or valid_ids[1])
+        doc_a = str(doc_a_meta.get("name") or cmp.get("doc_a_name") or doc_a_id)
+        doc_b = str(doc_b_meta.get("name") or cmp.get("doc_b_name") or doc_b_id)
         summary = cmp.get("summary") or {}
-        aligned = cmp.get("aligned_pairs") or []
+        aligned = cmp.get("aligned_rows") or cmp.get("aligned_pairs") or []
         lines = [
             f"### Đối chiếu 2 tài liệu: **{doc_a}** vs **{doc_b}**\n",
-            f"- **Tổng quan:** `{summary.get('aligned_count', 0)}` mục ghép cặp • `{summary.get('shared_count', 0)}` đồng nhất • `{summary.get('modified_count', 0)}` bổ sung/cập nhật • `{summary.get('conflict_count', 0)}` mâu thuẫn số liệu.\n",
+            f"- **Tổng quan:** `{summary.get('aligned_count', len(aligned))}` mục ghép cặp • `{summary.get('shared_count', 0)}` đồng nhất • `{summary.get('modified_count', 0)}` bổ sung/cập nhật • `{summary.get('conflict_count', 0)}` mâu thuẫn số liệu.\n",
             f"| Chủ đề / Mục | Trạng thái | {doc_a} | {doc_b} |",
             "| :--- | :---: | :--- | :--- |",
         ]
         cits: List[Dict[str, Any]] = []
+        seen_cits: Dict[tuple, int] = {}
+
+        def _add_cmp_cit(
+            side: Dict[str, Any],
+            fallback_doc_id: str,
+            doc_name: str,
+            fallback_sec: str,
+            fallback_txt: str,
+        ) -> str:
+            txt = str(side.get("excerpt") or fallback_txt or "").strip()
+            if not txt:
+                return ""
+            did = str(side.get("doc_id") or fallback_doc_id)
+            cid = str(side.get("chunk_id") or "")
+            sec = str(side.get("section") or fallback_sec or "")
+            key = (did, cid or sec)
+            if key in seen_cits:
+                return f" `[{seen_cits[key]}]`"
+            if len(cits) >= 12:
+                return ""
+            idx = len(cits) + 1
+            entry: Dict[str, Any] = {
+                "index": idx,
+                "doc_id": did,
+                "doc_name": doc_name,
+                "chunk_id": cid,
+                "section": sec,
+                "text": txt,
+                "source_type": "local",
+            }
+            if side.get("page_start") is not None:
+                entry["page_start"] = side.get("page_start")
+            cits.append(entry)
+            seen_cits[key] = idx
+            return f" `[{idx}]`"
+
+        st_map = {
+            "conflict": "Mâu thuẫn",
+            "modified": "Cập nhật",
+            "shared": "Đồng nhất",
+            "insufficient_context": "Chưa đủ ngữ cảnh",
+        }
         for p in aligned[:8]:
-            st_map = {"conflict": "Mâu thuẫn", "modified": "Cập nhật", "shared": "Đồng nhất"}
+            pa = p.get("doc_a") if isinstance(p.get("doc_a"), dict) else {}
+            pb = p.get("doc_b") if isinstance(p.get("doc_b"), dict) else {}
             st_lbl = st_map.get(p.get("status", ""), p.get("status", ""))
-            sa = str(p.get("snippet_a") or "")[:140].replace("|", "/").replace("\n", " ")
-            sb = str(p.get("snippet_b") or "")[:140].replace("|", "/").replace("\n", " ")
-            topic = str(p.get("section_a") or p.get("topic") or "")[:60].replace("|", "/")
+            raw_sa = str(pa.get("excerpt") or p.get("snippet_a") or "")
+            raw_sb = str(pb.get("excerpt") or p.get("snippet_b") or "")
+            sec_a = str(pa.get("section") or p.get("section_a") or "")
+            sec_b = str(pb.get("section") or p.get("section_b") or "")
+            tag_a = _add_cmp_cit(pa, doc_a_id, doc_a, sec_a, raw_sa)
+            tag_b = _add_cmp_cit(pb, doc_b_id, doc_b, sec_b, raw_sb)
+            sa = raw_sa[:140].replace("|", "/").replace("\n", " ") + tag_a
+            sb = raw_sb[:140].replace("|", "/").replace("\n", " ") + tag_b
+            topic = str(p.get("topic") or sec_a or sec_b or "Mục chung")[:60].replace("|", "/")
             lines.append(f"| **{topic}** | {st_lbl} | {sa} | {sb} |")
-            if len(cits) < 6:
-                cits.append(
-                    {
-                        "index": len(cits) + 1,
-                        "doc_id": valid_ids[0],
-                        "doc_name": doc_a,
-                        "section": p.get("section_a", ""),
-                        "text": p.get("snippet_a", ""),
-                        "source_type": "local",
-                    }
+        if not aligned:
+            for u in (cmp.get("unique_a") or [])[:4]:
+                raw_u = str(u.get("excerpt") or "")
+                sec_u = str(u.get("section") or "Nội dung riêng")
+                tag_u = _add_cmp_cit(u, doc_a_id, doc_a, sec_u, raw_u)
+                lines.append(
+                    f"| **{sec_u[:60].replace('|', '/')}** | Chỉ có ở A | "
+                    f"{raw_u[:140].replace('|', '/').replace(chr(10), ' ')}{tag_u} | — |"
+                )
+            for u in (cmp.get("unique_b") or [])[:4]:
+                raw_u = str(u.get("excerpt") or "")
+                sec_u = str(u.get("section") or "Nội dung riêng")
+                tag_u = _add_cmp_cit(u, doc_b_id, doc_b, sec_u, raw_u)
+                lines.append(
+                    f"| **{sec_u[:60].replace('|', '/')}** | Chỉ có ở B | — | "
+                    f"{raw_u[:140].replace('|', '/').replace(chr(10), ' ')}{tag_u} |"
                 )
         return {
             "answer": "\n".join(lines),

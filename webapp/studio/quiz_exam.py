@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
 
 
+from webapp.reasoning.evidence_fusion import split_sentences_with_offsets
 from webapp.studio._text_utils import (
     clean_span_badge,
     extract_clean_body_sentences,
@@ -34,12 +35,18 @@ from webapp.studio._text_utils import (
 )
 _YEAR_RE = re.compile(r"\b(19\d{2}|20[0-3]\d)\b")
 _NUM_UNIT_RE = re.compile(
-    r"\b(\d+(?:[.,]\d+)?\s*(?:%|ms|s|giây|phút|giờ|ngày|tháng|năm|GB|MB|KB|M|B|K|tín chỉ|điểm|triệu|tỷ|mmHg|mg|ml|VND|USD|pp))\b",
+    r"(?<!-)\b(\d+(?:[.,]\d+)?\s*(?:%(?!\w)|(?:ms|s|giây|phút|giờ|ngày|tháng|năm|GB|MB|KB|M|B|K|kWh|kW|MWh|MW|GWh|tấn|kg|cm|mm|km/h|km|m/s|tín chỉ|điểm|triệu|tỷ|mmHg|mg|ml|VND|USD|pp)\b))",
     re.IGNORECASE,
 )
 _ACRONYM_RE = re.compile(r"\b([A-Z][A-Z0-9-]{2,14}(?:-\d+)?)\b")
 _QUOTED_TERM_RE = re.compile(r"(?:[\"“«'`])([^\"”»'`]{3,42})(?:[\"”»'`])")
 _DEF_RE = re.compile(r"^([A-Za-zÀ-ỹ0-9\s\-()]{4,48}?)\s+(?:là|gồm|bao gồm|được định nghĩa là|is|refers to|means)\s+(.{18,})", re.IGNORECASE)
+_VI_UPPER = "A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴÝỶỸ"
+_VI_LOWER = _VI_UPPER.lower()
+_PERSON_NAME_RE = re.compile(
+    rf"\b((?i:(?:PGS\.?\s*TS\.?|GS\.?\s*TS\.?|PGS\.?|GS\.?|TS\.?|Tiến\s+sĩ|Thạc\s+sĩ|Ông|Bà|Dr\.?|Prof\.?))\s+"
+    rf"[{_VI_UPPER}][{_VI_LOWER}]+(?:\s+[{_VI_UPPER}][{_VI_LOWER}]+){{1,4}})\b"
+)
 
 
 def _strip_accents(text: str) -> str:
@@ -78,6 +85,8 @@ def _extract_typed_spans(sent: str) -> List[Tuple[str, str]]:
         tok = m.group(1)
         if tok not in {"PDF", "DOCX", "HTML", "HTTP", "HTTPS", "JSON", "CSV", "TXT", "URL", "API"}:
             _add(tok, "ACRONYM_ENTITY")
+    for m in _PERSON_NAME_RE.finditer(sent):
+        _add(m.group(1), "PERSON_NAME")
     for m in _QUOTED_TERM_RE.finditer(sent):
         _add(m.group(1), "CONCEPT_TERM")
     m_def = _DEF_RE.match(sent)
@@ -86,9 +95,60 @@ def _extract_typed_spans(sent: str) -> List[Tuple[str, str]]:
     return out
 
 
+_GENERIC_NUM_QUANTITY_RE = re.compile(r"^\d+(?:[.,]\d{1,2})?\s+[^\d\s.].{0,36}$")
+
+
+def _classify_span_kind(text: str) -> str:
+    t = (text or "").strip(" .,;:!?\"'()")
+    if _PERSON_NAME_RE.search(t):
+        return "PERSON_NAME"
+    if _YEAR_RE.fullmatch(t):
+        return "YEAR_DATE"
+    if _NUM_UNIT_RE.fullmatch(t) or _GENERIC_NUM_QUANTITY_RE.fullmatch(t):
+        return "NUMBER_UNIT"
+    if _ACRONYM_RE.fullmatch(t):
+        return "ACRONYM_ENTITY"
+    return "CONCEPT_TERM"
+
+
 def _extract_unit_suffix(raw_val: str) -> str:
     m = re.match(r"^\d+(?:[.,]\d+)?\s*(.*)$", (raw_val or "").strip())
     return _norm_key(m.group(1)) if m else ""
+
+
+def _is_compatible_distractor(
+    ans_kind: str,
+    ans_unit: str,
+    cand_kind: str,
+    cand_text: str,
+    *,
+    allow_concept_acronym: bool = False,
+) -> bool:
+    """Enforces strict same-type distractor compatibility in both primary and fallback pools."""
+    t = (cand_text or "").strip()
+    if ans_kind == "PERSON_NAME":
+        return cand_kind == "PERSON_NAME"
+    if ans_kind == "YEAR_DATE":
+        return cand_kind == "YEAR_DATE" and bool(_YEAR_RE.fullmatch(t))
+    if ans_kind == "NUMBER_UNIT":
+        if cand_kind != "NUMBER_UNIT":
+            return False
+        return bool(ans_unit) and _extract_unit_suffix(t) == ans_unit
+    if ans_kind == "ACRONYM_ENTITY":
+        return cand_kind == "ACRONYM_ENTITY"
+    if ans_kind == "CONCEPT_TERM":
+        allowed = ("CONCEPT_TERM", "ACRONYM_ENTITY") if allow_concept_acronym else ("CONCEPT_TERM",)
+        if cand_kind not in allowed:
+            return False
+        if (
+            _YEAR_RE.fullmatch(t)
+            or _NUM_UNIT_RE.fullmatch(t)
+            or _GENERIC_NUM_QUANTITY_RE.fullmatch(t)
+            or _PERSON_NAME_RE.search(t)
+        ):
+            return False
+        return True
+    return cand_kind == ans_kind
 
 
 def _numeric_perturbations(raw_val: str, kind: str, rng: random.Random) -> List[str]:
@@ -100,7 +160,7 @@ def _numeric_perturbations(raw_val: str, kind: str, rng: random.Random) -> List[
             return []
         offsets = [-3, -2, -1, 1, 2, 3]
         rng.shuffle(offsets)
-        return [str(yr + d) for d in offsets[:3] if 1900 <= yr + d <= 2035]
+        return [str(yr + d) for d in offsets if 1900 <= yr + d <= 2035]
 
     m = re.match(r"^(\d+(?:[.,]\d+)?)(.*)$", raw_val.strip())
     if not m:
@@ -119,19 +179,41 @@ def _numeric_perturbations(raw_val: str, kind: str, rng: random.Random) -> List[
     rng.shuffle(factors)
     cands: List[str] = []
     seen = {_norm_key(raw_val)}
+
+    def _try_add(nv: float, dec: int) -> None:
+        if nv <= 0:
+            return
+        if "%" in suffix and nv > 100.0 and base <= 100.0:
+            return
+        fmt = f"{nv:.{dec}f}" if dec > 0 else str(max(1, int(round(nv))))
+        if use_comma:
+            fmt = fmt.replace(".", ",")
+        cand = f"{fmt}{suffix}"
+        nk = _norm_key(cand)
+        if nk not in seen:
+            seen.add(nk)
+            cands.append(cand)
+
     for fac in factors:
         nv = base * fac
         if "%" in suffix and nv > 100.0 and base <= 100.0:
             nv = max(1.0, base - abs(nv - base))
-        fmt = f"{nv:.{decimals}f}" if decimals > 0 else str(max(1, int(round(nv))))
-        if use_comma:
-            fmt = fmt.replace(".", ",")
-        cand = f"{fmt}{suffix}"
-        if _norm_key(cand) not in seen:
-            seen.add(_norm_key(cand))
-            cands.append(cand)
-        if len(cands) >= 3:
+        _try_add(nv, decimals)
+        if len(cands) >= 6:
             break
+
+    # Fallback for small values (e.g., 1 mg, 1 ml, 1 ms, 1 GB, 1 s, 0.01 mg) where
+    # multiplicative factors round back to `base` and yield <3 distinct distractors.
+    if len(cands) < 6:
+        step = 10.0 ** (-decimals)
+        delta_steps: List[Tuple[float, int]] = [(base + d * step, decimals) for d in (1, 2, 3, 4, -1, -2)]
+        if decimals == 0 and int(round(base)) == 1:
+            delta_steps.insert(2, (0.5, 1))
+        rng.shuffle(delta_steps)
+        for nv, dec in delta_steps:
+            _try_add(nv, dec)
+            if len(cands) >= 6:
+                break
     return cands
 
 
@@ -201,10 +283,11 @@ def generate_grounded_quiz_or_exam(
     rng = random.Random(seed)
     num_questions = max(2, min(int(num_questions), 25))
 
-    if doc_ids:
-        allowed = set(doc_ids)
+    enabled_ids = {d.doc_id for d in engine.documents.values() if bool(getattr(d, "enabled", True))}
+    if doc_ids is not None:
+        allowed = {did for did in doc_ids if did in enabled_ids}
     else:
-        allowed = {d.doc_id for d in engine.documents.values() if d.enabled}
+        allowed = enabled_ids
     if not allowed:
         raise ValueError("Chưa chọn tài liệu nào để tạo trắc nghiệm / bài kiểm tra.")
 
@@ -237,11 +320,22 @@ def generate_grounded_quiz_or_exam(
         sec_uid = (getattr(ch, "section_uid", "") or "").strip() or f"{ch.doc_id}::{sec_title}"
         page_start = int(getattr(ch, "page_start", 1) or 1)
 
-        for s in extract_clean_body_sentences(ch.text or "", section_title=sec_title, min_len=36, max_len=320):
+        raw_sents = split_sentences_with_offsets(ch.text or "")
+        for s_idx, s in enumerate(
+            extract_clean_body_sentences(ch.text or "", section_title=sec_title, min_len=36, max_len=320)
+        ):
             nk = _norm_key(s)
             if nk in seen_sent:
                 continue
             seen_sent.add(nk)
+
+            matched_si = s_idx
+            s_probe = s[:40].lower()
+            for ri, (stxt, _, _) in enumerate(raw_sents):
+                if s_probe in stxt.lower():
+                    matched_si = ri
+                    break
+            sentence_id = f"{ch.chunk_id}::s{matched_si}"
 
             spans = _extract_typed_spans(s)
             for sp_txt, sp_kind in spans:
@@ -263,6 +357,7 @@ def generate_grounded_quiz_or_exam(
                         "section": sec_title,
                         "section_uid": sec_uid,
                         "chunk_id": ch.chunk_id,
+                        "sentence_id": sentence_id,
                         "page_start": page_start,
                         "sentence": s,
                         "spans": spans,
@@ -331,10 +426,24 @@ def generate_grounded_quiz_or_exam(
     else:
         h3_scores = {}
 
+    # Never let the generic Head 3 section probe blackhole an entire active document:
+    # keep candidates with sal >= 0.08, and if a doc has 0 passing candidates, retain its top-2 by Head 3 score.
+    kept_idx: Set[int] = set()
+    by_doc_h3: Dict[str, List[Tuple[float, int]]] = {}
     for idx_c, cand in enumerate(eval_slice):
         sal = h3_scores.get(idx_c, 0.60)
-        if use_head3 and h3_scores and sal < 0.08:
+        by_doc_h3.setdefault(cand["doc_id"], []).append((sal, idx_c))
+        if not (use_head3 and h3_scores and sal < 0.08):
+            kept_idx.add(idx_c)
+    for _did, pairs in by_doc_h3.items():
+        if not any(i in kept_idx for _, i in pairs):
+            for _sal, i in sorted(pairs, key=lambda x: -x[0])[:2]:
+                kept_idx.add(i)
+
+    for idx_c, cand in enumerate(eval_slice):
+        if idx_c not in kept_idx:
             continue
+        sal = h3_scores.get(idx_c, 0.60)
 
         # Select best target span (prefer Head 5 verbatim agreement when enabled)
         best_span, best_kind = cand["spans"][0]
@@ -359,14 +468,20 @@ def generate_grounded_quiz_or_exam(
                     if matched is not None:
                         best_span, best_kind = matched
                     elif 3 <= len(h5_txt) <= 46 and h5_txt in cand["sentence"]:
-                        best_span, best_kind = h5_txt, "CONCEPT_TERM"
+                        best_span, best_kind = h5_txt, _classify_span_kind(h5_txt)
                     if "Head 5 (AnswerSpan)" not in heads_used:
                         heads_used.append("Head 5 (AnswerSpan)")
             except Exception:
                 pass
 
         # Bonus for concrete numbers / acronyms (high objective answerability)
-        kind_bonus = {"NUMBER_UNIT": 0.14, "YEAR_DATE": 0.12, "ACRONYM_ENTITY": 0.10, "CONCEPT_TERM": 0.06}.get(best_kind, 0.0)
+        kind_bonus = {
+            "NUMBER_UNIT": 0.14,
+            "YEAR_DATE": 0.12,
+            "ACRONYM_ENTITY": 0.10,
+            "PERSON_NAME": 0.08,
+            "CONCEPT_TERM": 0.06,
+        }.get(best_kind, 0.0)
         scored_cands.append(
             {
                 **cand,
@@ -392,19 +507,170 @@ def generate_grounded_quiz_or_exam(
             for c in eval_slice[: num_questions * 2]
         ]
 
-    # Step 3: Stratified SA-CMS chapter allocation + MMR diversity selection
+    # Step 2.5: Mine strict same-type distractors per candidate (and fallback to an alternate typed span
+    # on the same sentence if primary span lacks 3 same-kind distractors, e.g. sparse PERSON_NAME pool).
+    kind_rank = {
+        "NUMBER_UNIT": 4,
+        "YEAR_DATE": 3,
+        "ACRONYM_ENTITY": 2,
+        "PERSON_NAME": 1,
+        "CONCEPT_TERM": 0,
+    }
+
+    def _mine_distractors(
+        ans_txt: str,
+        ans_kind: str,
+        section_uid: str,
+        sent_norm: str,
+        ans_vec: Optional[np.ndarray] = None,
+    ) -> List[Tuple[str, float, str]]:
+        vec = ans_vec if ans_vec is not None else _encode_h1(runtime, [ans_txt], use_head1=use_head1)[0]
+        ans_unit = _extract_unit_suffix(ans_txt) if ans_kind == "NUMBER_UNIT" else ""
+        seen_opt = {_norm_key(ans_txt)}
+        distractors: List[Tuple[str, float, str]] = []
+
+        # Primary pass: strict same-kind (+ same unit) Goldilocks Head 1 mining
+        pool_scored: List[Tuple[float, Dict[str, Any]]] = []
+        for p_i, p in enumerate(uniq_pool):
+            if p["norm"] in seen_opt or p["norm"] in sent_norm:
+                continue
+            if not _is_compatible_distractor(ans_kind, ans_unit, p["kind"], p["text"], allow_concept_acronym=False):
+                continue
+            sim = float(np.dot(vec, pool_vecs[p_i])) if len(pool_vecs) > p_i else 0.0
+            cross_sec_bonus = 0.08 if p["section_uid"] != section_uid else 0.0
+            if use_head1 and runtime is not None:
+                if sim < 0.22 or sim > 0.96:
+                    continue
+                band_score = (1.0 - abs(sim - 0.68)) + cross_sec_bonus
+            else:
+                band_score = rng.random() * 0.4 + cross_sec_bonus
+            pool_scored.append((band_score, {"sim": sim, **p}))
+
+        pool_scored.sort(key=lambda x: -x[0])
+        for _bs, cand_p in pool_scored:
+            if len(distractors) >= 3:
+                break
+            if cand_p["norm"] in seen_opt:
+                continue
+            seen_opt.add(cand_p["norm"])
+            distractors.append(
+                (cand_p["text"], round(float(cand_p["sim"]), 3), "head1_cross_section" if use_head1 else "random_pool")
+            )
+
+        # Same-unit numeric/year perturbation fallback for NUMBER_UNIT / YEAR_DATE
+        if len(distractors) < 3 and ans_kind in ("NUMBER_UNIT", "YEAR_DATE"):
+            for pert in _numeric_perturbations(ans_txt, ans_kind, rng):
+                pnk = _norm_key(pert)
+                if pnk not in seen_opt and pnk not in sent_norm:
+                    seen_opt.add(pnk)
+                    if runtime is not None:
+                        p_vec = _encode_h1(runtime, [pert], use_head1=use_head1)[0]
+                        p_sim = float(np.dot(vec, p_vec)) if vec.shape == p_vec.shape else 0.65
+                    else:
+                        p_sim = 0.65
+                    distractors.append((pert, round(p_sim, 3), "numeric_perturb"))
+                if len(distractors) >= 3:
+                    break
+
+        # Strict same-type pool fallback (never mixes PERSON_NAME/CONCEPT_TERM with NUMBER_UNIT/YEAR_DATE)
+        if len(distractors) < 3:
+            fb_scored: List[Tuple[float, Dict[str, Any]]] = []
+            for p_i, p in enumerate(uniq_pool):
+                if p["norm"] in seen_opt or p["norm"] in sent_norm:
+                    continue
+                if not _is_compatible_distractor(ans_kind, ans_unit, p["kind"], p["text"], allow_concept_acronym=True):
+                    continue
+                sim = float(np.dot(vec, pool_vecs[p_i])) if len(pool_vecs) > p_i else 0.0
+                fb_scored.append((sim, {"sim": sim, **p}))
+            fb_scored.sort(key=lambda x: -x[0])
+            for _sim, cand_p in fb_scored:
+                if len(distractors) >= 3:
+                    break
+                if cand_p["norm"] in seen_opt:
+                    continue
+                seen_opt.add(cand_p["norm"])
+                distractors.append((cand_p["text"], round(float(cand_p["sim"]), 3), "pool_fallback"))
+
+        return distractors
+
+    cand_ans_vecs = _encode_h1(runtime, [c["answer"] for c in scored_cands], use_head1=use_head1)
+    for idx_s, c in enumerate(scored_cands):
+        s_norm = _norm_key(c["sentence"])
+        dists = _mine_distractors(c["answer"], c["answer_kind"], c["section_uid"], s_norm, ans_vec=cand_ans_vecs[idx_s])
+        if len(dists) < 3:
+            alt_spans = sorted(
+                ((sp_t, sp_k) for sp_t, sp_k in c["spans"] if _norm_key(sp_t) != _norm_key(c["answer"])),
+                key=lambda x: -kind_rank.get(x[1], 0),
+            )
+            for alt_t, alt_k in alt_spans:
+                alt_dists = _mine_distractors(alt_t, alt_k, c["section_uid"], s_norm)
+                if len(alt_dists) >= 3:
+                    c["answer"], c["answer_kind"] = alt_t, alt_k
+                    dists = alt_dists
+                    break
+        c["_distractors"] = dists
+        c["_mcq_valid"] = len(dists) >= 3
+        c["_tf_valid"] = len(dists) >= 1
+
+    # Step 3: Per-Document Stratified Coverage + SA-CMS chapter allocation + MMR diversity selection
     cand_vecs = _encode_h1(runtime, [c["sentence"] for c in scored_cands], use_head1=use_head1)
     selected_indices: List[int] = []
     sec_counts: Dict[str, int] = {}
     used_answers: Set[str] = set()
+    tf_quota = max(1, num_questions // 4) if (include_true_false and num_questions >= 4) else 0
 
-    # Round-robin stratified pass across unique sections first (maximizes chapter coverage entropy)
+    # Phase A: Guarantee at least 1 valid candidate per unique active doc_id (sorted by each doc's best score)
+    doc_champions: List[Tuple[float, str, int]] = []
+    seen_doc_ids: Set[str] = set()
+    for i, c in enumerate(scored_cands):
+        did = c["doc_id"]
+        if did in seen_doc_ids or not c["_mcq_valid"]:
+            continue
+        seen_doc_ids.add(did)
+        doc_champions.append((c["salience"], did, i))
+    if tf_quota > 0:
+        for i, c in enumerate(scored_cands):
+            did = c["doc_id"]
+            if did in seen_doc_ids or not c["_tf_valid"]:
+                continue
+            seen_doc_ids.add(did)
+            doc_champions.append((c["salience"], did, i))
+    doc_champions.sort(key=lambda x: -x[0])
+
+    for _sal, did, best_i in doc_champions:
+        if len(selected_indices) >= num_questions:
+            break
+        ans_nk = _norm_key(scored_cands[best_i]["answer"])
+        if ans_nk in used_answers:
+            alt_i = next(
+                (
+                    j
+                    for j, c in enumerate(scored_cands)
+                    if j not in selected_indices
+                    and c["doc_id"] == did
+                    and c["_mcq_valid"]
+                    and _norm_key(c["answer"]) not in used_answers
+                ),
+                -1,
+            )
+            if alt_i >= 0:
+                best_i = alt_i
+                ans_nk = _norm_key(scored_cands[best_i]["answer"])
+        selected_indices.append(best_i)
+        used_answers.add(ans_nk)
+        suid = scored_cands[best_i]["section_uid"]
+        sec_counts[suid] = sec_counts.get(suid, 0) + 1
+
+    # Phase B: Fill remaining slots via SA-CMS chapter-stratified MMR diversification
     max_per_sec = max(1, math.ceil(num_questions / max(1, len({c["section_uid"] for c in scored_cands}))))
+    tf_only_used = sum(1 for idx_sel in selected_indices if not scored_cands[idx_sel]["_mcq_valid"])
     while len(selected_indices) < num_questions and len(selected_indices) < len(scored_cands):
         best_i = -1
         best_obj = -1e9
         for i, c in enumerate(scored_cands):
             if i in selected_indices:
+                continue
+            if not c["_mcq_valid"] and not (c["_tf_valid"] and tf_only_used < tf_quota):
                 continue
             ans_nk = _norm_key(c["answer"])
             if ans_nk in used_answers:
@@ -424,84 +690,28 @@ def generate_grounded_quiz_or_exam(
         if best_i < 0:
             break
         selected_indices.append(best_i)
+        if not scored_cands[best_i]["_mcq_valid"]:
+            tf_only_used += 1
         used_answers.add(_norm_key(scored_cands[best_i]["answer"]))
         suid = scored_cands[best_i]["section_uid"]
         sec_counts[suid] = sec_counts.get(suid, 0) + 1
 
-    # Step 4: Construct MCQ & True/False items with hard semantic distractors
+    # Step 4: Construct MCQ & True/False items with verified strict same-type distractors
     questions: List[Dict[str, Any]] = []
-    tf_quota = max(1, num_questions // 4) if (include_true_false and num_questions >= 4) else 0
     tf_created = 0
 
     for q_idx, sel_i in enumerate(selected_indices):
         item = scored_cands[sel_i]
         ans = item["answer"]
-        ans_norm = _norm_key(ans)
         ans_kind = item["answer_kind"]
         sent = item["sentence"]
-        sent_norm = _norm_key(sent)
-
-        # Mine hard semantic distractors from span_pool using Head 1 cosine + unit compatibility
-        ans_vec = _encode_h1(runtime, [ans], use_head1=use_head1)[0]
-        ans_unit = _extract_unit_suffix(ans) if ans_kind == "NUMBER_UNIT" else ""
-        distractors: List[Tuple[str, float, str]] = []  # (text, sim, source)
-        seen_opt = {ans_norm}
-
-        pool_scored: List[Tuple[float, Dict[str, Any]]] = []
-        for p_i, p in enumerate(uniq_pool):
-            if p["norm"] in seen_opt or p["norm"] in sent_norm:
-                continue
-            if p["kind"] != ans_kind:
-                continue
-            sim = float(np.dot(ans_vec, pool_vecs[p_i])) if len(pool_vecs) > p_i else 0.0
-            cross_sec_bonus = 0.08 if p["section_uid"] != item["section_uid"] else 0.0
-            # Under Head 1 mode, enforce unit compatibility for numeric items and reject unrelated low-sim picks
-            if use_head1 and runtime is not None:
-                if ans_unit and _extract_unit_suffix(p["text"]) != ans_unit:
-                    continue
-                if sim < 0.22 or sim > 0.96:
-                    continue
-                band_score = (1.0 - abs(sim - 0.68)) + cross_sec_bonus
-            else:
-                band_score = rng.random() * 0.4 + cross_sec_bonus
-            pool_scored.append((band_score, {"sim": sim, **p}))
-
-        pool_scored.sort(key=lambda x: -x[0])
-        for _bs, cand_p in pool_scored:
-            if len(distractors) >= 3:
-                break
-            if cand_p["norm"] in seen_opt:
-                continue
-            seen_opt.add(cand_p["norm"])
-            distractors.append((cand_p["text"], round(float(cand_p["sim"]), 3), "head1_cross_section" if use_head1 else "random_pool"))
-
-        # Same-unit numeric perturbation fallback for NUMBER_UNIT / YEAR_DATE (only when use_head1 or short on pool)
-        if len(distractors) < 3 and ans_kind in ("NUMBER_UNIT", "YEAR_DATE") and (use_head1 or len(distractors) == 0):
-            for pert in _numeric_perturbations(ans, ans_kind, rng):
-                pnk = _norm_key(pert)
-                if pnk not in seen_opt:
-                    seen_opt.add(pnk)
-                    p_sim = float(np.dot(ans_vec, _encode_h1(runtime, [pert], use_head1=True)[0])) if runtime is not None else 0.65
-                    distractors.append((pert, round(p_sim, 3), "numeric_perturb"))
-                if len(distractors) >= 3:
-                    break
-
-        # Cross-type fallback from pool if still < 3 (only distinct terms not in sentence)
-        if len(distractors) < 3:
-            for p_i, p in enumerate(uniq_pool):
-                if p["norm"] in seen_opt or p["norm"] in sent_norm:
-                    continue
-                seen_opt.add(p["norm"])
-                sim = float(np.dot(ans_vec, pool_vecs[p_i])) if len(pool_vecs) > p_i else 0.0
-                distractors.append((p["text"], round(sim, 3), "pool_fallback"))
-                if len(distractors) >= 3:
-                    break
+        distractors = item["_distractors"]
 
         # Decide True/False vs MCQ
         make_tf = (
             tf_created < tf_quota
-            and q_idx % 3 == 2
             and len(distractors) >= 1
+            and (q_idx % 3 == 2 or len(distractors) < 3)
         )
 
         raw_key = f"{item['chunk_id']}:{ans}"
@@ -512,6 +722,7 @@ def generate_grounded_quiz_or_exam(
             "section": item["section"],
             "section_uid": item["section_uid"],
             "chunk_id": item["chunk_id"],
+            "sentence_id": item.get("sentence_id", f"{item['chunk_id']}::s0"),
             "page_start": item["page_start"],
             "evidence": sent,
         }
@@ -536,7 +747,7 @@ def generate_grounded_quiz_or_exam(
                 explanation = f"Đúng — khớp nguyên văn với tài liệu tại mục [{item['section']}]: \"{sent}\""
             else:
                 swap_val = distractors[0][0]
-                stmt = re.compile(re.escape(ans), re.IGNORECASE).sub(swap_val, sent, count=1)
+                stmt = re.compile(re.escape(ans), re.IGNORECASE).sub(lambda _m: swap_val, sent, count=1)
                 correct_tf = "Sai"
                 h6_verified = False
                 if use_head6 and runtime is not None and hasattr(runtime, "predict_polarity"):
@@ -671,11 +882,17 @@ def grade_exam_submission(
         chosen = user_answers.get(qid)
         correct_idx = int(q["correct_index"])
         is_correct = False
-        if chosen is not None and str(chosen) != "":
-            try:
-                is_correct = int(chosen) == correct_idx
-            except (TypeError, ValueError):
-                is_correct = _norm_key(str(chosen)) == _norm_key(str(q["correct_answer"]))
+        if chosen is not None and not isinstance(chosen, bool) and str(chosen) != "":
+            if isinstance(chosen, float):
+                if math.isfinite(chosen) and chosen.is_integer():
+                    is_correct = int(chosen) == correct_idx
+            elif isinstance(chosen, int):
+                is_correct = chosen == correct_idx
+            else:
+                try:
+                    is_correct = int(chosen) == correct_idx
+                except (TypeError, ValueError, OverflowError):
+                    is_correct = _norm_key(str(chosen)) == _norm_key(str(q["correct_answer"]))
         if is_correct:
             correct_count += 1
 

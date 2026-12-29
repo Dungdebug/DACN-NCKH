@@ -114,6 +114,21 @@ def _register_citation(
     return idx
 
 
+def _round_robin_facts(facts: Sequence[Any], doc_ids: Sequence[str]) -> List[Any]:
+    """Interleaves FactTuples round-robin by `doc_id` so multi-doc Flashcards & KPIs cover all active sources."""
+    by_doc: Dict[str, List[Any]] = {}
+    for ft in facts:
+        by_doc.setdefault(ft.doc_id, []).append(ft)
+    ordered: List[Any] = []
+    max_n = max((len(v) for v in by_doc.values()), default=0)
+    for r in range(max_n):
+        for did in doc_ids:
+            fl = by_doc.get(did) or []
+            if r < len(fl):
+                ordered.append(fl[r])
+    return ordered
+
+
 def _build_dim_question(subject: str, dimension: str, section: str) -> str:
     dim_prompts = {
         "percent": f"Chỉ số tỷ lệ / hiệu suất của {subject} là bao nhiêu?",
@@ -165,11 +180,13 @@ def build_grounded_flashcards(
     seen_back: set = set()
     heads_used: List[str] = []
 
-    # Source 1: FactGraph grounded numeric/entity cards (deterministic + SI traceable)
-    for ft in fg.facts:
-        if len(cards) >= max(4, max_cards // 2 + 2):
+    # Source 1: FactGraph grounded numeric/entity cards (round-robin across active docs + year-disambiguated!)
+    max_cards = max(0, int(max_cards))
+    fg_cap = min(max_cards, max(4, max_cards // 2 + 2))
+    for ft in _round_robin_facts(fg.facts, valid_ids):
+        if len(cards) >= fg_cap:
             break
-        key = (ft.subject_norm, ft.value_surface.lower())
+        key = (ft.doc_id, ft.subject_norm, ft.value_surface.lower())
         if key in seen_back:
             continue
         ch = chunk_by_id.get(ft.chunk_id)
@@ -190,10 +207,13 @@ def build_grounded_flashcards(
             snippet=ft.sentence_text,
         )
         s0, s1, sp0, sp1 = _sentence_utf16_bounds(ch.text, ft.sentence_text, ft.value_surface)
+        subj_disp = ft.subject
+        if ft.year and str(ft.year) not in subj_disp:
+            subj_disp = f"{subj_disp} (bản {ft.year})"
         cards.append(
             {
                 "card_id": f"fc_{len(cards) + 1}",
-                "front": _build_dim_question(ft.subject, ft.dimension, ch.section),
+                "front": _build_dim_question(subj_disp, ft.dimension, ch.section),
                 "back": ft.value_surface,
                 "context_quote": ft.sentence_text,
                 "tag": _DIM_LABELS_VI.get(ft.dimension, (ft.dimension, ""))[0],
@@ -229,20 +249,21 @@ def build_grounded_flashcards(
             for qitem in qz.get("questions") or []:
                 if len(cards) >= max_cards:
                     break
+                qcit = qitem.get("citation") or {}
                 ans_txt = str(qitem.get("correct_answer") or qitem.get("correct_text") or "").strip()
                 stem = str(qitem.get("question") or "").strip()
-                did = str(qitem.get("doc_id") or "")
-                cid = str(qitem.get("chunk_id") or "")
-                quote = str(qitem.get("evidence_sentence") or qitem.get("source_quote") or qitem.get("explanation") or "").strip()
+                did = str(qcit.get("doc_id") or qitem.get("doc_id") or "")
+                cid = str(qcit.get("chunk_id") or qitem.get("chunk_id") or "")
+                quote = str(qcit.get("evidence") or qitem.get("evidence_sentence") or qitem.get("source_quote") or qitem.get("explanation") or "").strip()
                 if not ans_txt or not stem or did not in allowed_set:
                     continue
-                if ("cloze", ans_txt.lower()) in seen_back or any(ans_txt.lower() == c["back"].lower() for c in cards):
+                if ("cloze", did, ans_txt.lower()) in seen_back or any(ans_txt.lower() == c["back"].lower() and did == c["doc_id"] for c in cards):
                     continue
-                seen_back.add(("cloze", ans_txt.lower()))
+                seen_back.add(("cloze", did, ans_txt.lower()))
                 ch = chunk_by_id.get(cid)
                 d_rec = engine.documents.get(did)
                 d_ver = int(getattr(d_rec, "version", 1) or 1)
-                sec = str(qitem.get("section") or (ch.section if ch else ""))
+                sec = str(qcit.get("section") or qitem.get("section") or (ch.section if ch else ""))
                 cit_idx = _register_citation(
                     citations,
                     cit_map,
@@ -361,6 +382,7 @@ def build_grounded_slides(
     title_str = (deck_title or "").strip() or (
         doc_names[valid_ids[0]] if len(valid_ids) == 1 else f"Tổng hợp {len(valid_ids)} tài liệu nghiên cứu"
     )
+    chunk_by_id = {ch.chunk_id: ch for ch in scoped_chunks}
     first_chunk_by_doc: Dict[str, Any] = {}
     for ch in scoped_chunks:
         first_chunk_by_doc.setdefault(ch.doc_id, ch)
@@ -395,7 +417,7 @@ def build_grounded_slides(
     cover_kpis: List[Dict[str, Any]] = []
     if fg.facts:
         for ft in fg.facts[:3]:
-            fch = first_chunk_by_doc.get(ft.doc_id)
+            fch = chunk_by_id.get(ft.chunk_id) or first_chunk_by_doc.get(ft.doc_id)
             c_idx = cit_map.get((ft.doc_id, ft.chunk_id)) or (
                 _register_citation(
                     citations,
@@ -430,8 +452,13 @@ def build_grounded_slides(
         }
     ]
 
-    # Pick balanced content slides across active documents
-    content_budget = max(1, max_slides - 3)
+    # Pick balanced content slides across active documents while strictly honoring `max_slides`
+    max_slides = max(1, int(max_slides))
+    include_refs = max_slides >= 2
+    info = build_grounded_infographic(engine, doc_ids=valid_ids, max_kpis=6) if max_slides >= 3 else {}
+    has_kpi_slide = bool(info.get("charts")) and max_slides >= 4
+    reserved = 1 + (1 if include_refs else 0) + (1 if has_kpi_slide else 0)
+    content_budget = max(0, max_slides - reserved)
     # Round-robin pick sections across docs so multi-doc decks represent every active doc
     by_doc_sec: Dict[str, List[Dict[str, Any]]] = {}
     for g in sec_groups:
@@ -498,11 +525,18 @@ def build_grounded_slides(
             if len(bullets) >= 4:
                 break
         if bullets:
+            # Disambiguate duplicate section titles across multi-doc decks (e.g. 2024 vs 2026)
+            dup_title = sum(1 for pg in picked_groups if pg["section"].lower() == g["section"].lower()) > 1
+            s_title = g["section"]
+            if dup_title:
+                m_yr = re.search(r"(?<!\d)((?:19|20)\d{2})(?!\d)", g["doc_name"])
+                tag_s = m_yr.group(1) if m_yr else g["doc_name"].rsplit(".", 1)[0][-22:]
+                s_title = f"{g['section']} ({tag_s})"
             slides.append(
                 {
                     "slide_no": len(slides) + 1,
                     "kind": "content",
-                    "title": g["section"],
+                    "title": s_title,
                     "subtitle": g["doc_name"],
                     "kpis": slide_kpis,
                     "bullets": bullets,
@@ -510,12 +544,12 @@ def build_grounded_slides(
             )
 
     # Optional quantitative KPI comparison slide when >=2 compatible FactTuples exist (re-registered in deck citations!)
-    info = build_grounded_infographic(engine, doc_ids=valid_ids, max_kpis=6)
-    if info.get("charts"):
+    if info.get("charts") and len(slides) + (1 if include_refs else 0) < max_slides:
         top_ch = info["charts"][0]
         cmp_kpis: List[Dict[str, Any]] = []
         cmp_bullets: List[Dict[str, Any]] = []
         for b in top_ch["bars"][:5]:
+            b_ch = chunk_by_id.get(b["chunk_id"])
             b_cit_idx = _register_citation(
                 citations,
                 cit_map,
@@ -524,7 +558,7 @@ def build_grounded_slides(
                 doc_version=int(b.get("document_version") or 1),
                 chunk_id=b["chunk_id"],
                 section=b["section"],
-                page_number=1,
+                page_number=int(getattr(b_ch, "page_number", 1) or 1) if b_ch else 1,
                 snippet=b["sentence_text"],
             )
             if len(cmp_kpis) < 4:
@@ -559,27 +593,28 @@ def build_grounded_slides(
             }
         )
 
-    # Final References slide
-    slides.append(
-        {
-            "slide_no": len(slides) + 1,
-            "kind": "references",
-            "title": "Nguồn trích dẫn xác thực",
-            "subtitle": "Bấm vào từng nguồn trong giao diện để mở đúng đoạn gốc bôi vàng",
-            "kpis": [],
-            "bullets": [
-                {
-                    "text": f"[{c['index']}] {c['doc_name']} — {c['section']}",
-                    "doc_id": c["doc_id"],
-                    "doc_name": c["doc_name"],
-                    "chunk_id": c["chunk_id"],
-                    "sentence_id": f"{c['chunk_id']}::s0",
-                    "cit_index": c["index"],
-                }
-                for c in citations[:8]
-            ],
-        }
-    )
+    # Final References slide (only when within `max_slides` budget)
+    if include_refs and len(slides) < max_slides:
+        slides.append(
+            {
+                "slide_no": len(slides) + 1,
+                "kind": "references",
+                "title": "Nguồn trích dẫn xác thực",
+                "subtitle": "Bấm vào từng nguồn trong giao diện để mở đúng đoạn gốc bôi vàng",
+                "kpis": [],
+                "bullets": [
+                    {
+                        "text": f"[{c['index']}] {c['doc_name']} — {c['section']}",
+                        "doc_id": c["doc_id"],
+                        "doc_name": c["doc_name"],
+                        "chunk_id": c["chunk_id"],
+                        "sentence_id": f"{c['chunk_id']}::s0",
+                        "cit_index": c["index"],
+                    }
+                    for c in citations[:8]
+                ],
+            }
+        )
 
     return {
         "doc_ids": valid_ids,
@@ -634,10 +669,10 @@ def build_grounded_infographic(
     kpi_cards: List[Dict[str, Any]] = []
     seen_kpi: set = set()
 
-    for ft in fg.facts:
+    for ft in _round_robin_facts(fg.facts, valid_ids):
         if len(kpi_cards) >= max_kpis:
             break
-        k = (ft.subject_norm, ft.value_surface.lower())
+        k = (ft.doc_id, ft.subject_norm, ft.value_surface.lower())
         if k in seen_kpi:
             continue
         ch = chunk_by_id.get(ft.chunk_id)

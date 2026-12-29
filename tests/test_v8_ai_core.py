@@ -417,3 +417,160 @@ def test_v95_zero_llm_notebooklm_gates(tmp_path):
         assert build_grounded_infographic(eng, doc_ids=["v8_doc_solar_2024"])["kpi_cards"] == []
     finally:
         shutil.rmtree(tmp_eng, ignore_errors=True)
+
+
+def test_v96_5doc_multidoc_synthesis_and_exam_gates():
+    """Locks down all 4 Codex+Neon 5-doc patches + zero Grounded-v8 routing hijacks + 5/5 studio coverage."""
+    import json
+    import shutil
+    from pathlib import Path
+    from scripts.eval_grounded_v8 import _build_isolated_engine
+    from webapp.studio.chat_router import try_route_conversational_studio
+    from webapp.studio.multidoc_ai import detect_multidoc_studio_intent, synthesize_multidoc_summary
+    from webapp.studio.quiz_exam import _classify_span_kind, generate_grounded_quiz_or_exam
+    from webapp.studio.study_artifacts import (
+        build_grounded_flashcards,
+        build_grounded_infographic,
+        build_grounded_slides,
+    )
+
+    root = Path(__file__).resolve().parent.parent
+    bench = json.loads((root / "tests" / "benchmarks" / "grounded_v8_benchmark.json").read_text(encoding="utf-8"))
+
+    # 1. Zero routing hijacks across ALL 240 Grounded-v8 queries at 2, 3, 5, 16 active docs
+    for item in bench["items"]:
+        for n_docs in (2, 3, 5, 16):
+            assert detect_multidoc_studio_intent(item["query"], n_docs) is None, f"Hijacked {item['id']}"
+
+    # 2. Dynamic multi-doc count detection + negative guardrails
+    for n_docs in (4, 5, 8, 12):
+        assert detect_multidoc_studio_intent(f"Tóm tắt cả {n_docs} tài liệu", n_docs) == "multidoc_summary"
+    assert detect_multidoc_studio_intent(
+        "Tổng hợp các điểm chính và số liệu quan trọng nhất từ cả 5 tài liệu đang bật, đồng thời chỉ ra điểm nâng cấp giữa bản 2024 và bản 2026.",
+        5,
+    ) == "multidoc_summary"
+    for neg_q in (
+        "So sánh Helios-K5 và Helios-K7, mẫu nào hiệu suất cao hơn?",
+        "Tóm tắt chương 2 của file PDF",
+        "Cả 5 tài liệu có nhắc Helios-K2 không?",
+    ):
+        assert detect_multidoc_studio_intent(neg_q, 5) is None
+
+    # 3. End-to-end 5-doc test (Summary deltas, Chat 8-Q Exam + nested citations, 5/5 Exam coverage, 5/5 Flashcards/KPIs, disambiguated Slides)
+    five_ids = (
+        "v8_doc_solar_2024",
+        "v8_doc_solar_2026",
+        "v8_doc_maritime_port",
+        "v8_doc_biotech_lab",
+        "v8_doc_en_compiler_ir",
+    )
+    docs = [d for d in bench["documents"] if d["doc_id"] in five_ids]
+    eng, tmp_eng = _build_isolated_engine(docs, "hash")
+    try:
+        doc_ids = list(eng.documents.keys())
+
+        # FactGraph version deltas captured cleanly in multi-doc summary
+        msum = synthesize_multidoc_summary(eng, doc_ids=doc_ids, query="Tổng hợp cả 5 tài liệu", max_docs=5)
+        ans_low = msum["answer"].lower()
+        assert "94.5%" in ans_low and "97.2%" in ans_low and "18 kw" in ans_low and "25 kw" in ans_low
+        assert "60 kwh" in ans_low and "90 kwh" in ans_low
+
+        # Chat router parses both prefix and suffix counts ("trắc nghiệm 8 câu" & "8 câu trắc nghiệm") + preserves 8 nested citations
+        r_suf = try_route_conversational_studio(eng, query="Tạo bài kiểm tra trắc nghiệm 8 câu từ cả 5 tài liệu đang bật", allowed_doc_ids=doc_ids)
+        r_pre = try_route_conversational_studio(eng, query="Tạo 8 câu trắc nghiệm từ cả 5 tài liệu đang bật", allowed_doc_ids=doc_ids)
+        assert r_suf is not None and r_pre is not None
+        assert r_suf["telemetry"]["question_count"] == 8 and r_pre["telemetry"]["question_count"] == 8
+        assert len(r_suf["citations"]) == 8
+        assert all(c.get("doc_id") and c.get("chunk_id") and c.get("text") for c in r_suf["citations"])
+
+        # Studio exam: 8 questions covering ALL 5/5 docs + zero mismatched-type distractors
+        ex = generate_grounded_quiz_or_exam(eng, doc_ids=doc_ids, num_questions=8, mode="exam", seed=42)
+        qs = ex["questions"]
+        assert len(qs) == 8
+        assert {q["citation"]["doc_id"] for q in qs} == set(five_ids)
+        for q in qs:
+            if q["type"] == "mcq":
+                ak = q["meta"]["answer_kind"]
+                for opt in q["options"]:
+                    opt_k = _classify_span_kind(opt)
+                    if ak == "PERSON_NAME":
+                        assert opt_k == "PERSON_NAME"
+                    elif ak == "YEAR_DATE":
+                        assert opt_k == "YEAR_DATE"
+                    elif ak == "NUMBER_UNIT":
+                        assert opt_k == "NUMBER_UNIT"
+                    elif ak == "CONCEPT_TERM":
+                        assert opt_k not in ("NUMBER_UNIT", "YEAR_DATE", "PERSON_NAME")
+
+        # 5-doc Flashcards, Infographic KPIs cover ALL 5/5 docs; Slide titles have no duplicate 2024/2026 titles
+        fc = build_grounded_flashcards(eng, doc_ids=doc_ids, max_cards=12)
+        ig = build_grounded_infographic(eng, doc_ids=doc_ids, max_kpis=10)
+        sl = build_grounded_slides(eng, doc_ids=doc_ids, max_slides=10)
+        assert {c["doc_id"] for c in fc["cards"]} == set(five_ids)
+        assert {k["doc_id"] for k in ig["kpi_cards"]} == set(five_ids)
+        content_titles = [s["title"] for s in sl["slides"] if s["kind"] == "content"]
+        assert len(content_titles) == len(set(content_titles)), f"Duplicate slide titles: {content_titles}"
+    finally:
+        shutil.rmtree(tmp_eng, ignore_errors=True)
+
+
+def test_v96_qa_hardening_regression_gates() -> None:
+    """Regression gates for P0/P1 bugs uncovered by the 8-agent QA audit."""
+    import pytest
+    import shutil
+    from scripts.eval_grounded_v8 import _build_isolated_engine
+    from webapp.studio.chat_router import try_route_conversational_studio
+    from webapp.studio.multidoc_ai import detect_multidoc_studio_intent, generate_multidoc_qa, synthesize_multidoc_summary
+    from webapp.studio.quiz_exam import generate_grounded_quiz_or_exam, grade_exam_submission
+    from webapp.studio.mindmap import _escape_mermaid
+    from webapp.studio.source_viewer import build_source_context
+
+    docs = [
+        {"doc_id": "motor_v2", "name": "Motor_v2.md", "text": "# Motor\nCông suất định mức đạt 20 kW và độ nhiễu là \\sigma = 0.45.\n"},
+        {"doc_id": "motor_v10", "name": "Motor_v10.md", "text": "# Motor\nCông suất định mức đạt 30 kW và độ nhiễu là \\lambda = 0.25.\n"},
+    ]
+    eng, tmp_eng = _build_isolated_engine(docs, "hash")
+    try:
+        id1, id2 = list(eng.documents.keys())[:2]
+
+        # 1. Conversational compare returns real doc names, rows, and citations
+        cmp_res = try_route_conversational_studio(eng, "So sánh 2 tài liệu", [id1, id2])
+        assert cmp_res is not None
+        assert "Motor_v2" in cmp_res["answer"] and "Motor_v10" in cmp_res["answer"]
+        assert len(cmp_res["citations"]) >= 1
+
+        # 2. Natural version ordering: Motor_v2 (20 kW) -> Motor_v10 (30 kW) is +10 kW, not -10 kW
+        syn = synthesize_multidoc_summary(eng, doc_ids=[id1, id2])
+        assert "+10" in syn["answer"] or "20 kW" in syn["answer"]
+
+        # 3. Intent guards: 1 file & yes/no must not hijack to multi-doc summary
+        assert detect_multidoc_studio_intent("Tóm tắt 1 file Motor_v2.md", active_doc_count=5) is None
+        assert detect_multidoc_studio_intent("Tổng hợp cả 5 tài liệu có nhắc X không?", active_doc_count=5) is None
+
+        # 4. Empty doc_ids=[] must never widen to all enabled docs
+        with pytest.raises(ValueError):
+            generate_grounded_quiz_or_exam(eng, doc_ids=[], mode="quiz")
+        with pytest.raises(ValueError):
+            generate_multidoc_qa(eng, doc_ids=[])
+
+        # 5. Quiz count parsing + LaTeX backslash safety + grade_exam_submission hardening
+        q_res = try_route_conversational_studio(eng, "Tạo 100 câu trắc nghiệm", [id1, id2])
+        assert q_res is not None and (q_res.get("telemetry") or {}).get("question_count", 0) >= 1 and not (q_res.get("telemetry") or {}).get("refused")
+        graded = grade_exam_submission(
+            [{"id": "q1", "correct_index": 0}, {"id": "q2", "correct_index": 1}],
+            {"q1": float("inf"), "q2": True},
+        )
+        assert graded["correct"] == 0
+
+        # 6. Punctuation-only query refused cleanly
+        r_punct = eng.answer_question("   ???   ", active_doc_ids=[id1, id2])
+        assert (r_punct.get("telemetry") or {}).get("refused") is True
+
+        # 7. Mermaid escape & bounded source_viewer span
+        esc_m = _escape_mermaid("Mục 1 | <script>x()</script>")
+        assert "<script>" not in esc_m and "|" not in esc_m
+        ch0 = eng.chunks[0]
+        sv = build_source_context(eng, doc_id=id1, chunk_id=ch0.chunk_id, span_text="công suất")
+        assert (sv.get("highlight") or {}).get("span_start") is not None
+    finally:
+        shutil.rmtree(tmp_eng, ignore_errors=True)

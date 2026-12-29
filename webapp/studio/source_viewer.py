@@ -104,16 +104,17 @@ def build_source_context(
     # Resolve exact sentence highlight bounds inside `target_ch.text`
     s_rel_start: Optional[int] = None
     s_rel_end: Optional[int] = None
-    if highlight_start is not None and highlight_end is not None and 0 <= highlight_start < highlight_end <= len(t_text):
-        s_rel_start, s_rel_end = int(highlight_start), int(highlight_end)
-    elif sentence_id and "::s" in sentence_id:
-        try:
-            s_idx = int(sentence_id.rsplit("::s", 1)[1])
-            sents = split_sentences_with_offsets(t_text)
-            if 0 <= s_idx < len(sents):
-                s_rel_start, s_rel_end = sents[s_idx][1], sents[s_idx][2]
-        except Exception:
-            pass
+    if not chunk_missing:
+        if highlight_start is not None and highlight_end is not None and 0 <= highlight_start < highlight_end <= len(t_text):
+            s_rel_start, s_rel_end = int(highlight_start), int(highlight_end)
+        elif sentence_id and "::s" in sentence_id:
+            try:
+                s_idx = int(sentence_id.rsplit("::s", 1)[1])
+                sents = split_sentences_with_offsets(t_text)
+                if 0 <= s_idx < len(sents):
+                    s_rel_start, s_rel_end = sents[s_idx][1], sents[s_idx][2]
+            except Exception:
+                pass
 
     if s_rel_start is None or s_rel_end is None:
         sents = split_sentences_with_offsets(t_text)
@@ -140,19 +141,21 @@ def build_source_context(
     abs_sent_start = t_base + s_rel_start
     abs_sent_end = t_base + s_rel_end
 
-    # Resolve exact answer-span highlight inside sentence (or chunk)
+    # Resolve exact answer-span highlight strictly inside matched sentence
     abs_span_start: Optional[int] = None
     abs_span_end: Optional[int] = None
-    if span_start is not None and span_end is not None and 0 <= span_start < span_end <= len(t_text):
+    if not chunk_missing and span_start is not None and span_end is not None and 0 <= span_start < span_end <= len(t_text):
         abs_span_start = t_base + int(span_start)
         abs_span_end = t_base + int(span_end)
     elif span_text and span_text.strip():
-        pos_s = t_text.find(span_text.strip(), max(0, s_rel_start - 16))
-        if pos_s < 0:
-            pos_s = t_text.find(span_text.strip())
-        if pos_s >= 0:
-            abs_span_start = t_base + pos_s
-            abs_span_end = abs_span_start + len(span_text.strip())
+        sp = span_text.strip()
+        sent_seg = t_text[s_rel_start:s_rel_end]
+        rel_pos = sent_seg.find(sp)
+        if rel_pos < 0:
+            rel_pos = sent_seg.lower().find(sp.lower())
+        if rel_pos >= 0:
+            abs_span_start = t_base + s_rel_start + rel_pos
+            abs_span_end = abs_span_start + len(sp)
 
     return {
         "doc_id": doc_id,

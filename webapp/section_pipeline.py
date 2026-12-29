@@ -948,10 +948,14 @@ class OutOfScopeGuard:
                 return False
 
         # Cross-lingual VI->EN direct answer verified by EvidenceVerifier (requires shared entity + bridged attribute)
-        if q_accent and citations[0].get("evidence_label") == "direct_answer" and float(citations[0].get("evidence_score", 0.0) or 0.0) >= 0.55:
+        q_norm_xl = _strip_accents((query or "").lower())
+        is_vi_xl = bool(q_accent) or any(
+            m in q_norm_xl
+            for m in ("bao nhieu", "phan tram", "do chinh xac", "cong suat", "do tre", "hieu suat", "dung luong", "la gi")
+        )
+        if is_vi_xl and citations[0].get("evidence_label") == "direct_answer" and float(citations[0].get("evidence_score", 0.0) or 0.0) >= 0.45:
             from webapp.evidence_verifier import _BILINGUAL_ATTR_BRIDGE
 
-            q_norm_xl = _strip_accents((query or "").lower())
             for c in citations[:3]:
                 combo_xl = f"{c.get('doc_name', '')} {c.get('section', '')} {c.get('text', '')}"
                 c_acc_xl = {w for w in re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFC", combo_xl.lower())) if not w.isascii()}

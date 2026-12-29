@@ -168,8 +168,13 @@ def test_multitier_version_delta_comparison_matrix_and_pure_sacms():
         b = client.get("/api/benchmark/compare").json()
         assert "multidoc_longctx" in b
 
-        # 6. Episodic EMA recorded in SQLite
-        boosts = storage_l0.get_episodic_boosts(user_id=None, conversation_id="test_nt_cmp")
+        # 6. Episodic EMA recorded in SQLite (scoped by notebook + active_doc_ids)
+        from webapp.server import _resolve_notebook_allowed_docs
+        from webapp.studio import scoped_memory_conv_id
+
+        _nb_c, _eff_ids = _resolve_notebook_allowed_docs(None, [doc2_id, doc3_id], None)
+        scoped_cid = scoped_memory_conv_id(f"{_nb_c['notebook_id']}::test_nt_cmp", _eff_ids)
+        boosts = storage_l0.get_episodic_boosts(user_id=None, conversation_id=scoped_cid)
         assert len(boosts) >= 1
     finally:
         for did in (doc1_id, doc2_id, doc3_id):

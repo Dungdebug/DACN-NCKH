@@ -29,16 +29,54 @@ _VERSION_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 _PROPER_PHRASE_RE = re.compile(
-    r"\b(?:Dr\.?\s+|Prof\.?\s+|PGS\.?\s*TS\.?\s+|TS\.?\s+|GS\.?\s+|ông\s+|bà\s+)?[A-ZÀ-Ỹ][A-Za-zÀ-ỹ0-9\-]{1,}(?:\s+(?:[A-ZÀ-Ỹ][A-Za-zÀ-ỹ0-9\-]{1,}|số\s+\d+)){0,4}\b"
+    r"\b(?:Dr\.?\s+|Prof\.?\s+|PGS\.?\s*TS\.?\s+|TS\.?\s+|GS\.?\s+|ông\s+|bà\s+)?[A-ZÀ-Ỹ][A-Za-zÀ-ỹ0-9\-]{1,}(?:\s+(?:[A-ZÀ-Ỹ][A-Za-zÀ-ỹ0-9\-]{1,}|[A-Z](?![A-Za-zÀ-ỹ0-9])|số\s+\d+)){0,4}\b"
 )
 _NUM_UNIT_FULL_RE = re.compile(
     r"(?<![A-Za-zÀ-ỹ0-9\-/])(-?\d[\d,]*(?:\.\d+)?(?:/\d+(?:\.\d+)?)?)\s*"
     r"(%|gCO2/kWh|Wh/kg|km/h|m/s|tỷ\s*đồng|ty\s*dong|triệu\s*đồng|trieu\s*dong|nghìn\s*đồng|nghin\s*dong|đồng|dong|"
     r"tín\s*chỉ|tin\s*chi|chu\s*kỳ|chu\s*ky|(?:full\s+)?cycles|microseconds|minutes|phút|phut|"
     r"seconds|giây|giay|hours|giờ|gio|days|ngày|ngay|months|tháng|thang|years|năm|nam|meters|mét|met|"
-    r"degrees\s*C|độ\s*C|do\s*C|mmHg|Gbps|Mbps|mWh|MWh|GWh|kWh|kHz|mHz|MHz|mK|mW|kW|MW|GW|MB|GB|TB|ms|ns|kg|km|MP|W|tấn|tan|hecta)?(?![A-Za-zÀ-ỹ0-9])",
+    r"degrees\s*C|độ\s*C|do\s*C|mmHg|Gbps|Mbps|mWh|MWh|GWh|kWh|kHz|mHz|MHz|mK|mW|kW|MW|GW|MB|GB|TB|ms|ns|(?-i:(?<=\s)s)|kg|km|MP|W|tấn|tan|hecta)?(?![A-Za-zÀ-ỹ0-9])",
     re.IGNORECASE,
 )
+
+_PCT_POS_LABELS = (
+    "accuracy", "chinh xac", "precision", "recall", "f1",
+    "efficiency", "hieu suat", "success", "pass rate", "ty le thanh cong",
+)
+_PCT_NEG_LABELS = (
+    "error rate", "error", "loss", "failure rate", "failure", "fail rate",
+    "defect", "ty le loi", "ti le loi", "loi", "sai so", "hao phi",
+    "false positive", "false negative",
+)
+_PCT_BARRIER_RE = re.compile(
+    r"[,;.()%]|\b(?:and|but|while|whereas|vs|versus|va|con|nhung|trong\s+khi)\b",
+    re.IGNORECASE,
+)
+
+
+def percent_label_distances(sent: str, m_start: int, m_end: int) -> Tuple[int, int]:
+    """Edge-to-edge distance from a `%` span to nearest local positive vs negative metric label."""
+    before_f = fold_vi(sent[:m_start])
+    after_f = fold_vi(sent[m_end:])
+
+    def _min_dist(labels: Sequence[str]) -> int:
+        best = 10**6
+        for lbl in labels:
+            pat = rf"\b{re.escape(lbl)}\b(?!\s+(?:nhuan|ich))" if lbl == "loi" else rf"\b{re.escape(lbl)}\b"
+            for km in re.finditer(pat, before_f):
+                between = before_f[km.end():]
+                gap = len(between) + (100 if _PCT_BARRIER_RE.search(between) else 0)
+                if gap < best:
+                    best = gap
+            for km in re.finditer(pat, after_f):
+                between = after_f[:km.start()]
+                gap = len(between) + (100 if _PCT_BARRIER_RE.search(between) else 0)
+                if gap < best:
+                    best = gap
+        return best
+
+    return _min_dist(_PCT_POS_LABELS), _min_dist(_PCT_NEG_LABELS)
 
 # Case-sensitive SI prefix preservation so milliwatts (`mW` = 1e-3 W) NEVER collide with megawatts (`MW` = 1e6 W)
 def _normalize_si_unit(unit_raw: str) -> str:
@@ -68,7 +106,7 @@ _UNIT_TO_DIM: Dict[str, str] = {
     "tấn": "mass", "tan": "mass", "kg": "mass",
     "km/h": "speed", "m/s": "speed",
     "km": "distance", "meters": "distance", "mét": "distance", "met": "distance",
-    "ms": "time", "ns": "time", "microseconds": "time", "giây": "time", "giay": "time", "seconds": "time",
+    "ms": "time", "ns": "time", "microseconds": "time", "s": "time", "giây": "time", "giay": "time", "seconds": "time",
     "phút": "time", "phut": "time", "minutes": "time", "giờ": "time", "gio": "time", "hours": "time",
     "ngày": "time", "ngay": "time", "days": "time", "tháng": "time", "thang": "time", "months": "time",
     "năm": "time", "nam": "time", "years": "time",
@@ -141,7 +179,7 @@ _UNIT_SCALE_TO_BASE: Dict[str, float] = {
     "kg": 1.0, "tấn": 1e3, "tan": 1e3,
     "m/s": 1.0, "km/h": 1.0 / 3.6,
     "meters": 1.0, "mét": 1.0, "met": 1.0, "km": 1e3,
-    "ns": 1e-9, "microseconds": 1e-6, "ms": 1e-3, "seconds": 1.0, "giây": 1.0, "giay": 1.0,
+    "ns": 1e-9, "microseconds": 1e-6, "ms": 1e-3, "s": 1.0, "seconds": 1.0, "giây": 1.0, "giay": 1.0,
     "minutes": 60.0, "phút": 60.0, "phut": 60.0, "hours": 3600.0, "giờ": 3600.0, "gio": 3600.0,
     "days": 86400.0, "ngày": 86400.0, "ngay": 86400.0, "months": 2592000.0, "tháng": 2592000.0, "thang": 2592000.0,
     "years": 31536000.0, "năm": 31536000.0, "nam": 31536000.0,
@@ -173,6 +211,7 @@ class FactTuple:
     sentence_text: str
     citation_index: int = 0
     attr_tokens: Set[str] = field(default_factory=set)
+    pct_polarity: str = ""
 
 
 @dataclass
@@ -259,6 +298,10 @@ def extract_named_entities(text: str) -> List[str]:
         words = ph.split()
         # Trim leading generic sentence-start words
         while words and fold_vi(words[0]) in _GENERIC_CAPS_STOP:
+            if len(words) == 2 and len(words[1]) == 1 and words[1].isupper() and fold_vi(words[0]) in (
+                "model", "system", "tier", "version", "mau", "dong", "muc", "thiet",
+            ):
+                break
             words.pop(0)
         if not words:
             continue
@@ -354,6 +397,13 @@ class FactGraphIndex:
                     if not unit_norm:
                         continue
                     dim = _UNIT_TO_DIM.get(unit_norm, unit_norm)
+                    pct_pol = ""
+                    if unit_norm == "%":
+                        d_pos, d_neg = percent_label_distances(sent, m.start(), m.end())
+                        if d_pos < d_neg and d_pos <= 36:
+                            pct_pol = "pos"
+                        elif d_neg < d_pos and d_neg <= 36:
+                            pct_pol = "neg"
                     ft = FactTuple(
                         subject=subj,
                         subject_norm=subj_norm,
@@ -369,6 +419,7 @@ class FactGraphIndex:
                         sentence_text=sent,
                         citation_index=cit_idx,
                         attr_tokens=s_toks,
+                        pct_polarity=pct_pol,
                     )
                     g.facts.append(ft)
                     g.by_subject.setdefault(subj_norm, []).append(ft)
@@ -468,7 +519,14 @@ class FactGraphIndex:
             return None
 
         dim_map = [
-            (("accuracy", "f1", "hieu suat", "efficiency", "chinh xac"), "percent"),
+            (
+                (
+                    "accuracy", "f1", "hieu suat", "efficiency", "chinh xac", "precision", "recall", "pass rate",
+                    "error rate", "error", "loss", "failure rate", "failure", "fail rate", "defect",
+                    "sai so", "ty le loi", "ti le loi", "hao phi",
+                ),
+                "percent",
+            ),
             (("memory", "ram", "vram", "bo nho"), "memory"),
             (("latency", "do tre", "thoi gian", "minutes", "phut"), "time"),
             (("energy density", "mat do nang luong", "wh/kg"), "energy_density"),
@@ -488,6 +546,16 @@ class FactGraphIndex:
             return None
 
         cands = list(self.by_dim.get(target_dim) or [])
+        if target_dim == "percent":
+            q_pos = any(re.search(rf"\b{re.escape(lbl)}\b", qf) for lbl in _PCT_POS_LABELS)
+            q_neg = any(
+                re.search(rf"\b{re.escape(lbl)}\b(?!\s+(?:nhuan|ich))" if lbl == "loi" else rf"\b{re.escape(lbl)}\b", qf)
+                for lbl in _PCT_NEG_LABELS
+            )
+            if q_pos and not q_neg:
+                cands = [ft for ft in cands if ft.pct_polarity != "neg"]
+            elif q_neg and not q_pos:
+                cands = [ft for ft in cands if ft.pct_polarity != "pos"]
         if len(cands) < 2:
             return None
         # Filter to candidates sharing context tokens with query if possible

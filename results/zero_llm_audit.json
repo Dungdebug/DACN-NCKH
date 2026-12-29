@@ -1,6 +1,6 @@
 {
   "root": "D:\\DACN-NCKH-baseline-hoan-chinh",
-  "scanned_py_files": 56,
+  "scanned_py_files": 86,
   "status": "PASS",
   "syntax_errors": [],
   "zero_llm_audit": {
@@ -10,9 +10,12 @@
     "findings": []
   },
   "reproducibility_audit": {
-    "files_with_seeding": 3,
-    "stochastic_files_without_local_seed": 4,
+    "files_with_seeding": 9,
+    "stochastic_files_without_local_seed": 7,
     "sample_unseeded_files": [
+      "nested_learning/cms/blocks.py",
+      "nested_learning/metrics.py",
+      "nested_learning/titans/self_referential_titans.py",
       "src/struct_hope/sft_dataset.py",
       "src/unified_encoder/dataset_builder.py",
       "webapp/rag_eval.py",

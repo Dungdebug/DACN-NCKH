@@ -45,9 +45,38 @@ _MULTIDOC_SUMMARY_VERBS = (
 _MULTIDOC_SCOPE_CUES = (
     "ca 2", "ca hai", "ca 3", "ca ba", "2 tai lieu", "hai tai lieu",
     "2 file", "hai file", "2 van ban", "hai van ban", "cac tai lieu",
-    "cac file", "cac van ban", "tat ca tai lieu", "tat ca file", "tat ca",
-    "toan bo tai lieu", "nhieu tai lieu", "nhieu file",
+    "cac file", "cac van ban", "cac nguon", "tat ca tai lieu", "tat ca file", "tat ca",
+    "toan bo tai lieu", "nhieu tai lieu", "nhieu file", "nhieu nguon",
+    "cac tai lieu dang bat", "cac file dang bat", "cac nguon dang bat",
     "both docs", "both files", "both documents", "all docs", "all files", "all documents",
+)
+_MULTIDOC_DYNAMIC_SCOPE_RE = re.compile(
+    r"\b(?:"
+    r"(?:tu\s+)?ca\s+(?:[2-9]|[1-9]\d+)\s+(?:tai\s+lieu|file|nguon|van\s+ban)"
+    r"|tu\s+ca\s+(?:[2-9]|[1-9]\d+)"
+    r"|(?:tat\s+ca|toan\s+bo)\s+(?:cac\s+)?(?:[2-9]|[1-9]\d+)\s+(?:tai\s+lieu|file|nguon|van\s+ban)"
+    r"|(?:[2-9]|[1-9]\d+)\s+(?:tai\s+lieu|file|nguon|van\s+ban)(?:\s+dang\s+bat)?"
+    r"|cac\s+(?:tai\s+lieu|file|nguon|van\s+ban)\s+dang\s+bat"
+    r"|nhieu\s+(?:tai\s+lieu|file|nguon|van\s+ban)"
+    r"|all\s+(?:[2-9]|[1-9]\d+)\s+(?:docs?|files?|documents?|sources?)"
+    r"|(?:all|both|multiple)\s+(?:active\s+|enabled\s+|loaded\s+)?(?:docs?|files?|documents?|sources?)"
+    r")\b",
+    re.IGNORECASE,
+)
+_MULTIDOC_YESNO_GUARD_RE = re.compile(
+    r"\b(?:"
+    r"co\s+(?!the\b)(?:nhac|de\s+cap|noi|chua|ghi|neu|liet\s+ke|bao\s+gom|thong\s+tin|du\s+lieu|so\s+lieu|quy\s+dinh|bang\s+chung)\b"
+    r"|co\s+(?!the\b).{1,80}\bkhong\s*\?"
+    r"|(?:does|do|did)\s+.{1,60}\b(?:mention|include|contain|discuss|cover|specify|state)\b"
+    r"|(?:is|are)\s+there\s+.{1,60}\?"
+    r")",
+    re.IGNORECASE,
+)
+_MULTIDOC_TOPIC_Q_GUARD_RE = re.compile(
+    r"\b(?:ve|lien\s+quan\s+den|about|regarding|concerning)\s+"
+    r"(?!(?:ca|tat\s+ca|toan\s+bo|cac|nhung|2|hai|3|ba|\d+)\s+(?:tai\s+lieu|file|nguon|van\s+ban|docs?|files?|documents?|sources?)\b)"
+    r"\S.{0,100}\?\s*$",
+    re.IGNORECASE,
 )
 _QA_GEN_CUES = (
     "sinh cau hoi", "tao cau hoi", "bo cau hoi", "cau hoi va giai dap",
@@ -74,9 +103,12 @@ def detect_multidoc_studio_intent(query: str, active_doc_count: int) -> Optional
     # 2. Explicit Multi-Doc Summary intent (requires >= 2 active documents)
     if active_doc_count >= 2:
         has_sum_verb = any(v in norm_q for v in _MULTIDOC_SUMMARY_VERBS)
-        has_multi_cue = any(c in norm_q for c in _MULTIDOC_SCOPE_CUES)
+        has_multi_cue = any(c in norm_q for c in _MULTIDOC_SCOPE_CUES) or bool(_MULTIDOC_DYNAMIC_SCOPE_RE.search(norm_q))
         has_chapter_ref = bool(re.search(r"\b(?:chuong|chapter|muc|phan|section|dieu)\s*\d+", norm_q))
-        if has_sum_verb and has_multi_cue and not has_chapter_ref:
+        has_narrow_q_guard = bool(
+            _MULTIDOC_YESNO_GUARD_RE.search(norm_q) or _MULTIDOC_TOPIC_Q_GUARD_RE.search(norm_q)
+        )
+        if has_sum_verb and has_multi_cue and not has_chapter_ref and not has_narrow_q_guard:
             return "multidoc_summary"
         # Short bare "tóm tắt" / "tóm tắt giúp tôi" when >= 2 docs are active and no specific topic/chapter
         toks = re.findall(r"[a-z0-9]+", norm_q)
@@ -273,6 +305,245 @@ def _select_doc_key_sentences(
     return bullets, citations
 
 
+_DIM_LABELS_VI: Dict[str, str] = {
+    "percent": "Hiệu suất / Tỷ lệ",
+    "power": "Công suất",
+    "energy": "Dung lượng năng lượng",
+    "energy_density": "Mật độ năng lượng",
+    "mass": "Khối lượng / Tải trọng",
+    "speed": "Vận tốc",
+    "distance": "Khoảng cách / Độ sâu",
+    "time": "Chu kỳ / Thời gian",
+    "memory": "Bộ nhớ",
+    "bandwidth": "Băng thông",
+    "frequency": "Tần số",
+    "temperature": "Nhiệt độ",
+    "carbon_intensity": "Phát thải carbon",
+    "cycles": "Tuổi thọ chu kỳ",
+    "credits": "Tín chỉ",
+    "currency": "Giá trị tài chính",
+}
+
+
+def _extract_fact_graph_version_deltas(
+    engine: Any,
+    target_ids: Sequence[str],
+    all_citations: List[Dict[str, Any]],
+    chunk_to_cit: Dict[str, int],
+) -> List[Tuple[str, str, str]]:
+    """
+    100% domain-agnostic numeric delta extractor across paired year/version documents
+    built directly on `FactGraphIndex` (zero hardcoded domains or values).
+    Returns list of `(formatted_markdown_line, val_a_surface, val_b_surface)`.
+    """
+    if len(target_ids) < 2:
+        return []
+    try:
+        from webapp.reasoning.fact_graph import FactGraphIndex, _to_base_value
+    except Exception:
+        return []
+
+    target_set = set(target_ids)
+    doc_names = {did: engine.documents[did].name.split(" (")[0] for did in target_ids if did in engine.documents}
+    active_chunks = [ch for ch in getattr(engine, "chunks", []) if getattr(ch, "doc_id", "") in target_set]
+    if not active_chunks:
+        return []
+
+    fg = FactGraphIndex.build_from_chunks(active_chunks, doc_names=doc_names)
+    if not fg.facts:
+        return []
+
+    def _ver_num_key(vers: Tuple[str, ...]) -> Tuple[Tuple[int, ...], ...]:
+        return tuple(tuple(int(n) for n in re.findall(r"\d+", v)) for v in vers)
+
+    doc_meta: Dict[str, Tuple[Optional[int], Tuple[str, ...], Set[str], Set[str]]] = {}
+    for did in target_ids:
+        raw_name = doc_names.get(did, did)
+        no_ext = re.sub(r"\.[a-z0-9]{1,5}$", "", raw_name, flags=re.IGNORECASE)
+        norm_name = re.sub(r"[_\-]+|(?<!\d)\.(?!\d)", " ", _strip_accents(no_ext.lower()))
+        name_years = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", norm_name)]
+        doc_years = fg.doc_years.get(did, set())
+        yr = name_years[0] if name_years else (next(iter(doc_years)) if len(doc_years) == 1 else None)
+        vers = tuple(re.findall(r"\b(?:v\d+(?:\.\d+)?|ver\s*\d+(?:\.\d+)?|rev\s*\d+(?:\.\d+)?|ban\s*\d+(?:\.\d+)?)\b", norm_name))
+        stem = re.sub(
+            r"\b(?:(?:19|20)\d{2}|v\d+(?:\.\d+)?|ver\s*\d+(?:\.\d+)?|rev\s*\d+(?:\.\d+)?|ban\s*\d+(?:\.\d+)?|tai|lieu|doc|file|bao|cao|report)\b",
+            " ",
+            norm_name,
+        )
+        stem_toks = set(re.findall(r"[a-z0-9]{2,}", stem))
+        secs = {
+            re.sub(r"\s+", " ", _strip_accents((getattr(ch, "section", "") or "").lower())).strip()
+            for ch in active_chunks
+            if getattr(ch, "doc_id", "") == did and getattr(ch, "section", "")
+        }
+        doc_meta[did] = (yr, vers, stem_toks, secs)
+
+    paired_docs: List[Tuple[str, str]] = []
+    for i in range(len(target_ids)):
+        for j in range(i + 1, len(target_ids)):
+            d1, d2 = target_ids[i], target_ids[j]
+            y1, v1, st1, sc1 = doc_meta[d1]
+            y2, v2, st2, sc2 = doc_meta[d2]
+            diff_year = y1 is not None and y2 is not None and y1 != y2
+            vk1, vk2 = _ver_num_key(v1), _ver_num_key(v2)
+            diff_ver = bool(vk1) and bool(vk2) and vk1 != vk2
+            if not (diff_year or diff_ver):
+                continue
+            stem_jacc = len(st1 & st2) / max(1, len(st1 | st2)) if (st1 and st2) else 0.0
+            if stem_jacc >= 0.5 or len(sc1 & sc2) >= 1 or len(target_ids) == 2:
+                if (diff_year and y1 > y2) or (not diff_year and vk1 > vk2):
+                    d1, d2 = d2, d1
+                paired_docs.append((d1, d2))
+
+    if not paired_docs:
+        return []
+
+    chunk_map = {getattr(ch, "chunk_id", ""): ch for ch in active_chunks}
+    sent_to_cit: Dict[Tuple[str, str], int] = {}
+
+    def _cit_matches_fact(cit_text: str, ft: Any) -> bool:
+        if not cit_text:
+            return False
+        val = (getattr(ft, "value_surface", "") or "").strip()
+        if not val:
+            return True
+        pat = r"(?<![A-Za-zÀ-ỹ0-9])" + re.escape(val) + r"(?![A-Za-zÀ-ỹ0-9])"
+        return bool(re.search(pat, cit_text, flags=re.IGNORECASE))
+
+    def _cit_tag(ft: Any) -> str:
+        cid = ft.chunk_id
+        if not cid:
+            return ""
+        idx = chunk_to_cit.get(cid)
+        if idx is not None and 1 <= idx <= len(all_citations):
+            if _cit_matches_fact(str(all_citations[idx - 1].get("text") or ""), ft):
+                return f" `[{idx}]`"
+        sent_txt = (ft.sentence_text or "").strip()
+        sent_key = re.sub(r"\s+", " ", sent_txt.lower())
+        s_idx = sent_to_cit.get((cid, sent_key))
+        if s_idx is not None:
+            return f" `[{s_idx}]`"
+        ch = chunk_map.get(cid)
+        if not sent_txt and ch is not None:
+            for s_cand in _SENT_SPLIT_RE.split(getattr(ch, "text", "") or ""):
+                if _cit_matches_fact(s_cand, ft):
+                    sent_txt = s_cand.strip()
+                    break
+        new_idx = len(all_citations) + 1
+        entry: Dict[str, Any] = {
+            "index": new_idx,
+            "doc_id": ft.doc_id,
+            "doc_name": doc_names.get(ft.doc_id, ft.doc_name),
+            "section": (getattr(ch, "section", "") if ch else "") or "Nội dung chính",
+            "chunk_id": cid,
+            "text": sent_txt,
+            "relevance_pct": 90,
+            "source_type": "local",
+        }
+        if ch is not None and getattr(ch, "page_start", None) is not None:
+            entry["page_start"] = int(getattr(ch, "page_start") or 1)
+        all_citations.append(entry)
+        chunk_to_cit.setdefault(cid, new_idx)
+        sent_to_cit[(cid, sent_key)] = new_idx
+        return f" `[{new_idx}]`"
+
+    out: List[Tuple[str, str, str]] = []
+    for old_id, new_id in paired_docs:
+        facts_a = [ft for ft in fg.facts if ft.doc_id == old_id]
+        facts_b = [ft for ft in fg.facts if ft.doc_id == new_id]
+        toks_a_list = [{t for t in fa.attr_tokens if not re.fullmatch(r"(?:19|20)\d{2}", t)} for fa in facts_a]
+        toks_b_list = [{t for t in fb.attr_tokens if not re.fullmatch(r"(?:19|20)\d{2}", t)} for fb in facts_b]
+        base_a_list = [_to_base_value(fa.value_num, fa.unit_norm) for fa in facts_a]
+        base_b_list = [_to_base_value(fb.value_num, fb.unit_norm) for fb in facts_b]
+
+        # Pass 1: Cancel unchanged identical (value, unit/dimension, aligned context) pairs first
+        # so identical multisets across version docs never cross-pair into fake +/- deltas.
+        same_cands: List[Tuple[float, int, int]] = []
+        for ia, fa in enumerate(facts_a):
+            toks_a = toks_a_list[ia]
+            ba = base_a_list[ia]
+            for ib, fb in enumerate(facts_b):
+                if fa.dimension != fb.dimension:
+                    continue
+                bb = base_b_list[ib]
+                if abs(bb - ba) / max(abs(ba), abs(bb), 1e-9) >= 0.01:
+                    continue
+                same_unit = fa.unit_norm == fb.unit_norm
+                toks_b = toks_b_list[ib]
+                shared = toks_a & toks_b
+                jacc = len(shared) / max(1, len(toks_a | toks_b))
+                if len(shared) < 2 and jacc < 0.2:
+                    continue
+                if not same_unit and jacc < 0.35:
+                    continue
+                subj_bonus = 0.5 if (fa.subject_norm and fa.subject_norm == fb.subject_norm) else 0.0
+                same_cands.append(((1.0 if same_unit else 0.0) + jacc + subj_bonus, ia, ib))
+
+        same_cands.sort(key=lambda x: -x[0])
+        used_a: Set[int] = set()
+        used_b: Set[int] = set()
+        for _sc, ia, ib in same_cands:
+            if ia in used_a or ib in used_b:
+                continue
+            used_a.add(ia)
+            used_b.add(ib)
+
+        # Pass 2: Pair remaining changed facts into genuine version deltas
+        cands: List[Tuple[float, int, int, Any, Any]] = []
+        for ia, fa in enumerate(facts_a):
+            if ia in used_a:
+                continue
+            toks_a = toks_a_list[ia]
+            ba = base_a_list[ia]
+            for ib, fb in enumerate(facts_b):
+                if ib in used_b or fa.dimension != fb.dimension:
+                    continue
+                bb = base_b_list[ib]
+                if abs(bb - ba) / max(abs(ba), abs(bb), 1e-9) < 0.01:
+                    continue
+                same_unit = fa.unit_norm == fb.unit_norm
+                toks_b = toks_b_list[ib]
+                shared = toks_a & toks_b
+                jacc = len(shared) / max(1, len(toks_a | toks_b))
+                if len(shared) < 2 and jacc < 0.2:
+                    continue
+                if not same_unit and jacc < 0.35:
+                    continue
+                score = (1.0 if same_unit else 0.0) + jacc + 0.02 * min(len(shared), 10)
+                cands.append((score, ia, ib, fa, fb))
+
+        cands.sort(key=lambda x: -x[0])
+        matched: List[Tuple[int, Any, Any]] = []
+        for _sc, ia, ib, fa, fb in cands:
+            if ia in used_a or ib in used_b:
+                continue
+            used_a.add(ia)
+            used_b.add(ib)
+            matched.append((ia, fa, fb))
+        matched.sort(key=lambda x: x[0])
+
+        for _ia, fa, fb in matched:
+            dim_lbl = _DIM_LABELS_VI.get(fa.dimension, fa.dimension.replace("_", " ").title())
+            delta_txt = ""
+            if fa.unit_norm == fb.unit_norm:
+                diff = fb.value_num - fa.value_num
+                sign = "+" if diff > 0 else ""
+                diff_num = f"{diff:,.2f}".rstrip("0").rstrip(".")
+                unit_disp = re.sub(r"^-?\d[\d,]*(?:\.\d+)?\s*", "", fb.value_surface).strip()
+                if unit_disp == "%":
+                    delta_txt = f" ({sign}{diff_num}%)"
+                elif unit_disp:
+                    delta_txt = f" ({sign}{diff_num} {unit_disp})"
+                else:
+                    delta_txt = f" ({sign}{diff_num})"
+            line = (
+                f"**{dim_lbl}** (*{doc_names[old_id]}* → *{doc_names[new_id]}*): "
+                f"`{fa.value_surface}`{_cit_tag(fa)} → `{fb.value_surface}`{_cit_tag(fb)}{delta_txt}"
+            )
+            out.append((line, fa.value_surface, fb.value_surface))
+    return out
+
+
 def synthesize_multidoc_summary(
     engine: Any,
     doc_ids: Optional[List[str]] = None,
@@ -286,7 +557,11 @@ def synthesize_multidoc_summary(
     """
     t0 = time.perf_counter()
     if doc_ids is not None:
-        all_valid_ids = [did for did in doc_ids if did in engine.documents]
+        all_valid_ids = [
+            did
+            for did in dict.fromkeys(doc_ids)
+            if did in engine.documents and bool(getattr(engine.documents[did], "enabled", True))
+        ]
     else:
         all_valid_ids = [d.doc_id for d in engine.documents.values() if d.enabled]
     target_ids = all_valid_ids[:max_docs]
@@ -298,6 +573,7 @@ def synthesize_multidoc_summary(
     heads_used: List[str] = []
     per_doc_summaries: List[Dict[str, Any]] = []
     all_citations: List[Dict[str, Any]] = []
+    global_chunk_to_cit: Dict[str, int] = {}
 
     for did in target_ids:
         rec = engine.documents[did]
@@ -312,6 +588,7 @@ def synthesize_multidoc_summary(
             c["index"] = idx_num
             all_citations.append(c)
             chunk_to_cit_idx[c["chunk_id"]] = idx_num
+            global_chunk_to_cit.setdefault(c["chunk_id"], idx_num)
         for b in bullets:
             b["cit_index"] = chunk_to_cit_idx.get(b["chunk_id"], 1)
 
@@ -328,6 +605,13 @@ def synthesize_multidoc_summary(
 
     # Cross-document synthesis (exact 2-doc comparison when 2 docs, or SA-CMS cross-doc conflicts for 3+)
     cross_doc: Dict[str, Any] = {"shared": [], "conflicts": [], "unique_notes": []}
+    fg_deltas = _extract_fact_graph_version_deltas(engine, target_ids, all_citations, global_chunk_to_cit)
+    fg_seen_vals: Set[Tuple[str, str]] = set()
+    for d_line, va_s, vb_s in fg_deltas:
+        cross_doc["conflicts"].append(d_line)
+        fg_seen_vals.add((_strip_accents(va_s.lower()), _strip_accents(vb_s.lower())))
+        fg_seen_vals.add((_strip_accents(vb_s.lower()), _strip_accents(va_s.lower())))
+
     if len(target_ids) == 2:
         try:
             cmp_res = compare_two_documents(engine, target_ids[0], target_ids[1], max_sections=16)
@@ -336,9 +620,9 @@ def synthesize_multidoc_summary(
                     heads_used.append(h)
             for r in cmp_res.get("aligned_rows", []):
                 if r["status"] == "conflict":
-                    cross_doc["conflicts"].append(
-                        f"**{r['topic']}**: {r['reason']} (*{cmp_res['doc_a']['name']}* vs *{cmp_res['doc_b']['name']}*)"
-                    )
+                    c_line = f"**{r['topic']}**: {r['reason']} (*{cmp_res['doc_a']['name']}* vs *{cmp_res['doc_b']['name']}*)"
+                    if not fg_deltas:
+                        cross_doc["conflicts"].append(c_line)
                 elif r["status"] in ("shared", "modified"):
                     cross_doc["shared"].append(
                         f"**{r['topic']}** (tương đồng {int(round(r['similarity'] * 100))}%): {r['reason']}"
@@ -355,6 +639,9 @@ def synthesize_multidoc_summary(
         try:
             cfs = engine.cms_memory.detect_cross_doc_conflicts(allowed_doc_ids=set(target_ids), max_conflicts=8)
             for cf in cfs:
+                pair_key = (_strip_accents(str(cf["val_a"]).lower()), _strip_accents(str(cf["val_b"]).lower()))
+                if pair_key in fg_seen_vals:
+                    continue
                 cross_doc["conflicts"].append(
                     f"**{cf['subject']}**: `{cf['val_a']}` (*{cf['doc_a']}*) vs `{cf['val_b']}` (*{cf['doc_b']}*)"
                 )
@@ -380,7 +667,7 @@ def synthesize_multidoc_summary(
 
     if len(per_doc_summaries) >= 2 and (cross_doc["shared"] or cross_doc["conflicts"] or cross_doc["unique_notes"]):
         md_parts.append("### Điểm giao nhau & Khác biệt giữa các tài liệu")
-        for c_line in cross_doc["conflicts"][:5]:
+        for c_line in cross_doc["conflicts"][:8]:
             md_parts.append(f"- **[Khác biệt / Lệch số liệu]** {c_line}")
         for s_line in cross_doc["shared"][:4]:
             md_parts.append(f"- **[Cùng chủ đề]** {s_line}")
@@ -424,12 +711,16 @@ def generate_multidoc_qa(
     """
     t0 = time.perf_counter()
     num_questions = max(2, min(int(num_questions), 20))
-    if doc_ids:
-        target_ids = [did for did in doc_ids if did in engine.documents][:8]
+    if doc_ids is not None:
+        target_ids = [
+            did
+            for did in dict.fromkeys(doc_ids)
+            if did in engine.documents and bool(getattr(engine.documents[did], "enabled", True))
+        ][:8]
     else:
         target_ids = [d.doc_id for d in engine.documents.values() if d.enabled][:8]
     if not target_ids:
-        raise ValueError("Chưa có tài liệu nào đang bật để sinh câu hỏi & giải đáp.")
+        raise ValueError("Chưa chọn tài liệu nào đang bật.")
 
     runtime = _get_runtime()
     heads_used: List[str] = []

@@ -2081,19 +2081,23 @@
           const barsSvg = (ch.bars || [])
             .map((b, bi) => {
               const y = bi * rowH + 4;
-              const barW = Math.max(8, Math.round((Number(b.pct_width) || 10) * 1.45));
+              const pct = Math.max(0, Math.min(100, Number(b.pct_width) || 10));
+              const barW = Math.max(8, Math.round(pct * 1.4));
+              const rawVal = String(b.value_surface || "");
+              const shortVal = rawVal.length > 16 ? `${rawVal.slice(0, 15)}…` : rawVal;
               return `
                 <g class="ig-svg-row" data-ci="${ci}" data-bi="${bi}" style="cursor:pointer;">
+                  <title>${esc(b.subject || "")}: ${esc(rawVal)} [${b.cit_index}]</title>
                   <text x="0" y="${y + 15}" class="ig-svg-lbl">${esc((b.subject || "").slice(0, 18))}</text>
                   <rect x="115" y="${y + 3}" width="${barW}" height="18" rx="4" class="ig-svg-bar" />
-                  <text x="${120 + barW}" y="${y + 16}" class="ig-svg-val">${esc(b.value_surface)} [${b.cit_index}]</text>
+                  <text x="${120 + barW}" y="${y + 16}" class="ig-svg-val">${esc(shortVal)} [${b.cit_index}]</text>
                 </g>`;
             })
             .join("");
           return `
             <div class="ig-chart-card">
               <div class="ig-chart-title">${esc(ch.dimension_label)}</div>
-              <svg viewBox="0 0 340 ${svgH}" class="ig-svg" role="img" aria-label="${esc(ch.dimension_label)}">${barsSvg}</svg>
+              <svg viewBox="0 0 380 ${svgH}" class="ig-svg" role="img" aria-label="${esc(ch.dimension_label)}">${barsSvg}</svg>
             </div>`;
         })
         .join("");

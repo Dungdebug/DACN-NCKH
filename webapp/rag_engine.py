@@ -1611,6 +1611,8 @@ class DocumentRAGEngine:
                 if active_doc_ids is not None
                 else {d.doc_id for d in self.documents.values() if d.enabled}
             )
+            if not allowed_ids:
+                return []
             has_builtin_active = any(did.startswith("builtin_") for did in allowed_ids)
             has_upload_active = any(not did.startswith("builtin_") for did in allowed_ids)
 
@@ -2480,14 +2482,14 @@ class DocumentRAGEngine:
                     cs = summarize_chat_session(
                         messages=history or [],
                         engine=self,
-                        active_doc_ids=ordered_allowed_cs or None,
+                        active_doc_ids=ordered_allowed_cs,
                         max_bullets=10,
                     )
                     gates = self._compute_gate_activations(query, [], mode=norm_mode)
                     tel_cs = dict(cs.get("telemetry") or {})
                     tel_cs.update(
                         {
-                            "refused": False,
+                            "refused": bool(tel_cs.get("refused")) or (not ordered_allowed_cs),
                             "studio_task": "chat_summary",
                             "turn_count": cs.get("turn_count", 0),
                             "answered_count": cs.get("answered_count", 0),
@@ -2714,6 +2716,7 @@ class DocumentRAGEngine:
             telemetry = {
                 "engine": "Pure SA-CMS Memory (Internal L2 Fact-Cards + L3 Memory, No M0 RAG)",
                 "mode": "pure_sa_cms",
+                "refused": not bool(recalled_lines),
                 "device": gates.get("device", "CPU/RAM (100% Internal)"),
                 "neural_source": gates.get("source", "heuristic_fallback_no_checkpoint"),
                 "memory_stats": self.cms_memory.get_stats(),

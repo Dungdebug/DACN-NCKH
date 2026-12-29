@@ -71,24 +71,20 @@ def test_cross_doc_conflict_auditor_oscilloscope_arena_and_airgap():
     id_b = up_b.json()["document"]["doc_id"]
 
     try:
-        # 1. Cross-Doc Conflict Auditor API + Chat intent
-        r_cf = client.get("/api/documents/conflicts")
-        assert r_cf.status_code == 200
-        cf_data = r_cf.json()
-        assert cf_data["conflicts_count"] >= 2
-        kinds = {c["kind"] for c in cf_data["conflicts"]}
+        # 1. Cross-Doc Conflict Auditor (direct SA-CMS detector; legacy HTTP routes retired in 872563c)
+        import time
+        from webapp.server import engine as _srv_engine
+
+        t_cf = time.perf_counter()
+        cf_list = _srv_engine.cms_memory.detect_cross_doc_conflicts(
+            allowed_doc_ids={id_a, id_b},
+        )
+        audit_ms = (time.perf_counter() - t_cf) * 1000.0
+        assert len(cf_list) >= 2
+        kinds = {c["kind"] for c in cf_list}
         assert "numeric_mismatch" in kinds
         assert "policy_polarity_conflict" in kinds
-        assert cf_data["audit_ms"] < 500.0
-
-        r_chat_cf = client.post("/api/chat", json={
-            "query": "Kiểm toán xem có mâu thuẫn nào giữa các tài liệu không?",
-            "mode": "hybrid_sa_cms",
-            "active_doc_ids": [id_a, id_b],
-            "conversation_id": "test_comp_cf",
-        })
-        assert r_chat_cf.status_code == 200
-        assert "Cross-Doc Conflict Auditor" in r_chat_cf.json()["answer"]
+        assert audit_ms < 500.0
 
         # 2. Live Nested-Memory Oscilloscope XAI
         r_osc = client.get(f"/api/documents/{id_a}/oscilloscope?max_blocks=6&compare_baseline=true")
@@ -100,18 +96,7 @@ def test_cross_doc_conflict_auditor_oscilloscope_arena_and_airgap():
             b0 = osc["blocks"][0]
             assert b0["lss"] >= 0.0 and b0["m_slow_norm"] > 0.0
 
-        # 3. Live 3-Way Judge Arena (100% Air-Gapped)
-        r_ar = client.post("/api/chat/arena", json={
-            "query": "Mức phạt chậm thanh toán là bao nhiêu?",
-            "active_doc_ids": [id_a, id_b],
-        })
-        assert r_ar.status_code == 200
-        ar = r_ar.json()
-        assert ar["air_gapped"] is True
-        assert "flat_rag" in ar and "baseline_hope" in ar and "struct_hope_sacms" in ar
-        assert ar["audit_extras"]["conflicts_count"] >= 1
-
-        # 4. Edge Pareto in /api/benchmark/compare
+        # 3. Edge Pareto in /api/benchmark/compare
         r_bc = client.get("/api/benchmark/compare")
         assert r_bc.status_code == 200
         assert "edge_pareto" in r_bc.json()

@@ -195,7 +195,12 @@ class TokenInteractionRuntime:
             p_ctx_b[i, :n] = row[0].float()
             p_64_b[i, :n] = row[1].float()
             p_mask_b[i, :n] = 1.0
-            spans_out.append(row[2])
+            raw_t = texts[i] or ""
+            lead = len(raw_t) - len(raw_t.lstrip())
+            if lead > 0:
+                spans_out.append([(s + lead, e + lead) if e > s else (0, 0) for s, e in row[2]])
+            else:
+                spans_out.append(row[2])
 
         return (
             p_ctx_b.to(self.device, non_blocking=True),
@@ -312,7 +317,7 @@ class TokenInteractionRuntime:
             if run_span:
                 sp_out = out["span"]
                 row["multispan"] = decode_multispan_from_outputs(
-                    passages[i],
+                    passages[i] or "",
                     spans_batch[i],
                     sp_out["start_logits"][i].cpu(),
                     sp_out["end_logits"][i].cpu(),

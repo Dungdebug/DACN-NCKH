@@ -2471,7 +2471,6 @@ async function initAuthUI() {
   const profileMenuName = document.getElementById("profileMenuName");
   const profileMenuStatus = document.getElementById("profileMenuStatus");
   const profileInfoBtn = document.getElementById("profileInfoBtn");
-  const profileUpgradeBtn = document.getElementById("profileUpgradeBtn");
   const profileLogoutBtn = document.getElementById("profileLogoutBtn");
   const profileLogoutLabel = document.getElementById("profileLogoutLabel");
   const profileModal = document.getElementById("profileModal");
@@ -2897,62 +2896,6 @@ async function initAuthUI() {
             });
           }
         }
-      }
-      profileModal.classList.remove("hidden");
-    });
-  }
-
-  if (profileUpgradeBtn && profileModal) {
-    profileUpgradeBtn.addEventListener("click", () => {
-      closeProfileMenu();
-      if (profileModalCard) profileModalCard.classList.remove("profile-split-mode");
-      if (profileModalTitle) profileModalTitle.textContent = "Nâng cấp gói dịch vụ";
-      if (profileModalSub) profileModalSub.textContent = "Chọn gói phù hợp cho nhu cầu nghiên cứu & hỏi đáp tài liệu";
-      if (profileModalBody) {
-        profileModalBody.innerHTML = `
-          <div class="plan-cards">
-            <div class="plan-card">
-              <div class="plan-title">Cơ bản</div>
-              <div class="plan-price">0đ / tháng</div>
-              <div class="plan-desc">Hybrid SA-CMS + RAG cục bộ, tối đa 25 MB/file.</div>
-              <button type="button" class="plan-select-btn" data-plan="Cơ bản (Miễn phí)">Chọn gói Cơ bản</button>
-            </div>
-            <div class="plan-card featured">
-              <div class="plan-title">Pro Nghiên cứu</div>
-              <div class="plan-price">199.000đ / tháng</div>
-              <div class="plan-desc">Kho tài liệu không giới hạn, ưu tiên xử lý song song &amp; xuất báo cáo nâng cao.</div>
-              <button type="button" class="plan-select-btn" data-plan="Pro Nghiên cứu">Chọn gói Pro</button>
-            </div>
-            <div class="plan-card">
-              <div class="plan-title">Nhóm NCKH</div>
-              <div class="plan-price">499.000đ / tháng</div>
-              <div class="plan-desc">Chia sẻ kho tri thức SA-CMS nhiều thành viên &amp; quản trị phiên.</div>
-              <button type="button" class="plan-select-btn" data-plan="Nhóm NCKH">Chọn gói Nhóm</button>
-            </div>
-          </div>
-        `;
-        profileModalBody.querySelectorAll(".plan-select-btn").forEach((btn) => {
-          btn.addEventListener("click", async () => {
-            const chosen = btn.dataset.plan;
-            const tok = localStorage.getItem(AUTH_TOKEN_KEY);
-            if (tok) {
-              try {
-                const res = await fetch("/api/auth/profile", {
-                  method: "PATCH",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ plan: chosen }),
-                });
-                if (res.ok) {
-                  const data = await res.json();
-                  localStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
-                  updateUserPill(data.user);
-                }
-              } catch (_) {}
-            }
-            showToast(`Đã cập nhật gói: ${chosen}.`);
-            profileModal.classList.add("hidden");
-          });
-        });
       }
       profileModal.classList.remove("hidden");
     });

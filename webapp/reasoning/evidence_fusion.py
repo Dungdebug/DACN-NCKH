@@ -90,8 +90,21 @@ _VI_BINARY_RE = re.compile(
     re.IGNORECASE,
 )
 _VI_WH_EXCLUSION = re.compile(
-    r"\b(?:la\s+gi|bao\s+nhieu|nhu\s+the\s+nao|tai\s+sao|o\s+dau|khi\s+nao|gom\s+nhung|liet\s+ke|so\s+sanh|hay\s+la|nao\s+hon|nhieu\s+hon|cao\s+hon|it\s+hon|thap\s+hon|lon\s+hon)\b",
+    r"\b(?:la\s+gi|bao\s+nhieu|nhu\s+the\s+nao|tai\s+sao|o\s+dau|khi\s+nao|gom\s+nhung|liet\s+ke|so\s+sanh|hay\s+la|nao\s+hon)\b",
     re.IGNORECASE,
+)
+_VI_ACCENTLESS_TOKENS = frozenset({
+    "khong", "nhieu", "cua", "trong", "nam", "diem", "bao", "hoc",
+    "nhung", "duoc", "giua", "thap", "nhanh", "chinh", "phan", "tram",
+    "thoi", "gian", "cong", "suat", "hieu", "nhiet", "luong", "thiet",
+    "phai", "lieu", "nao",
+})
+_VI_ACCENTLESS_PHRASES = (
+    "bao nhieu", "la gi", "nhu the nao", "tai sao", "o dau", "khi nao",
+    "so sanh", "cao hon", "thap hon", "lon hon", "nho hon", "nhanh hon",
+    "cham hon", "it hon", "nhieu hon", "do tre", "do chinh xac", "phan tram",
+    "ty le", "ti le", "bo nho", "mau do", "mau nay", "cai nay", "cai do",
+    "thi sao", "cua no", "co phai", "dung khong", "phai khong", "nam nao",
 )
 
 
@@ -173,7 +186,7 @@ def _extract_entities_bilingual(query: str) -> Tuple[List[str], str]:
 
     if len(entities) < 2:
         m_vi_cmp_bin = re.search(
-            r"^(.+?)\s+(?:có|co|đạt|dat)\s+.+?\s+(?:cao\s+hơn|cao\s+hon|thấp\s+hơn|thap\s+hon|lớn\s+hơn|lon\s+hon|nhỏ\s+hơn|nho\s+hon|nhanh\s+hơn|nhanh\s+hon|chậm\s+hơn|cham\s+hon|nhiều\s+hơn|nhieu\s+hon|ít\s+hơn|it\s+hon|sớm\s+hơn|som\s+hon|muộn\s+hơn|muon\s+hon)\s+(?:so\s+với\s+|so\s+voi\s+)?(.+?)(?:\s+(?:không|khong|đúng\s+không|phải\s+không))?$",
+            r"^(?:có\s+phải\s+|co\s+phai\s+|liệu\s+|lieu\s+)?(.+?)\s+(?:có|co|đạt|dat)\s+.+?\s+(?:cao\s+hơn|cao\s+hon|thấp\s+hơn|thap\s+hon|lớn\s+hơn|lon\s+hon|nhỏ\s+hơn|nho\s+hon|nhanh\s+hơn|nhanh\s+hon|chậm\s+hơn|cham\s+hon|nhiều\s+hơn|nhieu\s+hon|ít\s+hơn|it\s+hon|sớm\s+hơn|som\s+hon|muộn\s+hơn|muon\s+hon)\s+(?:so\s+với\s+|so\s+voi\s+)?(.+?)(?:\s+(?:không|khong|đúng\s+không|phải\s+không))?$",
             q,
             re.IGNORECASE,
         )
@@ -254,8 +267,10 @@ def _extract_entities_bilingual(query: str) -> Tuple[List[str], str]:
 def plan_query(query: str) -> QueryPlan:
     q = (query or "").strip()
     folded = fold_vi(q)
-    is_vi = any(ord(ch) > 127 for ch in q) or any(
-        w in folded.split() for w in ("khong", "nhieu", "cua", "trong", "nam", "diem", "bao", "hoc")
+    is_vi = (
+        any(ord(ch) > 127 for ch in q)
+        or any(w in _VI_ACCENTLESS_TOKENS for w in _WORD_RE.findall(folded))
+        or any(p in folded for p in _VI_ACCENTLESS_PHRASES)
     )
     entities, predicate = _extract_entities_bilingual(q)
 
@@ -499,11 +514,21 @@ def build_sentence_evidence_pool(
 
 def entity_matches_sentence(entity: str, sent_text: str) -> float:
     """Returns a soft match score in [0, 1] for whether `entity` is anchored in `sent_text`."""
-    e_fold = fold_vi(entity)
+    e_raw = (entity or "").strip()
+    e_fold = fold_vi(e_raw)
     s_fold = fold_vi(sent_text)
     if not e_fold or not s_fold:
         return 0.0
-    if e_fold in s_fold:
+    # Preserve 1-char uppercase entity distinguishers (e.g. `Sensor A` vs `Sensor B`, or bare `A` vs `B`)
+    if re.fullmatch(r"[A-Z]", e_raw):
+        return 1.0 if re.search(rf"(?<![A-Za-zÀ-ỹ0-9]){re.escape(e_raw)}(?![A-Za-zÀ-ỹ0-9])", sent_text or "") else 0.0
+    id_pairs = re.findall(r"([A-Za-zÀ-ỹ0-9]{2,})[\s\-]+([A-Z])(?![A-Za-zÀ-ỹ0-9.])\s*$", e_raw)
+    if id_pairs:
+        for noun, letter in id_pairs:
+            if not re.search(rf"(?<![a-z0-9]){re.escape(fold_vi(noun))}[\s\-]+{re.escape(letter.lower())}(?![a-z0-9])", s_fold):
+                return 0.0
+        return 1.0
+    if re.search(rf"(?<![a-z0-9]){re.escape(e_fold)}(?![a-z0-9])", s_fold):
         return 1.0
     # Strip leading articles/titles ("model ", "nút biên ", "chương trình ")
     e_toks = [w for w in _WORD_RE.findall(e_fold) if len(w) >= 2 and w not in _STOPWORDS]

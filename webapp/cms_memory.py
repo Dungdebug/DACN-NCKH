@@ -329,7 +329,8 @@ class QueryUnderstanding:
         )
 
         is_followup = bool(
-            (has_pronoun_ref or has_prev_answer_ref or (not has_standalone_subject and len(tokens) <= 4))
+            len(tokens) > 0
+            and (has_pronoun_ref or has_prev_answer_ref or (not has_standalone_subject and len(tokens) <= 4))
             and not has_topic_shift_cue
         )
 
@@ -503,6 +504,7 @@ class ContextResolver:
 
         prev_user_queries: List[str] = []
         prev_assist_entities: List[str] = []
+        prev_assist_bold: List[str] = []
         if history:
             from webapp.reasoning.fact_graph import extract_named_entities, extract_rigid_codes
 
@@ -517,6 +519,7 @@ class ContextResolver:
                         bm_c = bm.strip(" .:,;-")
                         if bm_c and bm_c.lower() not in ("trọng tâm", "key answer", "có", "không", "yes", "no"):
                             prev_assist_entities.append(bm_c)
+                            prev_assist_bold.append(bm_c)
                     for code in extract_rigid_codes(first_line) + extract_rigid_codes(content[:300]):
                         if code not in prev_assist_entities:
                             prev_assist_entities.append(code)
@@ -580,7 +583,7 @@ class ContextResolver:
         )
         if singular_demo and not qa["has_standalone_subject"] and prev_user_queries and not (conv_state and conv_state.get("comparison_winner")):
             comp_targets = cls._extract_compare_targets(prev_user_queries[0])
-            if len(comp_targets) >= 2 and not prev_assist_entities:
+            if len(comp_targets) >= 2 and not prev_assist_bold:
                 opts = ", ".join(f"**{e}**" for e in comp_targets[:3])
                 return {
                     "resolved_query": q,
@@ -624,19 +627,34 @@ class ContextResolver:
 
         # Direct in-place pronoun/demonstrative substitution (clean natural retrieval query, zero token dilution!)
         rewritten_q = q
+        padded_norm_q = f" {qa['norm_query']} "
+        is_vi_pronoun_ctx = any(ord(ch) > 127 for ch in rewritten_q) or any(
+            cue in padded_norm_q
+            for cue in (
+                " mau do", " mau nay", " cai nay", " cai do", " thiet bi ", " cua no",
+                " bao nhieu", " chinh xac", " phan tram", " do tre", " cong suat",
+                " hieu suat", " bo nho", " khong", " thi sao", " co do ", " co bao ",
+                " la gi", " nhu the nao", " nguoi do", " ban do", " dong do",
+            )
+        )
         pronoun_sub_patterns = [
-            r"\bmẫu\s+(?:nhanh|cao|thấp|nhẹ|lớn)\s+hơn\s+đó\b",
-            r"\b(?:thiết\s+bị|mẫu|dòng|bản|người)\s+(?:đó|này)\b",
+            r"\b(?:mẫu|mau)\s+(?:nhanh|cao|thấp|thap|nhẹ|nhe|lớn|lon)\s+(?:hơn|hon)\s+(?:đó|do)\b",
+            r"\b(?:(?:còn|con)\s+)?(?:thiết\s+bị|thiet\s+bi|mẫu|mau|dòng|dong|bản|ban|người|nguoi|cái|cai)\s+(?:đó|do|này|nay)\b",
             r"\b(?:của\s+)?nó\b",
+        ]
+        if is_vi_pronoun_ctx:
+            pronoun_sub_patterns.append(r"\b(?:cua\s+)?no\b")
+        pronoun_sub_patterns.extend([
             r"\b(?:that\s+(?:20\d{2}\s+)?(?:cell|model|device|runtime|version|revision)|this\s+(?:model|method|device))\b",
             r"\b(?:its|her|his|it)\b",
-        ]
+        ])
         replaced = False
         for pat in pronoun_sub_patterns:
             m_sub = re.search(pat, rewritten_q, re.IGNORECASE)
             if m_sub:
                 span_txt = m_sub.group(0)
-                prefix_keep = "của " if span_txt.lower().startswith("của ") else ""
+                low_span = span_txt.lower()
+                prefix_keep = "của " if low_span.startswith("của ") else ("cua " if low_span.startswith("cua ") else "")
                 rewritten_q = rewritten_q[: m_sub.start()] + prefix_keep + resolved_entity + rewritten_q[m_sub.end() :]
                 replaced = True
                 break

@@ -25,6 +25,11 @@ from webapp.reasoning.evidence_fusion import (
     entity_matches_sentence,
     fold_vi,
 )
+from webapp.reasoning.fact_graph import (
+    _PCT_NEG_LABELS,
+    _PCT_POS_LABELS,
+    percent_label_distances,
+)
 
 
 @dataclass
@@ -54,7 +59,7 @@ _NUM_UNIT_RE = re.compile(
     r"(%|gCO2/kWh|Wh/kg|km/h|m/s|tín\s*chỉ|tin\s*chi|tỷ\s*đồng|ty\s*dong|triệu\s*đồng|trieu\s*dong|nghìn\s*đồng|nghin\s*dong|đồng|dong|"
     r"yêu\s*cầu\s*mỗi\s*giây|yêu\s*cầu/giây|yêu\s*cầu|yeu\s*cau|chu\s*kỳ|chu\s*ky|(?:full\s+)?cycles|"
     r"microseconds|minutes|phút|phut|seconds|giây|giay|hours|giờ|gio|days|ngày|ngay|years|năm|nam|"
-    r"meters|mét|met|degrees\s*C|độ\s*C|do\s*C|mmHg|Gbps|Mbps|mWh|MWh|GWh|kWh|kHz|mHz|MHz|mK|mW|kW|MW|GW|MB|GB|TB|ms|ns|kg|km|W|tấn|tan|million|parameters|điểm|diem)?(?![A-Za-zÀ-ỹ0-9\-])",
+    r"meters|mét|met|degrees\s*C|độ\s*C|do\s*C|mmHg|Gbps|Mbps|mWh|MWh|GWh|kWh|kHz|mHz|MHz|mK|mW|kW|MW|GW|MB|GB|TB|ms|ns|(?-i:(?<=\s)s)|kg|km|W|tấn|tan|million|parameters|điểm|diem)?(?![A-Za-zÀ-ỹ0-9\-])",
     re.IGNORECASE,
 )
 
@@ -85,7 +90,7 @@ _UNIT_SCALE_CANON: Dict[str, float] = {
     "kg": 1.0, "tấn": 1e3, "tan": 1e3,
     "m/s": 1.0, "km/h": 1.0 / 3.6,
     "meters": 1.0, "mét": 1.0, "met": 1.0, "km": 1e3,
-    "ns": 1e-9, "microseconds": 1e-6, "ms": 1e-3, "seconds": 1.0, "giây": 1.0, "giay": 1.0,
+    "ns": 1e-9, "microseconds": 1e-6, "ms": 1e-3, "s": 1.0, "seconds": 1.0, "giây": 1.0, "giay": 1.0,
     "minutes": 60.0, "phút": 60.0, "phut": 60.0, "hours": 3600.0, "giờ": 3600.0, "gio": 3600.0,
     "days": 86400.0, "ngày": 86400.0, "ngay": 86400.0, "years": 31536000.0, "năm": 31536000.0, "nam": 31536000.0,
     "mb": 1.0, "gb": 1024.0, "tb": 1048576.0,
@@ -200,13 +205,35 @@ def _unit_matches_hint(unit_f: str, hints: Sequence[str]) -> bool:
         if h == "%" or "/" in h:
             if unit_f == h or h in unit_f:
                 return True
-        elif re.fullmatch(re.escape(h), unit_f) or re.search(rf"(?<![a-z]){re.escape(h)}(?![a-z])", unit_f):
+        elif re.fullmatch(re.escape(h), unit_f) or re.search(rf"(?<![a-z/]){re.escape(h)}(?![a-z/])", unit_f):
             return True
     return False
 
 
-_PCT_POS_LABELS = ("accuracy", "chinh xac", "precision", "recall", "f1", "efficiency", "hieu suat", "success", "pass rate", "ty le thanh cong")
-_PCT_NEG_LABELS = ("error rate", "error", "loss", "failure", "fail rate", "defect", "loi", "sai so", "hao phi", "false positive", "false negative")
+def _scope_sentence_for_entity(entity: str, other_entity: str, sent_text: str) -> str:
+    """When two compared entities share one sentence, isolate the clause bound to `entity`."""
+    if not sent_text or not other_entity or entity_matches_sentence(other_entity, sent_text) < 0.70:
+        return sent_text
+    for cl in _split_atomic_clauses(sent_text):
+        if entity_matches_sentence(entity, cl) >= 0.70 and entity_matches_sentence(other_entity, cl) < 0.70:
+            return cl
+    fine_clauses = [
+        p.strip(" ,;.")
+        for p in re.split(
+            r"(?:;\s*|,\s+|\s+(?:and|và|va|while|whereas|but|còn|con|trong\s+khi|nhưng|nhung)\s+)",
+            sent_text,
+            flags=re.IGNORECASE,
+        )
+        if p and len(p.strip(" ,;.")) >= 4
+    ]
+    for cl in fine_clauses:
+        if entity_matches_sentence(entity, cl) >= 0.70 and entity_matches_sentence(other_entity, cl) < 0.70:
+            return cl
+    me = re.search(re.escape(entity.strip()), sent_text, re.IGNORECASE)
+    mo = re.search(re.escape(other_entity.strip()), sent_text, re.IGNORECASE)
+    if me and mo and me.start() != mo.start():
+        return sent_text[me.start() : mo.start()].strip() if me.start() < mo.start() else sent_text[me.start() :].strip()
+    return sent_text
 
 
 def _extract_typed_number(sent: str, query_folded: str) -> Optional[Tuple[float, str, str]]:
@@ -217,8 +244,15 @@ def _extract_typed_number(sent: str, query_folded: str) -> Optional[Tuple[float,
     """
     want_unit_hints: List[str] = []
     for triggers, units in [
-        (("latency", "do tre", "inference latency", "ngat mach", "phan hoi", "charges faster", "charge", "sac"), ("ms", "ns", "seconds", "giay", "minutes", "phut")),
-        (("accuracy", "f1", "efficiency", "hieu suat", "chinh xac", "percent", "ty le", "error rate", "sai so", "ti le loi"), ("%",)),
+        (("latency", "do tre", "inference latency", "ngat mach", "phan hoi", "charges faster", "charge", "sac"), ("ms", "ns", "s", "seconds", "giay", "minutes", "phut")),
+        (
+            (
+                "accuracy", "f1", "efficiency", "hieu suat", "chinh xac", "precision", "recall", "pass rate",
+                "percent", "ty le", "error rate", "error", "loss", "failure", "fail rate", "defect",
+                "sai so", "ty le loi", "ti le loi", "hao phi",
+            ),
+            ("%",),
+        ),
         (("vram", "ram", "memory", "footprint", "bo nho"), ("mb", "gb", "tb")),
         (("carbon", "gco2", "phat thai", "emission"), ("gco2/kwh",)),
         (("energy density", "mat do nang luong", "wh/kg"), ("wh/kg",)),
@@ -230,15 +264,18 @@ def _extract_typed_number(sent: str, query_folded: str) -> Optional[Tuple[float,
         (("thong luong", "throughput", "yeu cau"), ("yeu cau",)),
         (("tin chi", "credits"), ("tin chi",)),
         (("cycle", "cycles", "chu ky"), ("full cycles", "cycles", "chu ky")),
-        (("thoi gian", "duration", "years", "bao lau", "bay lien tuc"), ("nam", "years", "days", "ngay", "hours", "gio", "minutes", "phut", "seconds", "giay", "ms")),
+        (("thoi gian", "duration", "years", "bao lau", "bay lien tuc"), ("nam", "years", "days", "ngay", "hours", "gio", "minutes", "phut", "seconds", "giay", "s", "ms")),
         (("cost", "price", "fee", "hoc phi", "han muc", "doanh thu", "loi nhuan", "trieu dong", "ty dong"), ("dong", "nghin dong", "trieu dong", "ty dong")),
     ]:
         if any(tr in query_folded for tr in triggers):
             want_unit_hints.extend(units)
     want_unit_hints = list(dict.fromkeys(want_unit_hints))
 
-    q_wants_pos_pct = any(lbl in query_folded for lbl in _PCT_POS_LABELS)
-    q_wants_neg_pct = any(lbl in query_folded for lbl in _PCT_NEG_LABELS)
+    q_wants_pos_pct = any(re.search(rf"\b{re.escape(lbl)}\b", query_folded) for lbl in _PCT_POS_LABELS)
+    q_wants_neg_pct = any(
+        re.search(rf"\b{re.escape(lbl)}\b(?!\s+(?:nhuan|ich))" if lbl == "loi" else rf"\b{re.escape(lbl)}\b", query_folded)
+        for lbl in _PCT_NEG_LABELS
+    )
     q_attr_toks = content_tokens(query_folded)
 
     candidates: List[Tuple[int, float, str, str]] = []
@@ -270,12 +307,7 @@ def _extract_typed_number(sent: str, query_folded: str) -> Optional[Tuple[float,
         win_end = min(len(sent), m.end() + 48)
         win_f = fold_vi(sent[win_start:win_end])
         if unit_f == "%":
-            s_fold_full = fold_vi(sent)
-            m_mid = (m.start() + m.end()) // 2
-            pos_dists = [abs(k_m.start() - m_mid) for lbl in _PCT_POS_LABELS for k_m in re.finditer(re.escape(lbl), s_fold_full)]
-            neg_dists = [abs(k_m.start() - m_mid) for lbl in _PCT_NEG_LABELS for k_m in re.finditer(re.escape(lbl), s_fold_full)]
-            d_pos = min(pos_dists) if pos_dists else 10**6
-            d_neg = min(neg_dists) if neg_dists else 10**6
+            d_pos, d_neg = percent_label_distances(sent, m.start(), m.end())
             if q_wants_pos_pct and not q_wants_neg_pct:
                 if d_neg < d_pos and d_neg <= 36:
                     continue
@@ -434,9 +466,47 @@ def verify_and_execute_claims(
         # --- Case 2: Typed Numeric / Year Comparison ("Who is older, A or B?", "Is Stanford older than VCU?", "Alpha-1 vs Beta-2") ---
         if use_relation_executor and plan.comparison_op in ("older", "newer", "higher", "lower") and sents_a and sents_b:
             if plan.comparison_op in ("older", "newer"):
-                ya = _extract_primary_year(sents_a[0].text, plan.role_cues)
-                yb = _extract_primary_year(sents_b[0].text, plan.role_cues)
-                if ya is not None and yb is not None and ya != yb:
+                ya, sa_yr = None, sents_a[0]
+                for sx in sents_a:
+                    ya = _extract_primary_year(_scope_sentence_for_entity(ent_a, ent_b, sx.text), plan.role_cues)
+                    if ya is not None:
+                        sa_yr = sx
+                        break
+                yb, sb_yr = None, sents_b[0]
+                for sx in sents_b:
+                    yb = _extract_primary_year(_scope_sentence_for_entity(ent_b, ent_a, sx.text), plan.role_cues)
+                    if yb is not None:
+                        sb_yr = sx
+                        break
+                if ya is not None and yb is not None:
+                    if ya == yb:
+                        if plan.is_binary_comparative:
+                            lead = (
+                                f"**Không.** {ent_a} ({ya}) `[{sa_yr.citation_index}]` bằng năm với {ent_b} ({yb}) `[{sb_yr.citation_index}]`."
+                                if plan.is_vi
+                                else f"**No.** {ent_a} ({ya}) `[{sa_yr.citation_index}]` and {ent_b} ({yb}) `[{sb_yr.citation_index}]` are from the same year."
+                            )
+                            return ClaimVerificationResult(
+                                handled=True,
+                                verdict="NO",
+                                lead_answer=lead,
+                                derivation=f"typed_year_tie: {ent_a}={ya}, {ent_b}={yb}, op={plan.comparison_op}",
+                                comparison_winner="",
+                                executor_used="typed_year_tie",
+                            )
+                        lead = (
+                            f"**Cùng năm ({ya}):** {ent_a} `[{sa_yr.citation_index}]` và {ent_b} `[{sb_yr.citation_index}]` đều gắn với năm {ya}."
+                            if plan.is_vi
+                            else f"**Equal ({ya}):** Both {ent_a} `[{sa_yr.citation_index}]` and {ent_b} `[{sb_yr.citation_index}]` are from {ya}."
+                        )
+                        return ClaimVerificationResult(
+                            handled=True,
+                            verdict="",
+                            lead_answer=lead,
+                            derivation=f"typed_year_tie: {ent_a}={ya}, {ent_b}={yb}",
+                            comparison_winner="",
+                            executor_used="typed_year_tie",
+                        )
                     # "older" / "earlier" => smaller year wins!
                     a_wins = (ya < yb) if plan.comparison_op == "older" else (ya > yb)
                     winner, w_year = (ent_a, ya) if a_wins else (ent_b, yb)
@@ -444,9 +514,9 @@ def verify_and_execute_claims(
                     if plan.is_binary_comparative:
                         verdict = "YES" if a_wins else "NO"
                         if plan.is_vi:
-                            lead = f"**{'Có' if a_wins else 'Không'}.** {ent_a} ({ya}) `[{sents_a[0].citation_index}]` {'sớm hơn' if ya < yb else 'muộn hơn'} {ent_b} ({yb}) `[{sents_b[0].citation_index}]`."
+                            lead = f"**{'Có' if a_wins else 'Không'}.** {ent_a} ({ya}) `[{sa_yr.citation_index}]` {'sớm hơn' if ya < yb else 'muộn hơn'} {ent_b} ({yb}) `[{sb_yr.citation_index}]`."
                         else:
-                            lead = f"**{'Yes' if a_wins else 'No'}.** {ent_a} ({ya}) `[{sents_a[0].citation_index}]` vs {ent_b} ({yb}) `[{sents_b[0].citation_index}]` — {winner} is {'older/earlier' if plan.comparison_op == 'older' else 'newer/later'}."
+                            lead = f"**{'Yes' if a_wins else 'No'}.** {ent_a} ({ya}) `[{sa_yr.citation_index}]` vs {ent_b} ({yb}) `[{sb_yr.citation_index}]` — {winner} is {'older/earlier' if plan.comparison_op == 'older' else 'newer/later'}."
                         return ClaimVerificationResult(
                             handled=True,
                             verdict=verdict,
@@ -457,9 +527,9 @@ def verify_and_execute_claims(
                         )
                     else:
                         if plan.is_vi:
-                            lead = f"**{winner}** ({w_year}) `[{sents_a[0].citation_index if a_wins else sents_b[0].citation_index}]` sớm hơn/lớn tuổi hơn so với **{loser}** ({l_year}) `[{sents_b[0].citation_index if a_wins else sents_a[0].citation_index}]`."
+                            lead = f"**{winner}** ({w_year}) `[{sa_yr.citation_index if a_wins else sb_yr.citation_index}]` sớm hơn/lớn tuổi hơn so với **{loser}** ({l_year}) `[{sb_yr.citation_index if a_wins else sa_yr.citation_index}]`."
                         else:
-                            lead = f"**{winner}** ({w_year}) `[{sents_a[0].citation_index if a_wins else sents_b[0].citation_index}]` — compared to **{loser}** ({l_year}) `[{sents_b[0].citation_index if a_wins else sents_a[0].citation_index}]`."
+                            lead = f"**{winner}** ({w_year}) `[{sa_yr.citation_index if a_wins else sb_yr.citation_index}]` — compared to **{loser}** ({l_year}) `[{sb_yr.citation_index if a_wins else sa_yr.citation_index}]`."
                         return ClaimVerificationResult(
                             handled=True,
                             verdict="",
@@ -472,13 +542,13 @@ def verify_and_execute_claims(
                 # Scan localized sentences for each entity to find the exact attribute-bound value
                 na, sa_hit = None, sents_a[0]
                 for sx in sents_a:
-                    na = _extract_typed_number(sx.text, plan.folded)
+                    na = _extract_typed_number(_scope_sentence_for_entity(ent_a, ent_b, sx.text), plan.folded)
                     if na is not None:
                         sa_hit = sx
                         break
                 nb, sb_hit = None, sents_b[0]
                 for sx in sents_b:
-                    nb = _extract_typed_number(sx.text, plan.folded)
+                    nb = _extract_typed_number(_scope_sentence_for_entity(ent_b, ent_a, sx.text), plan.folded)
                     if nb is not None:
                         sb_hit = sx
                         break
@@ -528,7 +598,7 @@ def verify_and_execute_claims(
                     if ("faster" in plan.folded or "nhanh hon" in plan.folded):
                         if _ua in ("km/h", "m/s") or any(k in plan.folded for k in ("speed", "van toc", "toc do")):
                             eff_op = "higher"
-                        elif _ua in ("ms", "ns", "seconds", "giay", "minutes", "phut") or any(k in plan.folded for k in ("latency", "do tre", "charge", "sac")):
+                        elif _ua in ("ms", "ns", "s", "seconds", "giay", "minutes", "phut") or any(k in plan.folded for k in ("latency", "do tre", "charge", "sac")):
                             eff_op = "lower"
                     a_wins = (va > vb) if eff_op == "higher" else (va < vb)
                     winner, w_surf = (ent_a, sa_surf) if a_wins else (ent_b, sb_surf)

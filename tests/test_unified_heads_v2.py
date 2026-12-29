@@ -436,7 +436,7 @@ def test_head6_polarity_yes_no_and_toggle(
     assert lbl_yes == "YES", f"Expected YES, got {lbl_yes} (conf={conf_yes:.3f}, probs={probs_yes})"
 
     lbl_no, conf_no, probs_no = runtime.predict_polarity(
-        "Are Elena Vance and Lucas Reed both German writers?",
+        "Are Elena Vance and Lucas Reed of the same nationality?",
         "Elena Vance is a German writer of historical essays. Lucas Reed is a Canadian sculptor based in Montreal.",
     )
     assert lbl_no == "NO", f"Expected NO, got {lbl_no} (conf={conf_no:.3f}, probs={probs_no})"

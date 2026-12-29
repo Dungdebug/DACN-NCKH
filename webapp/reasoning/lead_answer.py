@@ -49,7 +49,7 @@ _NUM_UNIT_PAT = re.compile(
     r"%|gCO2/kWh|Wh/kg|km/h|m/s|tỷ\s*đồng|ty\s*dong|triệu\s*đồng|trieu\s*dong|nghìn\s*đồng|nghin\s*dong|đồng|dong|"
     r"tín\s*chỉ|tin\s*chi|hàng\s*container|hang\s*container|chu\s*kỳ|chu\s*ky|cycles|yêu\s*cầu\s*mỗi\s*giây|yêu\s*cầu/giây|"
     r"microseconds|minutes|phút|phut|seconds|giây|giay|hours|giờ|gio|days|ngày|ngay|months|tháng|thang|years|năm|nam|"
-    r"degrees\s*C|độ\s*C|do\s*C|mmHg|Gbps|Mbps|MWh|GWh|kWh|kHz|MHz|mK|kW|MW|GW|MB|GB|TB|ms|ns|kg|km|MP|W|tấn|tan|hecta|điểm|diem"
+    r"degrees\s*C|độ\s*C|do\s*C|mmHg|Gbps|Mbps|MWh|GWh|kWh|kHz|MHz|mK|kW|MW|GW|MB|GB|TB|ms|ns|(?-i:(?<=\s)s)|kg|km|MP|W|tấn|tan|hecta|điểm|diem"
     r"))?(?![A-Za-zÀ-ỹ0-9\-])",
     re.IGNORECASE,
 )
@@ -62,8 +62,8 @@ _QUERY_UNIT_HINTS = (
     (("cong suat", "watt", "tieu thu", "dien nang", " w ", "kw", "mw"), ("kw", "mw", "gw", "w")),
     (("dung luong", "kwh", "mwh"), ("kwh", "mwh", "gwh")),
     (("mat do nang luong", "wh/kg"), ("wh/kg",)),
-    (("ms", "do tre", "ngat mach", "latency"), ("ms", "ns", "giay", "seconds")),
-    (("phut", "minutes", "bao lau", "thoi gian", "co lap"), ("phut", "minutes", "gio", "hours", "giay", "seconds", "ms")),
+    (("ms", "do tre", "ngat mach", "latency"), ("ms", "ns", "s", "giay", "seconds")),
+    (("phut", "minutes", "bao lau", "thoi gian", "co lap"), ("phut", "minutes", "gio", "hours", "giay", "seconds", "s", "ms")),
     (("ngay", "days", "luu tru", "nhat ky"), ("ngay", "days", "thang", "nam")),
     (("gio", "hours"), ("gio", "hours", "phut")),
     (("suc nang", "tai trong", "ap luc", "truc banh", "tan", "nang bao nhieu", "mass", "weight", "kg"), ("tan", "kg")),
@@ -83,7 +83,7 @@ def _has_unit_hint(text_folded: str, hints: tuple[str, ...]) -> bool:
         if h.startswith("/") or h == "%":
             if h in text_folded:
                 return True
-        elif re.search(rf"(?<![a-z]){re.escape(h)}(?![a-z])", text_folded):
+        elif re.search(rf"(?<![a-z/]){re.escape(h)}(?![a-z/])", text_folded):
             return True
     return False
 

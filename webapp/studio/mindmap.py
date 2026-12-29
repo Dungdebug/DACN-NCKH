@@ -211,8 +211,36 @@ def _mmr_select_concepts(
     return [dedup[i] for i in chosen]
 
 
+_TRAILING_DOC_META_RE = re.compile(
+    r"\s+\((?:v\d+(?:\.\d+)*|ver\s*\d+|\d+(?:\.\d+)?\s*(?:trang|pages?|p\.|chunks?|kb|mb|gb|bytes?)|upload(?:ed)?|local|sample|demo|mẫu|bản\s*\d+|copy\s*\d*)[^)]*\)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _clean_doc_name(raw_name: str) -> str:
+    name = (raw_name or "").strip()
+    if not name:
+        return ""
+    cleaned = _TRAILING_DOC_META_RE.sub("", name).strip()
+    if cleaned == name:
+        m = re.match(r"^(.+\.[a-z0-9]{1,5})\s+\([^)]+\)\s*$", name, flags=re.IGNORECASE)
+        if m and m.group(1).strip():
+            cleaned = m.group(1).strip()
+    return cleaned or name
+
+
 def _escape_mermaid(label: str) -> str:
-    return (label or "").replace('"', "'").replace("[", "(").replace("]", ")").replace("\n", " ")
+    return (
+        (label or "")
+        .replace('"', "'")
+        .replace("[", "(")
+        .replace("]", ")")
+        .replace("|", "/")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\r", " ")
+        .replace("\n", " ")
+    )
 
 
 def build_document_mindmap(
@@ -238,7 +266,7 @@ def build_document_mindmap(
     if doc_rec is None:
         raise KeyError(f"Document not found: {doc_id}")
 
-    doc_name_clean = doc_rec.name.split(" (")[0]
+    doc_name_clean = _clean_doc_name(doc_rec.name) or doc_id
     doc_chunks = [c for c in engine.chunks if c.doc_id == doc_id and not getattr(c, "is_boilerplate", False)]
     if not doc_chunks:
         doc_chunks = [c for c in engine.chunks if c.doc_id == doc_id]
@@ -285,7 +313,7 @@ def build_document_mindmap(
             sec_title = (ch.section or "Nội dung chính").strip()
             sec_uid = (getattr(ch, "section_uid", "") or "").strip() or f"{doc_id}::{sec_title}"
             sec_path_str = (getattr(ch, "section_path", "") or "").strip()
-            parts = [p.strip() for p in sec_path_str.split(">") if p.strip()] if sec_path_str else []
+            parts = [p.strip() for p in sec_path_str.split(" > ") if p.strip()] if sec_path_str else []
             # Drop leading document title if it matches doc_name or H1 doc root
             if len(parts) >= 2 and _strip_accents(parts[0].lower()) == _strip_accents(doc_name_clean.lower()):
                 parts = parts[1:]
@@ -1065,7 +1093,7 @@ def build_conversational_mindmap(
         scored_docs: List[Tuple[int, str]] = []
         for did in valid_ids:
             d_rec = engine.documents[did]
-            d_stem = re.sub(r"\.[a-z0-9]{1,5}$", "", d_rec.name.split(" (")[0].strip(), flags=re.IGNORECASE)
+            d_stem = re.sub(r"\.[a-z0-9]{1,5}$", "", _clean_doc_name(d_rec.name), flags=re.IGNORECASE)
             d_norm = _strip_accents(d_stem.lower())
             if len(d_norm) >= 4 and d_norm in q_norm:
                 scored_docs.append((10, did))
@@ -1097,7 +1125,7 @@ def build_conversational_mindmap(
             {
                 "index": len(citations) + 1,
                 "doc_id": ch.doc_id,
-                "doc_name": (d_rec.name.split(" (")[0] if d_rec else ch.doc_id),
+                "doc_name": (_clean_doc_name(d_rec.name) if d_rec else ch.doc_id),
                 "document_version": int(getattr(d_rec, "version", 1) or 1) if d_rec else 1,
                 "chunk_id": ch.chunk_id,
                 "section": ch.section,
