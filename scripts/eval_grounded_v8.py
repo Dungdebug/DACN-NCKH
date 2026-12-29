@@ -34,12 +34,137 @@ if sys.platform == "win32":
     except Exception:
         pass
 
+import re
 from webapp.cms_memory import QueryUnderstanding
 from webapp.rag_engine import DocumentRAGEngine
 from webapp.rag_eval import _binary_answer, _compute_fact_recall
+from webapp.reasoning.evidence_fusion import fold_vi
 
 
 BENCH_PATH = ROOT / "tests" / "benchmarks" / "grounded_v8_benchmark.json"
+
+_CMP_QUERY_RE = re.compile(
+    r"(?:\b(?:giua|between)\b.*\b(?:va|and)\b|\b(?:or)\b.*\?$|"
+    r"\b(?:cao hon|thap hon|lon hon|nho hon|nhieu hon|it hon|nhanh hon|lau hon|sau hon|som hon|muon hon|"
+    r"higher|lower|larger|smaller|more|less|faster|slower|deeper|longer|shorter|stricter|better|older|younger)\b)",
+    re.IGNORECASE,
+)
+_CMP_SEP_RE = re.compile(
+    r"\s+(?:vs\.?|versus|cao\s+hơn|thấp\s+hơn|lớn\s+hơn|nhỏ\s+hơn|nhiều\s+hơn|ít\s+hơn|nhanh\s+hơn|sớm\s+hơn|lâu\s+hơn|sâu\s+hơn|so\s+với|compared\s+to|over|beats?)\s+|,\s*còn\s+",
+    re.IGNORECASE,
+)
+
+
+def _is_comparative_item(it: Dict[str, Any]) -> bool:
+    """Identifies non-binary comparative questions expecting `[winner, val_win, val_other]`."""
+    if it.get("should_refuse") or it.get("binary_gold"):
+        return False
+    req_facts = it.get("required_facts") or []
+    if len(req_facts) < 3:
+        return False
+    qf = fold_vi(str(it.get("query") or ""))
+    return bool(_CMP_QUERY_RE.search(qf))
+
+
+def _check_comparative_decision_line(decision_line: str, req_facts: List[str], comparison_winner: str = "") -> bool:
+    """
+    Strict anti-swap & anti-wrong-winner verifier for comparative answers:
+      1. Requires an explicit comparative decision line (never passes neutral raw dumps/tables).
+      2. Requires `winner = req_facts[0]` in the WINNER slot (left of separator) — catches unformatted wrong winners!
+      3. Requires `val_win = req_facts[1]` in the winner slot and NOT `val_other = req_facts[2]`,
+         and `val_other` in the loser slot and NOT `val_win` — catches swapped values 100%!
+    """
+    raw = (decision_line or "").strip()
+    if not raw or raw.startswith("|") or raw.startswith("###"):
+        return False
+    clean = re.sub(r"[*`]+", "", raw).strip()
+    winner, val_win, val_other = str(req_facts[0]), str(req_facts[1]), str(req_facts[2])
+
+    if comparison_winner and _compute_fact_recall(comparison_winner, [winner], False)[0] < 0.5:
+        return False
+
+    m_sep = _CMP_SEP_RE.search(clean)
+    if not m_sep:
+        return False
+    left_slot = clean[: m_sep.start()].strip()
+    right_slot = clean[m_sep.end() :].strip()
+    if not left_slot or not right_slot:
+        return False
+
+    win_in_left = _compute_fact_recall(left_slot, [winner], False)[0] >= 0.5
+    val_win_in_left = _compute_fact_recall(left_slot, [val_win], False)[0] >= 0.5
+    val_other_in_right = _compute_fact_recall(right_slot, [val_other], False)[0] >= 0.5
+    same_val = fold_vi(val_win) == fold_vi(val_other)
+    swapped_left = (not same_val) and (_compute_fact_recall(left_slot, [val_other], False)[0] >= 0.5)
+    swapped_right = (not same_val) and (_compute_fact_recall(right_slot, [val_win], False)[0] >= 0.5)
+    return bool(win_in_left and val_win_in_left and val_other_in_right and not swapped_left and not swapped_right)
+
+
+def score_grounded_v8_item(
+    it: Dict[str, Any],
+    ans: str,
+    lead_ans: str,
+    cited_docs: set,
+    pred_refused: bool,
+    comparison_winner: str = "",
+) -> Dict[str, Any]:
+    """Pure hardened P0 scorer (unit-tested against swapped values & unformatted wrong winners)."""
+    should_refuse = bool(it.get("should_refuse"))
+    gold_docs = set(it.get("gold_doc_ids") or [])
+    doc_ok = True if not gold_docs else gold_docs.issubset(cited_docs)
+
+    passed = False
+    bin_ok = None
+    bin_decided = False
+    fr = None
+    lead_ok = None
+
+    if should_refuse:
+        passed = bool(pred_refused)
+    else:
+        req_facts = it.get("required_facts") or []
+        if pred_refused:
+            passed = False
+            fr = 0.0
+            if it.get("binary_gold"):
+                bin_ok = False
+        else:
+            if req_facts:
+                fr, _, _ = _compute_fact_recall(ans, req_facts, False)
+            facts_complete = (fr is None or fr >= 0.999)
+            if it.get("binary_gold"):
+                dec = _binary_answer(ans)
+                gold_bool = str(it["binary_gold"]).strip().lower() in ("yes", "true", "có")
+                bin_decided = dec is not None
+                bin_ok = (dec is not None and bool(dec) == gold_bool)
+                lead_ok = True
+                if lead_ans and req_facts:
+                    if " vs " in lead_ans or ", còn " in lead_ans:
+                        l_hits_b = sum(1 for rf in req_facts if _compute_fact_recall(lead_ans, [rf], False)[0] >= 0.5)
+                        lead_ok = l_hits_b >= min(2, len(req_facts))
+                passed = bool(bin_ok and doc_ok and facts_complete and lead_ok)
+            elif _is_comparative_item(it):
+                # MANDATORY comparative verdict check: `lead_ok` is NEVER None on comparative questions!
+                first_line = (ans or "").strip().splitlines()[0] if (ans or "").strip() else ""
+                decision_line = lead_ans or first_line
+                lead_ok = _check_comparative_decision_line(decision_line, req_facts, comparison_winner=comparison_winner)
+                passed = bool(facts_complete and doc_ok and lead_ok)
+            else:
+                passed = bool(facts_complete and doc_ok)
+                if lead_ans and req_facts:
+                    l_hits = sum(1 for rf in req_facts if _compute_fact_recall(lead_ans, [rf], False)[0] >= 0.5)
+                    lead_ok = l_hits >= 1
+                    if not lead_ok:
+                        passed = False
+
+    return {
+        "passed": passed,
+        "doc_ok": doc_ok,
+        "bin_ok": bin_ok,
+        "bin_decided": bin_decided,
+        "fact_recall": fr,
+        "lead_ok": lead_ok,
+    }
 
 
 def _paired_bootstrap_ci(
@@ -286,55 +411,37 @@ def _run_variant(
                 h7_att += 1
 
             should_refuse = bool(it["should_refuse"])
-            gold_docs = set(it.get("gold_doc_ids") or [])
             cited_docs = {c.get("doc_id") for c in cits if c.get("doc_id")}
-            doc_ok = True if not gold_docs else bool(gold_docs & cited_docs)
-
-            passed = False
-            bin_ok = None
-            fr = None
-            lead_ok = None
+            sc = score_grounded_v8_item(
+                it,
+                ans=ans,
+                lead_ans=lead_ans,
+                cited_docs=cited_docs,
+                pred_refused=pred_refused,
+                comparison_winner=str(v7t.get("comparison_winner") or ""),
+            )
+            passed = bool(sc["passed"])
+            doc_ok = bool(sc["doc_ok"])
+            bin_ok = sc["bin_ok"]
+            fr = sc["fact_recall"]
+            lead_ok = sc["lead_ok"]
 
             if should_refuse:
                 if pred_refused:
-                    passed = True
                     ref_tp += 1
                 else:
-                    passed = False
                     ref_fn += 1
             else:
-                req_facts = it.get("required_facts") or []
                 if pred_refused:
                     ref_fp += 1
-                    passed = False
-                    fr = 0.0
-                    full_fact_recalls.append(0.0)
-                    if it.get("binary_gold"):
-                        bin_total += 1
-                        bin_ok = False
-                else:
-                    if req_facts:
-                        fr, _, _ = _compute_fact_recall(ans, req_facts, False)
-                        full_fact_recalls.append(fr)
-                    if it.get("binary_gold"):
-                        bin_total += 1
-                        dec = _binary_answer(ans)
-                        gold_bool = str(it["binary_gold"]).strip().lower() in ("yes", "true", "có")
-                        if dec is not None:
-                            bin_decided += 1
-                        bin_ok = (dec is not None and bool(dec) == gold_bool)
-                        if bin_ok:
-                            bin_correct += 1
-                        passed = bool(bin_ok and doc_ok)
-                    else:
-                        # STRICT v8: require 100% of required_facts AND valid doc binding AND no wrong lead!
-                        facts_complete = (fr is None or fr >= 0.999)
-                        passed = bool(facts_complete and doc_ok)
-                        if lead_ans and req_facts:
-                            l_hits = sum(1 for rf in req_facts if _compute_fact_recall(lead_ans, [rf], False)[0] >= 0.5)
-                            lead_ok = l_hits >= 1
-                            if not lead_ok:
-                                passed = False
+                if fr is not None:
+                    full_fact_recalls.append(fr)
+                if it.get("binary_gold"):
+                    bin_total += 1
+                    if sc["bin_decided"]:
+                        bin_decided += 1
+                    if bin_ok:
+                        bin_correct += 1
 
             bkt = it["bucket"]
             bs = bucket_stats.setdefault(bkt, {"pass": 0, "total": 0})
@@ -476,8 +583,46 @@ def main() -> int:
                 "USE_V7_RELATION_EXECUTOR": "1",
             },
         ),
+        "wo_h7a": (
+            "Ablation: w/o Head 7A MaxSim Rerank (Downstream Heads ON)",
+            "struct_hope",
+            {
+                "USE_HEAD1_CONTRASTIVE": "1",
+                "USE_HEAD2_STRUCTURE": "1",
+                "USE_HEAD3_RERANK_REFUSAL": "1",
+                "USE_HEAD4_DOC_ROUTER": "1",
+                "USE_HEAD5_SPAN": "1",
+                "USE_HEAD6_POLARITY": "1",
+                "USE_HEAD7_TOKEN_INTERACTION": "1",
+                "USE_HEAD7A_MAXSIM": "0",
+                "USE_HEAD3_V4": "1",
+                "USE_HEAD5_V2": "1",
+                "USE_HEAD6_V6": "1",
+                "USE_V7_EVIDENCE_FUSION": "1",
+                "USE_V7_RELATION_EXECUTOR": "1",
+            },
+        ),
+        "wo_h3v4": (
+            "Ablation: w/o Head 3 v4 (6-Signal Sufficiency ONLY)",
+            "struct_hope",
+            {
+                "USE_HEAD1_CONTRASTIVE": "1",
+                "USE_HEAD2_STRUCTURE": "1",
+                "USE_HEAD3_RERANK_REFUSAL": "1",
+                "USE_HEAD4_DOC_ROUTER": "1",
+                "USE_HEAD5_SPAN": "1",
+                "USE_HEAD6_POLARITY": "1",
+                "USE_HEAD7_TOKEN_INTERACTION": "1",
+                "USE_HEAD7A_MAXSIM": "1",
+                "USE_HEAD3_V4": "0",
+                "USE_HEAD5_V2": "1",
+                "USE_HEAD6_V6": "1",
+                "USE_V7_EVIDENCE_FUSION": "1",
+                "USE_V7_RELATION_EXECUTOR": "1",
+            },
+        ),
         "wo_h7": (
-            "Ablation: w/o Head 7 (MaxSim + Cross-Attn)",
+            "Ablation: w/o Entire v8/v9 Suite (H7A+H3v4+H5v2+H6v6)",
             "struct_hope",
             {
                 "USE_HEAD1_CONTRASTIVE": "1",

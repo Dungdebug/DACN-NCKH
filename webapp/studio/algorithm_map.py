@@ -254,23 +254,23 @@ def build_algorithm_lineage_payload(workspace_root: Path) -> Dict[str, Any]:
             "metric_badge": "5 Công cụ Studio • 100% Zero-LLM",
         },
         {
-            "layer": "7. Tương tác Token & Suy luận AI v8.0 (Head 7 + FactGraph + 2-Hop)",
+            "layer": "7. Tương tác Token & Bộ Não Mở Khóa AI v9.0 (Unfrozen Top-3 + Head 7 + True Biaffine)",
             "provenance_tag": "group_neural",
-            "provenance_label": "Nhóm tự thiết kế & huấn luyện GPU (v8.0)",
+            "provenance_label": "Nhóm tự thiết kế & huấn luyện GPU (v9.0)",
             "baseline_algorithms": [
-                "Chấm điểm 1 vector gộp 384-d (mất tín hiệu cấp từ khóa/thực thể & đảo ngữ phủ định)",
-                "Không có đồ thị sự kiện (FactGraph), không tự suy luận bắc cầu đa bước hay nhớ ngữ cảnh 3 lượt",
+                "Backbone 15.16M đóng băng hoàn toàn ở Causal LM (mất ngữ cảnh 2 chiều & đồng nghĩa)",
+                "Chấm điểm 1 vector gộp 384-d, không có đồ thị sự kiện hay bắc cầu đa bước",
             ],
             "group_improvements": [
-                "Head 7A (Salience MaxSim) + Head 7B (Bidirectional Q↔P Cross-Attention, 1.04M params) trên token ẩn FP16",
-                "Head 3 v4 (6-Signal Sufficiency Gate), Head 5 v2 (Cross-Attn Start/End + BIO Multi-Span & Null-Span), Head 6 v6 (Atomic Clause NLI)",
-                "FactGraphIndex (kiểm chứng mã/phiên bản/đơn vị + bảng so sánh Δ) + Iterative 2-Hop Bridge + ContextResolver v2 (3 lượt)",
+                "Mở khóa 3 tầng cuối Struct-HOPE (blocks[3..5]+ln_f, ~5.9M params) bằng In-Batch Token MaxSim InfoNCE + nhất quán tiếng Việt không dấu",
+                "Head 7A (Salience MaxSim) + Head 7B (Cross-Attention 2 chiều) + Head 3 v4 cân bằng 1:1.5 có hiệu chỉnh nhiệt độ & nhãn p_bridge thật",
+                "Head 5 v9 True Biaffine Span Matrix (h_s^T U h_e) + Head 6 v6 Clause NLI + Attribute-Bound FactGraph (quy đổi SI) + Iterative 2-Hop",
             ],
             "why_better": (
-                "Loại bỏ nút cổ chai mean-pooling 384-d: bắt lệch thực thể/năm/thuộc tính ở cấp token, "
-                "tách mệnh đề phủ định chính xác, trích đa đoạn ngắn gọn và bắc cầu thực thể tự động trong tài liệu."
+                "Vừa cập nhật trực tiếp không gian biểu diễn của lõi 15.16M cho đồng nghĩa Việt–Anh, vừa chấm khớp cặp (đầu, cuối) bằng ma trận Biaffine thật "
+                "và ràng buộc chặt thuộc tính–đơn vị SI khi suy luận định lượng."
             ),
-            "metric_badge": "Head 7A/7B + H3v4/H5v2/H6v6 • 1.04M params",
+            "metric_badge": "Unfrozen Top-3 (~5.9M) + True Biaffine + H7/H3v4/H6v6",
         },
     ]
 
@@ -390,9 +390,9 @@ def build_algorithm_lineage_payload(workspace_root: Path) -> Dict[str, Any]:
             },
             {
                 "id": "N9",
-                "name": "Head 5 v1/v2 — Cross-Attn Start/End + BIO Multi-Span & Null-Span Pointer",
-                "provenance": "Neural tự huấn luyện GPU (v8.0)",
-                "role": "Trích xuất trực tiếp 1 hoặc nhiều span đáp án nguyên văn kèm cổng Null-Span tự biết im lặng khi thiếu căn cứ.",
+                "name": "Head 5 v9 — True Biaffine Span Matrix + BIO Multi-Span & Null-Span Pointer",
+                "provenance": "Neural tự huấn luyện GPU (v9.0)",
+                "role": "Ma trận Biaffine thật (h_s^T U h_e + s_i + e_j) chấm đồng thời cặp biên (đầu, cuối) đáp án kèm cổng Null-Span tự biết im lặng.",
                 "source_file": "src/unified_encoder/token_interaction.py",
             },
             {

@@ -318,6 +318,7 @@ class TokenInteractionRuntime:
                     sp_out["end_logits"][i].cpu(),
                     sp_out["bio_logits"][i].cpu(),
                     float(sp_out["null_logit"][i].item()),
+                    span_matrix=sp_out["span_matrix"][i].cpu() if "span_matrix" in sp_out else None,
                 )
             if run_nli and nli_probs is not None:
                 pv = nli_probs[i]

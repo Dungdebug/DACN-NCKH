@@ -448,6 +448,17 @@ def build_document_mindmap(
     for idx, e in enumerate(section_entries):
         uid_to_node_id[e["sec_uid"]] = f"sec::{idx}"
 
+    # Step 3b: Build grounded FactGraphIndex for this document (100% traceable doc_id/chunk_id/sentence_id)
+    facts_by_chunk: Dict[str, List[Any]] = {}
+    try:
+        from webapp.reasoning.fact_graph import FactGraphIndex
+
+        fg_doc = FactGraphIndex.build_from_chunks(doc_chunks, {doc_id: doc_name_clean})
+        for ft in fg_doc.facts:
+            facts_by_chunk.setdefault(ft.chunk_id, []).append(ft)
+    except Exception:
+        facts_by_chunk = {}
+
     level_stack: Dict[int, str] = {0: root_id}
     sec_node_ids: List[str] = []
     for idx, e in enumerate(section_entries):
@@ -523,8 +534,103 @@ def build_document_mindmap(
         )
         edges.append({"source": parent_nid, "target": nid, "kind": "hierarchy", "weight": 1.0})
 
-        # Add diversified concept leaf nodes if within max_depth
-        if max_concepts_per_section > 0 and lvl < max_depth:
+        # Add grounded FactGraph numeric/entity leaf nodes (100% traceable to doc_id/chunk_id/sentence_id)
+        sec_facts: List[Any] = []
+        seen_fkeys: Set[Tuple[str, str]] = set()
+        for cid_ch in e.get("chunk_ids") or []:
+            for ft in facts_by_chunk.get(cid_ch) or []:
+                fk = (ft.subject_norm, ft.value_surface.lower())
+                if fk in seen_fkeys:
+                    continue
+                seen_fkeys.add(fk)
+                sec_facts.append(ft)
+
+        added_fact_nodes = 0
+        if sec_facts and lvl < max_depth:
+            # Group by subject entity when >=2 distinct named entities share a section (natural 3-4 level hierarchy)
+            by_subj: Dict[str, List[Any]] = {}
+            for ft in sec_facts[:10]:
+                s_lbl = _short_label(ft.subject, 34)
+                by_subj.setdefault(s_lbl, []).append(ft)
+            multi_entity_sec = len(by_subj) >= 2 and (lvl + 2) <= max_depth
+            if multi_entity_sec:
+                for e_i, (subj_lbl, fts) in enumerate(list(by_subj.items())[:4]):
+                    ent_nid = f"entity::{idx}_{e_i}"
+                    first_ft = fts[0]
+                    nodes.append(
+                        {
+                            "id": ent_nid,
+                            "parent_id": nid,
+                            "label": subj_lbl,
+                            "full_label": first_ft.subject,
+                            "level": lvl + 1,
+                            "type": "concept",
+                            "doc_id": doc_id,
+                            "doc_name": doc_name_clean,
+                            "section_uid": e["sec_uid"],
+                            "chunk_id": first_ft.chunk_id,
+                            "sentence_id": first_ft.sentence_id,
+                            "page_start": e["page_start"],
+                            "summary": _short_label(first_ft.sentence_text, 160),
+                            "kpis": [f.value_surface for f in fts[:3]],
+                        }
+                    )
+                    edges.append({"source": nid, "target": ent_nid, "kind": "concept", "weight": 0.92})
+                    for f_i, ft in enumerate(fts[:3]):
+                        fnid = f"fact::{idx}_{e_i}_{f_i}"
+                        flbl = _short_label(f"{ft.value_surface}", 36)
+                        nodes.append(
+                            {
+                                "id": fnid,
+                                "parent_id": ent_nid,
+                                "label": flbl,
+                                "full_label": f"{ft.subject}: {ft.value_surface}",
+                                "level": lvl + 2,
+                                "type": "fact",
+                                "doc_id": ft.doc_id,
+                                "doc_name": doc_name_clean,
+                                "section_uid": e["sec_uid"],
+                                "chunk_id": ft.chunk_id,
+                                "sentence_id": ft.sentence_id,
+                                "page_start": e["page_start"],
+                                "summary": _short_label(ft.sentence_text, 180),
+                                "dimension": ft.dimension,
+                                "value_surface": ft.value_surface,
+                                "kpis": [ft.value_surface],
+                            }
+                        )
+                        edges.append({"source": ent_nid, "target": fnid, "kind": "fact", "weight": 0.9})
+                        added_fact_nodes += 1
+            else:
+                for f_i, ft in enumerate(sec_facts[:4]):
+                    fnid = f"fact::{idx}_{f_i}"
+                    flbl = _short_label(f"{ft.subject}: {ft.value_surface}", 42)
+                    nodes.append(
+                        {
+                            "id": fnid,
+                            "parent_id": nid,
+                            "label": flbl,
+                            "full_label": f"{ft.subject}: {ft.value_surface}",
+                            "level": lvl + 1,
+                            "type": "fact",
+                            "doc_id": ft.doc_id,
+                            "doc_name": doc_name_clean,
+                            "section_uid": e["sec_uid"],
+                            "chunk_id": ft.chunk_id,
+                            "sentence_id": ft.sentence_id,
+                            "page_start": e["page_start"],
+                            "summary": _short_label(ft.sentence_text, 180),
+                            "dimension": ft.dimension,
+                            "value_surface": ft.value_surface,
+                            "kpis": [ft.value_surface],
+                        }
+                    )
+                    edges.append({"source": nid, "target": fnid, "kind": "fact", "weight": 0.9})
+                    added_fact_nodes += 1
+
+        # Add diversified concept leaf nodes if within max_depth (only fill remaining budget when facts are sparse)
+        rem_concepts = max(0, max_concepts_per_section - (1 if added_fact_nodes >= 2 else 0))
+        if rem_concepts > 0 and lvl < max_depth:
             cand_concepts: List[str] = []
             if span_badge:
                 cand_concepts.append(span_badge)
@@ -538,7 +644,7 @@ def build_document_mindmap(
             selected_concepts = _mmr_select_concepts(
                 cand_concepts,
                 runtime if use_head1_links else None,
-                k=max_concepts_per_section,
+                k=rem_concepts,
             )
             for c_i, concept in enumerate(selected_concepts):
                 cid = f"concept::{idx}_{c_i}"
@@ -750,7 +856,7 @@ def build_multidoc_mindmap(
     engine: Any,
     doc_ids: Sequence[str],
     focus_topic: str = "",
-    max_depth: int = 3,
+    max_depth: int = 4,
     max_sections_per_doc: int = 7,
     max_concepts_per_section: int = 2,
     cross_link_threshold: float = 0.70,
@@ -807,7 +913,7 @@ def build_multidoc_mindmap(
         sub = build_document_mindmap(
             engine,
             doc_id=did,
-            max_depth=min(max_depth, 3),
+            max_depth=min(max_depth, 4),
             max_sections=max_sections_per_doc,
             max_concepts_per_section=max_concepts_per_section,
             use_head1_links=False,
@@ -838,7 +944,7 @@ def build_multidoc_mindmap(
                 {
                     "source": new_parent,
                     "target": new_id,
-                    "kind": "concept" if new_node.get("type") == "concept" else "hierarchy",
+                    "kind": "fact" if new_node.get("type") == "fact" else ("concept" if new_node.get("type") == "concept" else "hierarchy"),
                     "weight": 1.0,
                 }
             )

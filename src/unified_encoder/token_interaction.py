@@ -286,12 +286,15 @@ class EvidenceSufficiencyHeadV4(nn.Module):
 
 class MultiSpanPointerHeadV2(nn.Module):
     """
-    Head 5 v2: Query-Conditioned Biaffine Start/End Pointer + Null-Span Abstention + BIO Multi-Span Tagger.
-    Eliminates causal blindness via `P_cross` + 1-layer BiGRU and extracts 1..N exact spans cleanly.
+    Head 5 v2/v9: Query-Conditioned True Biaffine Start/End Span Matrix + Null-Span Abstention + BIO Multi-Span Tagger.
+    Eliminates causal blindness via `P_cross` + 1-layer BiGRU and scores joint `(start, end)` span pairs
+    explicitly via `h_start^T U h_end + s_i + e_j` (`use_biaffine=True`).
     """
 
-    def __init__(self, d_model: int = 128, dropout: float = 0.25):
+    def __init__(self, d_model: int = 128, dropout: float = 0.25, use_biaffine: bool = False, biaffine_dim: int = 64):
         super().__init__()
+        self.use_biaffine = bool(use_biaffine)
+        self.biaffine_dim = int(biaffine_dim)
         self.q_pool = nn.Linear(d_model, 1)
         self.in_fuse = nn.Sequential(
             nn.Linear(d_model * 3, d_model),
@@ -310,6 +313,11 @@ class MultiSpanPointerHeadV2(nn.Module):
         self.drop = nn.Dropout(dropout)
         self.start_head = nn.Linear(d_model, 1)
         self.end_head = nn.Linear(d_model, 1)
+        if self.use_biaffine:
+            self.start_proj = nn.Sequential(nn.Linear(d_model, biaffine_dim), nn.GELU(), nn.Dropout(dropout * 0.5))
+            self.end_proj = nn.Sequential(nn.Linear(d_model, biaffine_dim), nn.GELU(), nn.Dropout(dropout * 0.5))
+            self.biaffine_u = nn.Parameter(torch.empty(biaffine_dim, biaffine_dim))
+            nn.init.xavier_uniform_(self.biaffine_u)
         self.bio_head = nn.Linear(d_model, 3)  # O / B-ANS / I-ANS
         self.null_head = nn.Sequential(
             nn.Linear(d_model * 2 + MAXSIM_STAT_DIM, 64),
@@ -346,12 +354,24 @@ class MultiSpanPointerHeadV2(nn.Module):
 
         p_mean = (h * p_mask.unsqueeze(-1).to(h.dtype)).sum(dim=1) / p_mask.sum(dim=1, keepdim=True).clamp(min=1.0)
         null_logit = self.null_head(torch.cat([qp, p_mean, maxsim_stats], dim=-1)).squeeze(-1)  # [B]
-        return {
+        out: Dict[str, torch.Tensor] = {
             "start_logits": start_logits,
             "end_logits": end_logits,
             "bio_logits": bio_logits,
             "null_logit": null_logit,
         }
+        if self.use_biaffine:
+            hs = self.start_proj(h)  # [B, L, d_b]
+            he = self.end_proj(h)    # [B, L, d_b]
+            bi = torch.einsum("bid,de,bje->bij", hs, self.biaffine_u, he) / math.sqrt(float(self.biaffine_dim))
+            span_mat = (bi + start_logits.unsqueeze(2) + end_logits.unsqueeze(1)) / t_scale
+            L = h.shape[1]
+            idx = torch.arange(L, device=h.device)
+            tri_ok = (idx.unsqueeze(0) >= idx.unsqueeze(1)) & ((idx.unsqueeze(0) - idx.unsqueeze(1)) < 24)
+            valid_pair = p_valid.unsqueeze(2) & p_valid.unsqueeze(1) & tri_ok.unsqueeze(0)
+            span_mat = span_mat.masked_fill(~valid_pair, -1e4)
+            out["span_matrix"] = span_mat
+        return out
 
 
 class ClauseEntailmentHeadV6(nn.Module):
@@ -426,6 +446,8 @@ class TokenInteractionSuite(nn.Module):
         lex_dim: int = 4,
         pol_feat_dim: int = 12,
         dropout: float = 0.18,
+        use_biaffine: bool = False,
+        biaffine_dim: int = 64,
     ):
         super().__init__()
         self.config: Dict[str, Any] = {
@@ -437,6 +459,8 @@ class TokenInteractionSuite(nn.Module):
             "lex_dim": int(lex_dim),
             "pol_feat_dim": int(pol_feat_dim),
             "dropout": float(dropout),
+            "use_biaffine": bool(use_biaffine),
+            "biaffine_dim": int(biaffine_dim),
         }
         self.adapter = BiContextualAdapter(embed_dim=embed_dim, d_model=d_model, n_heads=n_heads, ff_dim=d_model * 2, dropout=dropout)
         self.maxsim = SalienceMaxSimHead(d_model=d_model, proj_dim=maxsim_dim)
@@ -444,7 +468,9 @@ class TokenInteractionSuite(nn.Module):
             d_model=d_model, n_layers=cross_layers, n_heads=n_heads, ff_dim=d_model * 2, dropout=dropout
         )
         self.sufficiency_head = EvidenceSufficiencyHeadV4(d_model=d_model, lex_dim=lex_dim, dropout=dropout)
-        self.multispan_head = MultiSpanPointerHeadV2(d_model=d_model, dropout=min(0.30, dropout + 0.07))
+        self.multispan_head = MultiSpanPointerHeadV2(
+            d_model=d_model, dropout=min(0.30, dropout + 0.07), use_biaffine=use_biaffine, biaffine_dim=biaffine_dim
+        )
         self.clause_nli_head = ClauseEntailmentHeadV6(d_model=d_model, pol_feat_dim=pol_feat_dim, dropout=min(0.30, dropout + 0.07))
 
     def encode_bi_tokens(self, hidden: torch.Tensor, mask: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -513,38 +539,58 @@ def decode_multispan_from_outputs(
     bio_logits: torch.Tensor,
     null_logit: float,
     *,
+    span_matrix: Optional[torch.Tensor] = None,
     max_span_tokens: int = 20,
     max_spans: int = 3,
     null_threshold: float = 0.65,
 ) -> Dict[str, Any]:
     """
-    Decodes primary span (Biaffine Pointer) + multi-span set (BIO tagger) with exact Unicode offsets
-    and calibrated Null-Span abstention probability.
+    Decodes primary span (True Biaffine Span Matrix when present, else factorized Start/End Pointer)
+    + multi-span set (BIO tagger) with exact Unicode offsets and calibrated Null-Span abstention.
     """
     null_prob = float(torch.sigmoid(torch.tensor(float(null_logit))).item())
     n_tok = min(len(char_spans), int(start_logits.shape[0]))
     if n_tok <= 0 or not text:
         return {"abstained": True, "null_prob": round(null_prob, 4), "primary": None, "spans": []}
 
-    s_probs = torch.softmax(start_logits[:n_tok], dim=-1)
-    e_probs = torch.softmax(end_logits[:n_tok], dim=-1)
-
-    # 1. Best valid pointer span
+    # 1. Best valid pointer span (True Joint Biaffine Matrix when available!)
     best_sc = -1.0
     best_ij = (0, 0)
-    for i in range(n_tok):
-        cs_i = char_spans[i]
-        if cs_i[1] <= cs_i[0]:
-            continue
-        sp = float(s_probs[i].item())
-        for j in range(i, min(n_tok, i + max_span_tokens)):
-            cs_j = char_spans[j]
-            if cs_j[1] <= cs_j[0]:
+    if span_matrix is not None:
+        sub_m = span_matrix[:n_tok, :n_tok].detach().float().cpu()
+        flat_probs = torch.softmax(sub_m.reshape(-1), dim=0).reshape(n_tok, n_tok)
+        for i in range(n_tok):
+            cs_i = char_spans[i]
+            if cs_i[1] <= cs_i[0]:
                 continue
-            sc = sp * float(e_probs[j].item())
-            if sc > best_sc:
-                best_sc = sc
-                best_ij = (i, j)
+            for j in range(i, min(n_tok, i + max_span_tokens)):
+                cs_j = char_spans[j]
+                if cs_j[1] <= cs_j[0]:
+                    continue
+                sc = float(flat_probs[i, j].item())
+                if sc > best_sc:
+                    best_sc = sc
+                    best_ij = (i, j)
+        primary_conf = best_sc
+        primary_tag = "head5_v9_biaffine"
+    else:
+        s_probs = torch.softmax(start_logits[:n_tok], dim=-1)
+        e_probs = torch.softmax(end_logits[:n_tok], dim=-1)
+        for i in range(n_tok):
+            cs_i = char_spans[i]
+            if cs_i[1] <= cs_i[0]:
+                continue
+            sp = float(s_probs[i].item())
+            for j in range(i, min(n_tok, i + max_span_tokens)):
+                cs_j = char_spans[j]
+                if cs_j[1] <= cs_j[0]:
+                    continue
+                sc = sp * float(e_probs[j].item())
+                if sc > best_sc:
+                    best_sc = sc
+                    best_ij = (i, j)
+        primary_conf = math.sqrt(max(0.0, best_sc))
+        primary_tag = "head5_v2_pointer"
 
     def _slice_span(i0: int, j0: int, conf_val: float, origin_sub: str) -> Optional[Dict[str, Any]]:
         c0 = max(0, min(len(text), int(char_spans[i0][0])))
@@ -568,7 +614,7 @@ def decode_multispan_from_outputs(
             "origin": origin_sub,
         }
 
-    primary = _slice_span(best_ij[0], best_ij[1], math.sqrt(max(0.0, best_sc)), "head5_v2_pointer")
+    primary = _slice_span(best_ij[0], best_ij[1], primary_conf, primary_tag)
 
     # 2. BIO Multi-Span extraction (e.g. "Intel N100" + "12 W", "42 MB" + "84.6%")
     bio_probs = torch.softmax(bio_logits[:n_tok], dim=-1)

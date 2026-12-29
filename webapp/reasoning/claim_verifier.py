@@ -50,9 +50,50 @@ class ClaimVerificationResult:
 
 _YEAR_RE = re.compile(r"\b((?:18|19|20)\d{2})\b")
 _NUM_UNIT_RE = re.compile(
-    r"(\d+(?:[.,]\d+)?)\s*(%|mb|gb|tb|ms|s|w|kw|mmhg|tín\s*chỉ|tin\s*chi|tỷ\s*đồng|ty\s*dong|triệu\s*đồng|trieu\s*dong|năm|nam|yêu\s*cầu|yeu\s*cau|million|parameters|điểm|diem)?",
+    r"(?<![A-Za-zÀ-ỹ0-9\-/])(\d[\d,]*(?:[.,]\d+)?)\s*"
+    r"(%|gCO2/kWh|Wh/kg|km/h|m/s|tín\s*chỉ|tin\s*chi|tỷ\s*đồng|ty\s*dong|triệu\s*đồng|trieu\s*dong|nghìn\s*đồng|nghin\s*dong|đồng|dong|"
+    r"yêu\s*cầu\s*mỗi\s*giây|yêu\s*cầu/giây|yêu\s*cầu|yeu\s*cau|chu\s*kỳ|chu\s*ky|(?:full\s+)?cycles|"
+    r"microseconds|minutes|phút|phut|seconds|giây|giay|hours|giờ|gio|days|ngày|ngay|years|năm|nam|"
+    r"meters|mét|met|degrees\s*C|độ\s*C|do\s*C|mmHg|Gbps|Mbps|mWh|MWh|GWh|kWh|kHz|mHz|MHz|mK|mW|kW|MW|GW|MB|GB|TB|ms|ns|kg|km|W|tấn|tan|million|parameters|điểm|diem)?(?![A-Za-zÀ-ỹ0-9\-])",
     re.IGNORECASE,
 )
+
+
+def _normalize_si_unit(unit_raw: str) -> str:
+    """Preserves case-sensitive SI milli- vs Mega- prefixes (`mW` = 1e-3 W vs `MW` = 1e6 W)."""
+    raw = re.sub(r"\s+", " ", (unit_raw or "").strip())
+    if raw == "mW":
+        return "milli_w"
+    if raw == "MW":
+        return "mega_w"
+    if raw == "mWh":
+        return "milli_wh"
+    if raw == "MWh":
+        return "mega_wh"
+    if raw == "mHz":
+        return "milli_hz"
+    if raw == "MHz":
+        return "mega_hz"
+    if raw == "mK":
+        return "mk"
+    return re.sub(r"\s+", " ", fold_vi(raw))
+
+
+_UNIT_SCALE_CANON: Dict[str, float] = {
+    "milli_w": 1e-3, "w": 1.0, "kw": 1e3, "mega_w": 1e6, "mw": 1e6, "gw": 1e9,
+    "milli_wh": 1e-6, "kwh": 1.0, "mega_wh": 1e3, "mwh": 1e3, "gwh": 1e6,
+    "kg": 1.0, "tấn": 1e3, "tan": 1e3,
+    "m/s": 1.0, "km/h": 1.0 / 3.6,
+    "meters": 1.0, "mét": 1.0, "met": 1.0, "km": 1e3,
+    "ns": 1e-9, "microseconds": 1e-6, "ms": 1e-3, "seconds": 1.0, "giây": 1.0, "giay": 1.0,
+    "minutes": 60.0, "phút": 60.0, "phut": 60.0, "hours": 3600.0, "giờ": 3600.0, "gio": 3600.0,
+    "days": 86400.0, "ngày": 86400.0, "ngay": 86400.0, "years": 31536000.0, "năm": 31536000.0, "nam": 31536000.0,
+    "mb": 1.0, "gb": 1024.0, "tb": 1048576.0,
+    "mbps": 1.0, "gbps": 1e3,
+    "khz": 1e3, "mhz": 1e6,
+    "đồng": 1.0, "dong": 1.0, "nghìn đồng": 1e3, "nghin dong": 1e3,
+    "triệu đồng": 1e6, "trieu dong": 1e6, "tỷ đồng": 1e9, "ty dong": 1e9,
+}
 _EN_NEG_RE = re.compile(
     r"\b(?:not|never|no\s+(?:flammable|liquid|external|cloud|manual|wired|third-party|commercial|paid|longer|need)|"
     r"free\s+of|without|cannot|can't|doesn't|don't|didn't|does\s+not|do\s+not|did\s+not|is\s+not|are\s+not|"
@@ -115,10 +156,18 @@ def _select_predicate_clause(query_pred_folded: str, sent_text: str) -> str:
 
 
 def _localized_sentences(entity: str, chain: Sequence[SentenceEvidence], pool: Sequence[SentenceEvidence]) -> List[SentenceEvidence]:
-    hits = [s for s in chain if entity_matches_sentence(entity, f"{s.section} {s.text}") >= 0.70]
-    if not hits:
-        hits = [s for s in pool if entity_matches_sentence(entity, f"{s.section} {s.text}") >= 0.70]
-    return hits[:2]
+    hits: List[SentenceEvidence] = []
+    seen_ids: set = set()
+    for src in (chain, pool):
+        for s in src:
+            if s.sentence_id in seen_ids:
+                continue
+            if entity_matches_sentence(entity, f"{s.section} {s.text}") >= 0.70:
+                hits.append(s)
+                seen_ids.add(s.sentence_id)
+                if len(hits) >= 4:
+                    return hits
+    return hits
 
 
 def _extract_primary_year(sent: str, role_cues: Sequence[str]) -> Optional[int]:
@@ -144,45 +193,110 @@ def _extract_primary_year(sent: str, role_cues: Sequence[str]) -> Optional[int]:
     return best_y
 
 
+def _unit_matches_hint(unit_f: str, hints: Sequence[str]) -> bool:
+    if not unit_f:
+        return False
+    for h in hints:
+        if h == "%" or "/" in h:
+            if unit_f == h or h in unit_f:
+                return True
+        elif re.fullmatch(re.escape(h), unit_f) or re.search(rf"(?<![a-z]){re.escape(h)}(?![a-z])", unit_f):
+            return True
+    return False
+
+
+_PCT_POS_LABELS = ("accuracy", "chinh xac", "precision", "recall", "f1", "efficiency", "hieu suat", "success", "pass rate", "ty le thanh cong")
+_PCT_NEG_LABELS = ("error rate", "error", "loss", "failure", "fail rate", "defect", "loi", "sai so", "hao phi", "false positive", "false negative")
+
+
 def _extract_typed_number(sent: str, query_folded: str) -> Optional[Tuple[float, str, str]]:
-    """Extracts the numeric value + unit most relevant to the comparison attribute in `query_folded`."""
-    want_unit_hints = []
-    for k, units in [
-        ("vram", ("mb", "gb")),
-        ("f1", ("%",)),
-        ("thong luong", ("yeu cau", "yêu cầu")),
-        ("tieu thu", ("w", "kw")),
-        ("tin chi", ("tin chi", "tín chỉ")),
-        ("thoi gian", ("nam", "năm")),
-        ("do tre", ("ms",)),
+    """
+    Extracts the numeric value + unit strictly bound to the queried measurement dimension AND local
+    attribute polarity (e.g., never selects `error rate %` when the query asks for `accuracy %`),
+    converted to canonical SI base scale (so 1 kW > 900 W and 1 W > 2 mW!).
+    """
+    want_unit_hints: List[str] = []
+    for triggers, units in [
+        (("latency", "do tre", "inference latency", "ngat mach", "phan hoi", "charges faster", "charge", "sac"), ("ms", "ns", "seconds", "giay", "minutes", "phut")),
+        (("accuracy", "f1", "efficiency", "hieu suat", "chinh xac", "percent", "ty le", "error rate", "sai so", "ti le loi"), ("%",)),
+        (("vram", "ram", "memory", "footprint", "bo nho"), ("mb", "gb", "tb")),
+        (("carbon", "gco2", "phat thai", "emission"), ("gco2/kwh",)),
+        (("energy density", "mat do nang luong", "wh/kg"), ("wh/kg",)),
+        (("power", "cong suat", "tieu thu", "watt", "electricity"), ("milli_w", "w", "kw", "mega_w", "mw", "gw")),
+        (("capacity", "dung luong", "kwh", "mwh"), ("milli_wh", "kwh", "mega_wh", "mwh", "gwh")),
+        (("speed", "van toc", "toc do", "km/h", "m/s"), ("km/h", "m/s")),
+        (("depth", "deeper", "do sau", "altitude", "do cao", "distance"), ("meters", "met", "km")),
+        (("lifting", "suc nang", "tai trong", "mass", "weight", "truc banh", "tai trong truc"), ("tan", "kg")),
+        (("thong luong", "throughput", "yeu cau"), ("yeu cau",)),
+        (("tin chi", "credits"), ("tin chi",)),
+        (("cycle", "cycles", "chu ky"), ("full cycles", "cycles", "chu ky")),
+        (("thoi gian", "duration", "years", "bao lau", "bay lien tuc"), ("nam", "years", "days", "ngay", "hours", "gio", "minutes", "phut", "seconds", "giay", "ms")),
+        (("cost", "price", "fee", "hoc phi", "han muc", "doanh thu", "loi nhuan", "trieu dong", "ty dong"), ("dong", "nghin dong", "trieu dong", "ty dong")),
     ]:
-        if k in query_folded:
+        if any(tr in query_folded for tr in triggers):
             want_unit_hints.extend(units)
+    want_unit_hints = list(dict.fromkeys(want_unit_hints))
+
+    q_wants_pos_pct = any(lbl in query_folded for lbl in _PCT_POS_LABELS)
+    q_wants_neg_pct = any(lbl in query_folded for lbl in _PCT_NEG_LABELS)
+    q_attr_toks = content_tokens(query_folded)
 
     candidates: List[Tuple[int, float, str, str]] = []
     for m in _NUM_UNIT_RE.finditer(sent):
-        raw_num = m.group(1).replace(",", ".")
+        raw_s = m.group(1).strip()
+        if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", raw_s):
+            raw_num = raw_s.replace(",", "")
+        else:
+            raw_num = raw_s.replace(",", ".")
         unit_raw = (m.group(2) or "").strip()
-        unit_f = fold_vi(unit_raw)
+        unit_f = _normalize_si_unit(unit_raw)
         try:
             val = float(raw_num)
         except ValueError:
             continue
-        # Ignore entity years (2024/2026) when comparing credits/metrics unless query asks about years
         if not unit_f and 1900 <= val <= 2100 and want_unit_hints:
             continue
-        prio = 0
-        if want_unit_hints and any(h in unit_f for h in want_unit_hints):
+        if want_unit_hints:
+            if not _unit_matches_hint(unit_f, want_unit_hints):
+                continue
             prio = 3
-        elif unit_f:
+        else:
+            if not unit_f:
+                continue  # Never compare bare unitless digits (like Tier IDs or section numbers!)
             prio = 1
-        candidates.append((prio, val, unit_raw, m.group(0).strip()))
+
+        # Nearest-label attribute binding: bind each `%` to its closest attribute label (prevents `15% error rate and 85% accuracy` confusion!)
+        win_start = max(0, m.start() - 48)
+        win_end = min(len(sent), m.end() + 48)
+        win_f = fold_vi(sent[win_start:win_end])
+        if unit_f == "%":
+            s_fold_full = fold_vi(sent)
+            m_mid = (m.start() + m.end()) // 2
+            pos_dists = [abs(k_m.start() - m_mid) for lbl in _PCT_POS_LABELS for k_m in re.finditer(re.escape(lbl), s_fold_full)]
+            neg_dists = [abs(k_m.start() - m_mid) for lbl in _PCT_NEG_LABELS for k_m in re.finditer(re.escape(lbl), s_fold_full)]
+            d_pos = min(pos_dists) if pos_dists else 10**6
+            d_neg = min(neg_dists) if neg_dists else 10**6
+            if q_wants_pos_pct and not q_wants_neg_pct:
+                if d_neg < d_pos and d_neg <= 36:
+                    continue
+                if d_pos <= 36:
+                    prio += max(1, 20 - d_pos // 2)
+            elif q_wants_neg_pct and not q_wants_pos_pct:
+                if d_pos < d_neg and d_pos <= 36:
+                    continue
+                if d_neg <= 36:
+                    prio += max(1, 20 - d_neg // 2)
+
+        win_toks = content_tokens(win_f)
+        prio += 2 * len(q_attr_toks & win_toks)
+        canon_val = val * float(_UNIT_SCALE_CANON.get(unit_f, 1.0))
+        candidates.append((prio, canon_val, unit_f, m.group(0).strip()))
 
     if not candidates:
         return None
     candidates.sort(key=lambda x: x[0], reverse=True)
-    _, val, unit_raw, surface = candidates[0]
-    return val, unit_raw, surface
+    _, canon_val, unit_f, surface = candidates[0]
+    return canon_val, unit_f, surface
 
 
 def _check_predicate_support_on_sentence(
@@ -355,34 +469,90 @@ def verify_and_execute_claims(
                             executor_used="typed_year_compare",
                         )
             else:
-                na = _extract_typed_number(sents_a[0].text, plan.folded)
-                nb = _extract_typed_number(sents_b[0].text, plan.folded)
-                if na is not None and nb is not None and abs(na[0] - nb[0]) > 1e-9:
+                # Scan localized sentences for each entity to find the exact attribute-bound value
+                na, sa_hit = None, sents_a[0]
+                for sx in sents_a:
+                    na = _extract_typed_number(sx.text, plan.folded)
+                    if na is not None:
+                        sa_hit = sx
+                        break
+                nb, sb_hit = None, sents_b[0]
+                for sx in sents_b:
+                    nb = _extract_typed_number(sx.text, plan.folded)
+                    if nb is not None:
+                        sb_hit = sx
+                        break
+                if na is not None and nb is not None:
                     va, _ua, sa_surf = na
                     vb, _ub, sb_surf = nb
-                    a_wins = (va > vb) if plan.comparison_op == "higher" else (va < vb)
+                    # Strict same-dimension guard (never compare 42 MB memory against 9.2 ms time!)
+                    from webapp.reasoning.fact_graph import _UNIT_TO_DIM
+
+                    dim_a = _UNIT_TO_DIM.get(_ua, _ua)
+                    dim_b = _UNIT_TO_DIM.get(_ub, _ub)
+                    if dim_a != dim_b:
+                        na = nb = None
+                if na is not None and nb is not None:
+                    va, _ua, sa_surf = na
+                    vb, _ub, sb_surf = nb
+                    if abs(va - vb) <= 1e-9:
+                        if plan.is_binary_comparative:
+                            lead = (
+                                f"**Không.** {ent_a} (`{sa_surf}`) `[{sa_hit.citation_index}]` bằng {ent_b} (`{sb_surf}`) `[{sb_hit.citation_index}]`."
+                                if plan.is_vi
+                                else f"**No.** {ent_a} (`{sa_surf}`) `[{sa_hit.citation_index}]` equals {ent_b} (`{sb_surf}`) `[{sb_hit.citation_index}]`."
+                            )
+                            return ClaimVerificationResult(
+                                handled=True,
+                                verdict="NO",
+                                lead_answer=lead,
+                                derivation=f"typed_number_tie: {ent_a}={va}, {ent_b}={vb}, op={plan.comparison_op}",
+                                comparison_winner="",
+                                executor_used="typed_number_tie",
+                            )
+                        lead = (
+                            f"**Bằng nhau:** {ent_a} (`{sa_surf}`) `[{sa_hit.citation_index}]` = {ent_b} (`{sb_surf}`) `[{sb_hit.citation_index}]`."
+                            if plan.is_vi
+                            else f"**Equal:** {ent_a} (`{sa_surf}`) `[{sa_hit.citation_index}]` = {ent_b} (`{sb_surf}`) `[{sb_hit.citation_index}]`."
+                        )
+                        return ClaimVerificationResult(
+                            handled=True,
+                            verdict="",
+                            lead_answer=lead,
+                            derivation=f"typed_number_tie: {ent_a}={va}, {ent_b}={vb}",
+                            comparison_winner="",
+                            executor_used="typed_number_tie",
+                        )
+                    # "faster" in latency/time/charging means LOWER ms/s/minutes; in speed means HIGHER km/h!
+                    eff_op = plan.comparison_op
+                    if ("faster" in plan.folded or "nhanh hon" in plan.folded):
+                        if _ua in ("km/h", "m/s") or any(k in plan.folded for k in ("speed", "van toc", "toc do")):
+                            eff_op = "higher"
+                        elif _ua in ("ms", "ns", "seconds", "giay", "minutes", "phut") or any(k in plan.folded for k in ("latency", "do tre", "charge", "sac")):
+                            eff_op = "lower"
+                    a_wins = (va > vb) if eff_op == "higher" else (va < vb)
                     winner, w_surf = (ent_a, sa_surf) if a_wins else (ent_b, sb_surf)
                     loser, l_surf = (ent_b, sb_surf) if a_wins else (ent_a, sa_surf)
                     if plan.is_binary_comparative:
                         verdict = "YES" if a_wins else "NO"
                         lead = (
-                            f"**{'Có' if a_wins else 'Không'}.** {ent_a} đạt `{sa_surf}` `[{sents_a[0].citation_index}]`, còn {ent_b} đạt `{sb_surf}` `[{sents_b[0].citation_index}]`."
+                            f"**{'Có' if a_wins else 'Không'}.** {ent_a} đạt `{sa_surf}` `[{sa_hit.citation_index}]`, còn {ent_b} đạt `{sb_surf}` `[{sb_hit.citation_index}]`."
                             if plan.is_vi
-                            else f"**{'Yes' if a_wins else 'No'}.** {ent_a} is `{sa_surf}` `[{sents_a[0].citation_index}]` vs {ent_b} `{sb_surf}` `[{sents_b[0].citation_index}]`."
+                            else f"**{'Yes' if a_wins else 'No'}.** {ent_a} is `{sa_surf}` `[{sa_hit.citation_index}]` vs {ent_b} `{sb_surf}` `[{sb_hit.citation_index}]`."
                         )
                         return ClaimVerificationResult(
                             handled=True,
                             verdict=verdict,
                             lead_answer=lead,
-                            derivation=f"typed_number_compare: {ent_a}={va}, {ent_b}={vb}, op={plan.comparison_op}",
+                            derivation=f"typed_number_compare: {ent_a}={va}, {ent_b}={vb}, op={eff_op}",
                             comparison_winner=winner,
                             executor_used="typed_number_compare",
                         )
                     else:
                         lead = (
-                            f"**{winner}** (`{w_surf}`) `[{sents_a[0].citation_index if a_wins else sents_b[0].citation_index}]` {'cao hơn' if plan.comparison_op == 'higher' else 'thấp hơn'} **{loser}** (`{l_surf}`) `[{sents_b[0].citation_index if a_wins else sents_a[0].citation_index}]`."
+                            f"**{winner}** (`{w_surf}`) `[{sa_hit.citation_index if a_wins else sb_hit.citation_index}]` {'cao hơn' if eff_op == 'higher' else 'thấp hơn'} **{loser}** (`{l_surf}`) `[{sb_hit.citation_index if a_wins else sa_hit.citation_index}]`."
                             if plan.is_vi
-                            else f"**{winner}** (`{w_surf}`) `[{sents_a[0].citation_index if a_wins else sents_b[0].citation_index}]` vs **{loser}** (`{l_surf}`) `[{sents_b[0].citation_index if a_wins else sents_a[0].citation_index}]`."
+                            else f"**{winner}** (`{w_surf}`) `[{sa_hit.citation_index if a_wins else sb_hit.citation_index}]` vs **{loser}** (`{l_surf}`) `[{sb_hit.citation_index if a_wins else sa_hit.citation_index}]`."
                         )
                         return ClaimVerificationResult(
                             handled=True,
@@ -401,13 +571,14 @@ def verify_and_execute_claims(
 
             # Corroborate/resolve UNKNOWN sides using Head 6 v6 (Cross-Attn Clause NLI) or legacy Head 6
             h6_env_on = os.environ.get("USE_HEAD6_POLARITY", "1").strip().lower() not in ("0", "false", "no", "off")
+            h6_v6_on = os.environ.get("USE_HEAD6_V6", "1").strip().lower() not in ("0", "false", "no", "off")
             h6_used = False
             h6_decided = False
             h6_origin = "head6_neural"
             h6_probs_last: Dict[str, float] = {}
             h6_lbl_last = ""
             h6_conf_last = 0.0
-            if h6_env_on and (head7_rt is not None or head6_rt is not None) and (st_a == "UNKNOWN" or st_b == "UNKNOWN"):
+            if h6_env_on and ((h6_v6_on and head7_rt is not None) or head6_rt is not None) and (st_a == "UNKNOWN" or st_b == "UNKNOWN"):
                 claim_pairs: List[Tuple[str, str]] = []
                 claim_slots: List[int] = []
                 if st_a == "UNKNOWN":
@@ -418,7 +589,7 @@ def verify_and_execute_claims(
                     claim_slots.append(1)
                 try:
                     pol_list: List[Tuple[str, float, Dict[str, float]]] = []
-                    if head7_rt is not None and hasattr(head7_rt, "verify_and_extract_batch"):
+                    if h6_v6_on and head7_rt is not None and hasattr(head7_rt, "verify_and_extract_batch"):
                         for q_c, ev_c in claim_pairs:
                             v8_out = head7_rt.verify_and_extract_batch(q_c, [ev_c], run_span=False, run_nli=True)
                             nli_d = (v8_out[0].get("nli") or {}) if v8_out else {}
@@ -497,10 +668,11 @@ def verify_and_execute_claims(
 
         # Run Head 6 v6 (Cross-Attn Clause NLI) or legacy Head 6 on focused predicate clause
         h6_env_on = os.environ.get("USE_HEAD6_POLARITY", "1").strip().lower() not in ("0", "false", "no", "off")
+        h6_v6_on = os.environ.get("USE_HEAD6_V6", "1").strip().lower() not in ("0", "false", "no", "off")
         h6_label, h6_conf, h6_probs = "NEUTRAL", 0.0, {}
         h6_attempted = False
         h6_origin = "head6_neural"
-        if h6_env_on and head7_rt is not None and hasattr(head7_rt, "verify_and_extract_batch"):
+        if h6_env_on and h6_v6_on and head7_rt is not None and hasattr(head7_rt, "verify_and_extract_batch"):
             try:
                 v8_nli = head7_rt.verify_and_extract_batch(plan.query, [ev_focus], run_span=False, run_nli=True)
                 if v8_nli and v8_nli[0].get("nli"):

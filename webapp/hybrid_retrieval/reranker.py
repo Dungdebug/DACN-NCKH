@@ -40,9 +40,10 @@ def _get_head4_runtime() -> Any:
 
 
 def _get_head7_runtime() -> Any:
-    """Lazy loader for Struct-HOPE v8.0 Head 7A Salience MaxSim runtime (`USE_HEAD7_TOKEN_INTERACTION`)."""
+    """Lazy loader for Struct-HOPE v8/v9 Head 7A Salience MaxSim runtime (`USE_HEAD7A_MAXSIM` & `USE_HEAD7_TOKEN_INTERACTION`)."""
     raw = os.environ.get("USE_HEAD7_TOKEN_INTERACTION", "1").strip().lower()
-    if raw in ("0", "false", "no", "off"):
+    raw_7a = os.environ.get("USE_HEAD7A_MAXSIM", "1").strip().lower()
+    if raw in ("0", "false", "no", "off") or raw_7a in ("0", "false", "no", "off"):
         return None
     try:
         from src.unified_encoder.token_interaction_runtime import TokenInteractionRuntime

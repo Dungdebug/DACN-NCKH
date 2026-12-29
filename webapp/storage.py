@@ -112,6 +112,7 @@ class SQLiteStorageL0:
                     active_topic TEXT NOT NULL DEFAULT '',
                     entities_json TEXT NOT NULL DEFAULT '[]',
                     last_intent TEXT NOT NULL DEFAULT '',
+                    comparison_winner TEXT NOT NULL DEFAULT '',
                     updated_at REAL NOT NULL,
                     PRIMARY KEY (user_key, conversation_id)
                 );
@@ -219,6 +220,9 @@ class SQLiteStorageL0:
             job_cols = {r[1] for r in conn.execute("PRAGMA table_info(ingestion_jobs)").fetchall()}
             if "processed_pages" not in job_cols:
                 conn.execute("ALTER TABLE ingestion_jobs ADD COLUMN processed_pages INTEGER NOT NULL DEFAULT 0")
+            conv_cols = {r[1] for r in conn.execute("PRAGMA table_info(conversation_state)").fetchall()}
+            if "comparison_winner" not in conv_cols:
+                conn.execute("ALTER TABLE conversation_state ADD COLUMN comparison_winner TEXT NOT NULL DEFAULT ''")
             if "total_pages" not in job_cols:
                 conn.execute("ALTER TABLE ingestion_jobs ADD COLUMN total_pages INTEGER NOT NULL DEFAULT 0")
             if "failed_pages_json" not in job_cols:
@@ -587,15 +591,16 @@ class SQLiteStorageL0:
         cid = conversation_id or "default"
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT active_topic, entities_json, last_intent, updated_at FROM conversation_state WHERE user_key = ? AND conversation_id = ?",
+                "SELECT active_topic, entities_json, last_intent, comparison_winner, updated_at FROM conversation_state WHERE user_key = ? AND conversation_id = ?",
                 (ukey, cid),
             ).fetchone()
         if row is None:
-            return {"active_topic": "", "entities": [], "last_intent": "", "updated_at": 0.0}
+            return {"active_topic": "", "entities": [], "last_intent": "", "comparison_winner": "", "updated_at": 0.0}
         return {
             "active_topic": row["active_topic"],
             "entities": json.loads(row["entities_json"] or "[]"),
             "last_intent": row["last_intent"],
+            "comparison_winner": row["comparison_winner"] or "",
             "updated_at": float(row["updated_at"]),
         }
 
@@ -606,6 +611,7 @@ class SQLiteStorageL0:
         entities: List[str],
         last_intent: str = "",
         user_id: Optional[int] = None,
+        comparison_winner: str = "",
     ) -> None:
         ukey = self._user_key(user_id, conversation_id)
         cid = conversation_id or "default"
@@ -614,15 +620,16 @@ class SQLiteStorageL0:
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO conversation_state (user_key, conversation_id, active_topic, entities_json, last_intent, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO conversation_state (user_key, conversation_id, active_topic, entities_json, last_intent, comparison_winner, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_key, conversation_id) DO UPDATE SET
                     active_topic = excluded.active_topic,
                     entities_json = excluded.entities_json,
                     last_intent = excluded.last_intent,
+                    comparison_winner = excluded.comparison_winner,
                     updated_at = excluded.updated_at
                 """,
-                (ukey, cid, active_topic[:200], ent_json, last_intent[:40], now),
+                (ukey, cid, active_topic[:200], ent_json, last_intent[:40], (comparison_winner or "")[:120], now),
             )
 
     def get_user_context(

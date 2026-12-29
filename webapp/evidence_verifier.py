@@ -73,9 +73,10 @@ def _get_head3_runtime() -> Any:
 
 
 def _get_head7_runtime() -> Any:
-    """Lazy loader for Struct-HOPE v8.0 Head 7B + Head 3 v4 6-Signal Sufficiency Gate."""
+    """Lazy loader for Struct-HOPE v8/v9 Head 7B + Head 3 v4 6-Signal Sufficiency Gate (`USE_HEAD3_V4` & `USE_HEAD7_TOKEN_INTERACTION`)."""
     raw = os.environ.get("USE_HEAD7_TOKEN_INTERACTION", "1").strip().lower()
-    if raw in ("0", "false", "no", "off"):
+    raw_3v4 = os.environ.get("USE_HEAD3_V4", "1").strip().lower()
+    if raw in ("0", "false", "no", "off") or raw_3v4 in ("0", "false", "no", "off"):
         return None
     try:
         from src.unified_encoder.token_interaction_runtime import TokenInteractionRuntime
@@ -124,6 +125,25 @@ _NUMERIC_QUERY_CUES = (
     "bao nhieu", "may ", "nam nao", "thoi gian nao", "khi nao", "ngay nao", "thang nao",
     "ty le", "phan tram", "so luong", "kich thuoc", "chi phi", "gia bao nhieu", "diem toi thieu",
     "how many", "how much", "what year", "when was", "when did", "percentage", "ratio", "number of",
+)
+
+# Domain-agnostic VI<->EN technical attribute bridge for cross-lingual multi-turn queries
+# (e.g., asking in Vietnamese about an English benchmark entity from the previous turn).
+_BILINGUAL_ATTR_BRIDGE: Tuple[Tuple[Tuple[str, ...], Tuple[str, ...]], ...] = (
+    (("do chinh xac", "chinh xac", "phan tram", "ty le"), ("accuracy", "precision", "f1", "percent", "%")),
+    (("do tre", "thoi gian suy luan", "phan hoi"), ("latency", "inference", "ms", "milliseconds")),
+    (("bo nho", "dung luong ram", "vram"), ("memory", "ram", "vram", "footprint", "mb", "gb")),
+    (("cong suat", "dien nang"), ("power", "watt", "kw", "mw")),
+    (("hieu suat",), ("efficiency", "performance", "%")),
+    (("dung luong", "nang luong"), ("capacity", "energy", "kwh", "wh")),
+    (("van toc", "toc do"), ("speed", "velocity", "throughput")),
+    (("nhiet do",), ("temperature", "thermal", "mk", "celsius")),
+    (("do sau", "do cao", "quy dao"), ("depth", "altitude", "orbit", "meters", "km")),
+    (("tai trong", "suc nang", "khoi luong"), ("weight", "mass", "payload", "lifting", "kg")),
+    (("phat thai", "khi thai", "cacbon"), ("carbon", "emission", "emissions", "gco2")),
+    (("chu ky", "tuoi tho"), ("cycles", "lifespan", "lifetime")),
+    (("tac gia", "nguoi phat trien", "truong nhom"), ("authored", "author", "directs", "developed")),
+    (("ho tro", "tinh nang", "rang buoc"), ("supports", "support", "accelerates", "constraints")),
 )
 
 _DEFINITION_QUERY_CUES = (
@@ -476,9 +496,22 @@ class EvidenceVerifier:
             text_norm = _strip_accents(text.lower())
 
             matched_terms = sorted(q_content_set & c_token_set) if q_content_set else []
+            # Cross-lingual VI->EN technical attribute bridging (strictly requires >=1 shared entity/code token!)
+            is_cross_lingual_vi_en = bool(q_diac and not c_diac and matched_terms)
+            cross_attr_hits = 0
+            if is_cross_lingual_vi_en:
+                for vi_phrases, en_terms in _BILINGUAL_ATTR_BRIDGE:
+                    if any(vp in q_norm for vp in vi_phrases):
+                        if any((et in c_token_set) or (et == "%" and "%" in text) for et in en_terms):
+                            cross_attr_hits += 1
+                            for vp in vi_phrases:
+                                if vp in q_norm:
+                                    for vt in vp.split():
+                                        if vt in q_content_set and vt not in matched_terms:
+                                            matched_terms.append(vt)
             kw_cov = len(matched_terms) / max(1, len(q_content_set)) if q_content_set else 0.0
 
-            subj_matched = subj_set & c_token_set if subj_set else set()
+            subj_matched = (subj_set & (c_token_set | set(matched_terms))) if subj_set else set()
             subj_cov = len(subj_matched) / max(1, len(subj_set)) if subj_set else kw_cov
 
             sec_subj_cov = len(subj_set & sec_token_set) / max(1, len(subj_set)) if subj_set else 0.0
@@ -490,14 +523,14 @@ class EvidenceVerifier:
             )
             bg_cov = len(subj_bigrams & c_bigrams) / max(1, len(subj_bigrams)) if subj_bigrams else kw_cov
 
-            # Diacritic fidelity check for accented Vietnamese queries (and subject-scoped diacritics)
+            # Diacritic fidelity check for accented Vietnamese queries (skip penalty on verified VI->EN cross-lingual hits)
             diac_match_ratio = 1.0
-            if q_diac:
+            if q_diac and not (is_cross_lingual_vi_en and cross_attr_hits >= 1):
                 q_diac_content = {w for w in q_diac if _strip_accents(w) not in _STOPWORDS}
                 if q_diac_content:
                     diac_match_ratio = len(q_diac_content & c_diac) / len(q_diac_content)
             subj_diac_ratio = diac_match_ratio
-            if subject:
+            if subject and not (is_cross_lingual_vi_en and cross_attr_hits >= 1):
                 s_diac = _diacritic_tokens(subject)
                 s_diac_content = {w for w in s_diac if _strip_accents(w) not in _STOPWORDS}
                 subj_diac_ratio = (len(s_diac_content & c_diac) / len(s_diac_content)) if s_diac_content else 1.0

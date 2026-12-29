@@ -77,6 +77,9 @@
     if (node.type === "document") {
       return `Tóm tắt tổng quan nội dung chính của tài liệu "${docName}"?`;
     }
+    if (node.type === "fact") {
+      return `Trong tài liệu "${docName}", giải thích ngữ cảnh và ý nghĩa của số liệu "${node.full_label || node.label}"?`;
+    }
     if (node.type === "concept" && parentNode) {
       return `Trong tài liệu "${docName}", giải thích chi tiết mục "${parentNode.full_label || parentNode.label}" liên quan đến "${node.full_label || node.label}"?`;
     }
@@ -250,7 +253,7 @@
       function measureNode(n) {
         const lvl = Number(n.level || 0);
         const isRoot = lvl === 0;
-        const isConcept = n.type === "concept";
+        const isConcept = n.type === "concept" || n.type === "fact";
         const maxChars = isRoot ? 26 : isConcept ? 24 : 26;
         const maxLines = isRoot ? 3 : 2;
         const lines = wrapLines(n.label || n.full_label, maxChars, maxLines);
@@ -377,7 +380,7 @@
         const n = p.node;
         const lvl = Number(n.level || 0);
         const isRoot = lvl === 0;
-        const isConcept = n.type === "concept";
+        const isConcept = n.type === "concept" || n.type === "fact";
         const bIdx = branchIndex[n.id] ?? 0;
         const pal = BRANCH_PALETTE[bIdx % BRANCH_PALETTE.length];
         const allKids = childrenByParent[n.id] || [];

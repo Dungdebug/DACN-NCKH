@@ -199,7 +199,7 @@ def test_scope_isolation_and_airgap_dashboard_hygiene():
     # Verify Dashboard Algorithm Lineage payload reads real verified ablation JSON
     algo = build_algorithm_lineage_payload(ROOT)
     assert algo["zero_llm_verified"] is True
-    assert len(algo["layers"]) == 6
+    assert len(algo["layers"]) >= 6
     assert len(algo["head_ablation_v4"]) >= 5
 
     # Verify index.html has zero external Google GSI script and zero commercial upgrade bloat

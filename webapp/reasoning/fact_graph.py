@@ -34,17 +34,36 @@ _PROPER_PHRASE_RE = re.compile(
 _NUM_UNIT_FULL_RE = re.compile(
     r"(?<![A-Za-zÀ-ỹ0-9\-/])(-?\d[\d,]*(?:\.\d+)?(?:/\d+(?:\.\d+)?)?)\s*"
     r"(%|gCO2/kWh|Wh/kg|km/h|m/s|tỷ\s*đồng|ty\s*dong|triệu\s*đồng|trieu\s*dong|nghìn\s*đồng|nghin\s*dong|đồng|dong|"
-    r"tín\s*chỉ|tin\s*chi|chu\s*kỳ|chu\s*ky|cycles|microseconds|minutes|phút|phut|"
+    r"tín\s*chỉ|tin\s*chi|chu\s*kỳ|chu\s*ky|(?:full\s+)?cycles|microseconds|minutes|phút|phut|"
     r"seconds|giây|giay|hours|giờ|gio|days|ngày|ngay|months|tháng|thang|years|năm|nam|meters|mét|met|"
-    r"degrees\s*C|độ\s*C|do\s*C|mmHg|Gbps|Mbps|MWh|GWh|kWh|kHz|MHz|mK|kW|MW|GW|MB|GB|TB|ms|ns|kg|km|MP|W|tấn|tan|hecta)?(?![A-Za-zÀ-ỹ0-9])",
+    r"degrees\s*C|độ\s*C|do\s*C|mmHg|Gbps|Mbps|mWh|MWh|GWh|kWh|kHz|mHz|MHz|mK|mW|kW|MW|GW|MB|GB|TB|ms|ns|kg|km|MP|W|tấn|tan|hecta)?(?![A-Za-zÀ-ỹ0-9])",
     re.IGNORECASE,
 )
+
+# Case-sensitive SI prefix preservation so milliwatts (`mW` = 1e-3 W) NEVER collide with megawatts (`MW` = 1e6 W)
+def _normalize_si_unit(unit_raw: str) -> str:
+    raw = re.sub(r"\s+", " ", (unit_raw or "").strip())
+    if raw == "mW":
+        return "milli_w"
+    if raw == "MW":
+        return "mega_w"
+    if raw == "mWh":
+        return "milli_wh"
+    if raw == "MWh":
+        return "mega_wh"
+    if raw == "mHz":
+        return "milli_hz"
+    if raw == "MHz":
+        return "mega_hz"
+    if raw == "mK":
+        return "mk"
+    return re.sub(r"\s+", " ", fold_vi(raw))
 
 # Universal SI, computing, academic, and economic measurement dimensions (100% domain-agnostic)
 _UNIT_TO_DIM: Dict[str, str] = {
     "%": "percent",
-    "kw": "power", "mw": "power", "gw": "power", "w": "power",
-    "kwh": "energy", "mwh": "energy", "gwh": "energy",
+    "milli_w": "power", "kw": "power", "mega_w": "power", "mw": "power", "gw": "power", "w": "power",
+    "milli_wh": "energy", "kwh": "energy", "mega_wh": "energy", "mwh": "energy", "gwh": "energy",
     "wh/kg": "energy_density",
     "tấn": "mass", "tan": "mass", "kg": "mass",
     "km/h": "speed", "m/s": "speed",
@@ -115,10 +134,10 @@ _GENERIC_CAPS_STOP = frozenset({
 })
 
 
-# Universal SI scale factors to canonical base unit per dimension (prevents 900 W > 1 kW!)
+# Universal SI scale factors to canonical base unit per dimension (prevents 900 W > 1 kW and 2 mW > 1 W!)
 _UNIT_SCALE_TO_BASE: Dict[str, float] = {
-    "w": 1.0, "kw": 1e3, "mw": 1e6, "gw": 1e9,
-    "kwh": 1.0, "mwh": 1e3, "gwh": 1e6,
+    "milli_w": 1e-3, "w": 1.0, "kw": 1e3, "mega_w": 1e6, "mw": 1e6, "gw": 1e9,
+    "milli_wh": 1e-6, "kwh": 1.0, "mega_wh": 1e3, "mwh": 1e3, "gwh": 1e6,
     "kg": 1.0, "tấn": 1e3, "tan": 1e3,
     "m/s": 1.0, "km/h": 1.0 / 3.6,
     "meters": 1.0, "mét": 1.0, "met": 1.0, "km": 1e3,
@@ -328,7 +347,7 @@ class FactGraphIndex:
                     unit_raw = (m.group(2) or "").strip()
                     if val_num is None:
                         continue
-                    unit_norm = re.sub(r"\s+", " ", fold_vi(unit_raw))
+                    unit_norm = _normalize_si_unit(unit_raw)
                     # Ignore bare years as metric values
                     if not unit_norm and 1900 <= val_num <= 2100:
                         continue

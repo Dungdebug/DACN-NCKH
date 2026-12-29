@@ -1070,6 +1070,29 @@ function createMessageNode(msg, msgIdx) {
     body.appendChild(bar);
   }
 
+  // NotebookLM-style Verified Follow-up Suggestion Chips (100% Zero-LLM, active-scope verified)
+  if (!msg.loading && Array.isArray(msg.followup_suggestions) && msg.followup_suggestions.length > 0) {
+    const fuBar = document.createElement("div");
+    fuBar.className = "followup-chips-bar";
+    fuBar.setAttribute("aria-label", "Gợi ý câu hỏi tiếp theo");
+    msg.followup_suggestions.slice(0, 3).forEach((item) => {
+      const qTxt = typeof item === "string" ? item : item?.question;
+      if (!qTxt) return;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "followup-chip";
+      chip.textContent = qTxt;
+      chip.title = "Bấm để hỏi tiếp (đã xác minh có căn cứ trong tài liệu đang bật)";
+      chip.addEventListener("click", () => {
+        if (!state.isStreaming) sendPrompt(qTxt);
+      });
+      fuBar.appendChild(chip);
+    });
+    if (fuBar.childNodes.length > 0) {
+      body.appendChild(fuBar);
+    }
+  }
+
   // Footer actions (Copy, Regenerate, Telemetry)
   if (!msg.loading && msg.content) {
     const actions = document.createElement("div");
@@ -1186,6 +1209,7 @@ async function streamAnswer(query, sess, opts = {}) {
     content: "",
     citations: [],
     mindmap: null,
+    followup_suggestions: [],
     telemetry: null,
     gate_activations: null,
     loading: true,
@@ -1277,6 +1301,7 @@ async function streamAnswer(query, sess, opts = {}) {
           assistantMsg.citations = payload.citations || [];
           assistantMsg.telemetry = payload.telemetry || null;
           assistantMsg.mindmap = payload.mindmap || null;
+          assistantMsg.followup_suggestions = payload.followup_suggestions || [];
           assistantMsg.gate_activations = payload.gate_activations || null;
           assistantMsg.loading = false;
           if (payload.gate_activations) {

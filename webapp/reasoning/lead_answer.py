@@ -276,7 +276,7 @@ def build_grounded_lead_answer(
         "final_origin": "",
         "executor_used": "",
     }
-    if not citations or is_overview or is_compare_docs:
+    if not citations or is_overview or (is_compare_docs and plan.answer_type != "comparison"):
         out.telemetry = tel
         return out
 
@@ -385,7 +385,8 @@ def build_grounded_lead_answer(
     best_span_info: Optional[Dict[str, Any]] = None
     best_span_score = -1.0
     h5_env_on = os.environ.get("USE_HEAD5_SPAN", "1").strip().lower() not in ("0", "false", "no", "off")
-    use_v8_h5 = bool(h5_env_on and head7_rt is not None and top_for_h5 and hasattr(head7_rt, "verify_and_extract_batch"))
+    h5_v2_on = os.environ.get("USE_HEAD5_V2", "1").strip().lower() not in ("0", "false", "no", "off")
+    use_v8_h5 = bool(h5_env_on and h5_v2_on and head7_rt is not None and top_for_h5 and hasattr(head7_rt, "verify_and_extract_batch"))
     use_legacy_h5 = bool((not use_v8_h5) and h5_env_on and head5_rt is not None and top_for_h5 and hasattr(head5_rt, "extract_answer_spans_batch"))
 
     if use_v8_h5 or use_legacy_h5:
@@ -557,11 +558,15 @@ def build_grounded_lead_answer(
         tel["head5_confidence"] = best_span_info["conf"]
         tel["final_origin"] = src_tag
         out.lead_span = sp_txt
-        out.lead_answer = (
-            f"**Trọng tâm:** {sp_txt} `[{s_obj.citation_index}]`"
-            if plan.is_vi
-            else f"**Key answer:** {sp_txt} `[{s_obj.citation_index}]`"
-        )
+        # Emit standalone `**Trọng tâm:**` prefix only when explicitly enabled (`USE_H5_STANDALONE_BADGE=1`);
+        # by default Head 5 v9 powers exact `highlight_target` offsets in Source Viewer + Cloze Quiz/Summary
+        # without risking 2-word out-of-context truncation above the verified grounded lead sentence.
+        if os.environ.get("USE_H5_STANDALONE_BADGE", "0").strip() == "1":
+            out.lead_answer = (
+                f"**Trọng tâm:** {sp_txt} `[{s_obj.citation_index}]`"
+                if plan.is_vi
+                else f"**Key answer:** {sp_txt} `[{s_obj.citation_index}]`"
+            )
         out.highlight_target = {
             "doc_id": s_obj.doc_id,
             "chunk_id": s_obj.chunk_id,

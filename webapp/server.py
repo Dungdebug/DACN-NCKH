@@ -310,20 +310,12 @@ def sitemap_xml(request: Request) -> Response:
 
 
 @app.get("/api/network/status")
-def network_status(probe: bool = False) -> Dict[str, Any]:
-    """Defaults to 100% local internal mode (zero outbound TCP sockets unless explicitly requested with ?probe=true)."""
-    if not probe:
-        return {
-            "online": False,
-            "mode": "local_internal",
-            "air_gap": True,
-            "checked_at": round(time.time(), 2),
-        }
-    online = _check_internet_connectivity(force=True)
+def network_status() -> Dict[str, Any]:
+    """100% Strict Offline Air-Gap mode: zero outbound TCP sockets or external probes."""
     return {
-        "online": online,
-        "mode": "online" if online else "local_internal",
-        "air_gap": not online,
+        "online": False,
+        "mode": "local_internal",
+        "air_gap": True,
         "checked_at": round(time.time(), 2),
     }
 
@@ -340,25 +332,6 @@ def update_retrieval_config(body: RetrievalConfigUpdateRequest) -> Dict[str, Any
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
     cfg = engine.hybrid_retriever.update_config(updates)
     return {"config": cfg.to_dict()}
-
-
-def _check_internet_connectivity(timeout_sec: float = 0.8, force: bool = False) -> bool:
-    global _NET_CACHE_VAL, _NET_CACHE_TS
-    now = time.time()
-    if not force and _NET_CACHE_TS > 0.0 and (now - _NET_CACHE_TS) < 60.0:
-        return _NET_CACHE_VAL
-    import socket
-    ok = False
-    for host, port in (("1.1.1.1", 443), ("8.8.8.8", 53)):
-        try:
-            with socket.create_connection((host, port), timeout=timeout_sec):
-                ok = True
-                break
-        except OSError:
-            continue
-    _NET_CACHE_VAL = ok
-    _NET_CACHE_TS = now
-    return ok
 
 
 @app.get("/api/health")
@@ -970,6 +943,7 @@ def _persist_context_memory(
         entities=ents,
         last_intent=qa.get("intent", "lookup"),
         user_id=uid,
+        comparison_winner=cmp_win,
     )
     prev_uctx = storage_l0.get_user_context(user_id=uid, conversation_id=conversation_id)
     topics = list(prev_uctx.get("interested_topics") or [])
@@ -1043,6 +1017,21 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
 
     def _finish_chat():
         _persist_context_memory(uid, mem_conv_id, q, res, req.active_doc_ids)
+        if not (res.get("telemetry") or {}).get("refused") and res.get("citations"):
+            try:
+                from webapp.studio.notebook_hub import build_verified_followups
+
+                res["followup_suggestions"] = build_verified_followups(
+                    engine,
+                    query=q,
+                    citations=res.get("citations") or [],
+                    allowed_doc_ids=eff_doc_ids,
+                    max_chips=3,
+                )
+            except Exception:
+                res["followup_suggestions"] = []
+        else:
+            res["followup_suggestions"] = []
         storage_l0.append_chat(
             "assistant",
             res["answer"],
@@ -1114,6 +1103,21 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
 
             def _finish_stream():
                 _persist_context_memory(uid, mem_conv_id, q, result, req.active_doc_ids)
+                if not (result.get("telemetry") or {}).get("refused") and result.get("citations"):
+                    try:
+                        from webapp.studio.notebook_hub import build_verified_followups
+
+                        result["followup_suggestions"] = build_verified_followups(
+                            engine,
+                            query=q,
+                            citations=result.get("citations") or [],
+                            allowed_doc_ids=eff_doc_ids,
+                            max_chips=3,
+                        )
+                    except Exception:
+                        result["followup_suggestions"] = []
+                else:
+                    result["followup_suggestions"] = []
                 storage_l0.append_chat(
                     "assistant",
                     result["answer"],
@@ -1135,6 +1139,7 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
                 "citations": result["citations"],
                 "telemetry": result["telemetry"],
                 "mindmap": result.get("mindmap"),
+                "followup_suggestions": result.get("followup_suggestions") or [],
                 "gate_activations": result.get("gate_activations"),
                 "context_fusion": result.get("context_fusion"),
                 "evidence_verification": result.get("evidence_verification"),
@@ -1690,6 +1695,80 @@ async def studio_multidoc_qa(req: StudioMultiDocRequest) -> Dict[str, Any]:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+
+class StudioArtifactRequest(BaseModel):
+    notebook_id: str = "default"
+    doc_ids: Optional[List[str]] = None
+    max_items: int = 12
+    title: str = ""
+
+
+def _resolve_studio_enabled_docs(
+    req: StudioArtifactRequest,
+    authorization: Optional[str],
+) -> List[str]:
+    uid = _resolve_user_id(authorization)
+    _nb, nb_docs = _resolve_notebook_allowed_docs(req.notebook_id, req.doc_ids, uid)
+    return [did for did in nb_docs if did in engine.documents and engine.documents[did].enabled]
+
+
+@app.post("/api/studio/flashcards")
+async def studio_flashcards(
+    req: StudioArtifactRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    from webapp.studio.study_artifacts import build_grounded_flashcards
+
+    eff_docs = _resolve_studio_enabled_docs(req, authorization)
+    async with _HEAVY_SEM:
+        return await asyncio.to_thread(
+            partial(
+                build_grounded_flashcards,
+                engine,
+                doc_ids=eff_docs,
+                max_cards=max(2, min(req.max_items, 24)),
+            )
+        )
+
+
+@app.post("/api/studio/slides")
+async def studio_slides(
+    req: StudioArtifactRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    from webapp.studio.study_artifacts import build_grounded_slides
+
+    eff_docs = _resolve_studio_enabled_docs(req, authorization)
+    async with _HEAVY_SEM:
+        return await asyncio.to_thread(
+            partial(
+                build_grounded_slides,
+                engine,
+                doc_ids=eff_docs,
+                deck_title=req.title,
+                max_slides=max(3, min(req.max_items, 14)),
+            )
+        )
+
+
+@app.post("/api/studio/infographic")
+async def studio_infographic(
+    req: StudioArtifactRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    from webapp.studio.study_artifacts import build_grounded_infographic
+
+    eff_docs = _resolve_studio_enabled_docs(req, authorization)
+    async with _HEAVY_SEM:
+        return await asyncio.to_thread(
+            partial(
+                build_grounded_infographic,
+                engine,
+                doc_ids=eff_docs,
+                max_kpis=max(2, min(req.max_items, 16)),
+            )
+        )
 
 
 # =============================================================================

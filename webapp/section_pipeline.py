@@ -947,6 +947,26 @@ class OutOfScopeGuard:
             ):
                 return False
 
+        # Cross-lingual VI->EN direct answer verified by EvidenceVerifier (requires shared entity + bridged attribute)
+        if q_accent and citations[0].get("evidence_label") == "direct_answer" and float(citations[0].get("evidence_score", 0.0) or 0.0) >= 0.55:
+            from webapp.evidence_verifier import _BILINGUAL_ATTR_BRIDGE
+
+            q_norm_xl = _strip_accents((query or "").lower())
+            for c in citations[:3]:
+                combo_xl = f"{c.get('doc_name', '')} {c.get('section', '')} {c.get('text', '')}"
+                c_acc_xl = {w for w in re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFC", combo_xl.lower())) if not w.isascii()}
+                if c_acc_xl:
+                    continue
+                c_toks_xl = set(_norm_tokens(combo_xl))
+                if not (q_set & c_toks_xl):
+                    continue
+                if any(
+                    any(vp in q_norm_xl for vp in vi_p)
+                    and any((et in c_toks_xl) or (et == "%" and "%" in combo_xl) for et in en_t)
+                    for vi_p, en_t in _BILINGUAL_ATTR_BRIDGE
+                ):
+                    return False
+
         # Refuse when normalized content coverage is too low (<0.40), or borderline (<0.55) with weak accented Vietnamese match
         if best_norm_cov < 0.40:
             return True

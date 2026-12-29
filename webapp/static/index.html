@@ -45,7 +45,7 @@
   </script>
   <link rel="icon" type="image/svg+xml"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2'%3E%3Cpolygon points='12 2 2 7 12 12 22 7 12 2'/%3E%3Cpolyline points='2 17 12 22 22 17'/%3E%3Cpolyline points='2 12 12 17 22 12'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/styles.css?v=34" />
+  <link rel="stylesheet" href="/static/styles.css?v=35" />
 </head>
 
 <body>
@@ -1209,6 +1209,30 @@
           </span>
           <span class="nb-tile-lbl">Trắc nghiệm</span>
         </button>
+        <button type="button" class="studio-tab-btn nb-tile tile-flashcards" data-studio-tab="flashcards" role="tab" aria-selected="false">
+          <span class="nb-tile-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="5" width="16" height="12" rx="2" /><path d="M6 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2" />
+            </svg>
+          </span>
+          <span class="nb-tile-lbl">Thẻ ghi nhớ</span>
+        </button>
+        <button type="button" class="studio-tab-btn nb-tile tile-slides" data-studio-tab="slides" role="tab" aria-selected="false">
+          <span class="nb-tile-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8" /><path d="M12 17v4" />
+            </svg>
+          </span>
+          <span class="nb-tile-lbl">Bản trình bày</span>
+        </button>
+        <button type="button" class="studio-tab-btn nb-tile tile-infographic" data-studio-tab="infographic" role="tab" aria-selected="false">
+          <span class="nb-tile-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="20" x2="18" y2="10" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="6" y1="20" x2="6" y2="14" />
+            </svg>
+          </span>
+          <span class="nb-tile-lbl">Infographic KPI</span>
+        </button>
         <button type="button" class="studio-tab-btn nb-tile tile-compare" data-studio-tab="compare" role="tab" aria-selected="false">
           <span class="nb-tile-icon" aria-hidden="true">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1322,6 +1346,45 @@
           </div>
         </section>
 
+        <!-- Tab 7: Grounded Flashcards (CSS Pure Flip, FactGraph + Head 3/5 Cloze) -->
+        <section class="studio-tab-pane hidden" data-studio-pane="flashcards">
+          <div class="studio-controls">
+            <div class="studio-btn-row">
+              <button id="studioFlashcardsRunBtn" type="button" class="mini-action-btn primary">Tạo Thẻ ghi nhớ</button>
+              <span id="studioFlashcardsProgress" class="studio-badge hidden">0 / 0 đã thuộc</span>
+            </div>
+          </div>
+          <div id="studioFlashcardsTelemetry" class="studio-telemetry"></div>
+          <div id="studioFlashcardsOutput" class="studio-output">
+            <div class="studio-empty">Sinh bộ <b>Thẻ ghi nhớ 100% Zero-LLM</b> từ số liệu FactGraph và cụm đáp án Head 5. Bấm vào thẻ để lật mặt sau và nhảy về đúng câu gốc.</div>
+          </div>
+        </section>
+
+        <!-- Tab 8: Grounded Slides (HTML/CSS Deck + window.print() PDF) -->
+        <section class="studio-tab-pane hidden" data-studio-pane="slides">
+          <div class="studio-controls">
+            <div class="studio-btn-row">
+              <button id="studioSlidesRunBtn" type="button" class="mini-action-btn primary">Dựng Slide</button>
+              <button id="studioSlidesPrintBtn" type="button" class="mini-action-btn" disabled>In / Lưu PDF</button>
+            </div>
+          </div>
+          <div id="studioSlidesTelemetry" class="studio-telemetry"></div>
+          <div id="studioSlidesOutput" class="studio-output">
+            <div class="studio-empty">Tự động dựng <b>Bản trình bày</b> từ cây mục SA-CMS + Head 2 và số liệu FactGraph, hỗ trợ chuyển trang và xuất PDF bằng trình in cục bộ.</div>
+          </div>
+        </section>
+
+        <!-- Tab 9: Grounded KPI Infographic + Inline SVG Charts -->
+        <section class="studio-tab-pane hidden" data-studio-pane="infographic">
+          <div class="studio-controls">
+            <button id="studioInfographicRunBtn" type="button" class="mini-action-btn primary" style="width:100%;">Tổng hợp KPI &amp; Biểu đồ SVG</button>
+          </div>
+          <div id="studioInfographicTelemetry" class="studio-telemetry"></div>
+          <div id="studioInfographicOutput" class="studio-output">
+            <div class="studio-empty">Trích xuất <b>Thẻ KPI xác thực</b> và vẽ <b>biểu đồ cột SVG nội tuyến</b> (chỉ so sánh các số liệu cùng thứ nguyên SI, tự ẩn biểu đồ nếu không đủ dữ kiện tương thích).</div>
+          </div>
+        </section>
+
         <!-- Tab 5: Source Highlight Viewer (Click [1] -> Jump & Highlight) -->
         <section class="studio-tab-pane hidden" data-studio-pane="source">
           <div id="sourceViewerMeta" class="studio-telemetry"></div>
@@ -1390,9 +1453,9 @@
     </div>
   </div>
 
-  <script src="/static/mindmap_canvas.js?v=1"></script>
-  <script src="/static/app.js?v=39"></script>
-  <script src="/static/studio.js?v=6"></script>
+  <script src="/static/mindmap_canvas.js?v=2"></script>
+  <script src="/static/app.js?v=40"></script>
+  <script src="/static/studio.js?v=7"></script>
 </body>
 
 </html>

@@ -101,23 +101,55 @@ def _extract_entities_bilingual(query: str) -> Tuple[List[str], str]:
     entities: List[str] = []
     predicate = ""
 
-    # 1. Try existing model helper first for EN patterns ("Are X and Y both ...", "Who is older, X or Y")
-    try:
-        from src.unified_encoder.model import _split_polarity_entities
+    # 1. Explicit Vietnamese "Giữa A và B, ..." BEFORE generic splitter so leading "Giữa" / trailing clause never leaks
+    m_vi_between_first = re.search(
+        r"(?:giữa|giua)\s+(.+?)\s+(?:và|va)\s+([^,?]+?)(?:,|\s+(?:nút|nut|năm|nam|bên|ben|bản|ban|cái|cai|mô hình|mo hinh|ai)\s+nào|\s+thì|$)",
+        q,
+        re.IGNORECASE,
+    )
+    if m_vi_between_first:
+        a_raw = m_vi_between_first.group(1).strip(" ,")
+        b_raw = m_vi_between_first.group(2).strip(" ,")
+        # If B is a revision/year ("bản 2026" / "năm 2026") and A ends with "bản 2024", keep clean revision pair
+        m_rev_a = re.search(r"((?:bản|ban|phiên\s+bản|phien\s+ban|năm|nam|khóa|khoa)\s+\d{4})$", a_raw, re.IGNORECASE)
+        m_rev_b = re.fullmatch(r"(?:bản|ban|phiên\s+bản|phien\s+ban|năm|nam|khóa|khoa)\s+\d{4}", b_raw, re.IGNORECASE)
+        if m_rev_a and m_rev_b:
+            entities = [m_rev_a.group(1).strip(), b_raw]
+        else:
+            m_prefix = re.match(
+                r"^([a-zà-ỹ]+\s+[a-zà-ỹ]+(?:\s+[a-zà-ỹ]+)?)\s+([A-Z0-9][^\s,]*|\d{4}|(?:năm|khóa)\s+\d{4})$",
+                a_raw,
+                re.IGNORECASE,
+            )
+            if m_prefix and len(b_raw.split()) <= 3:
+                prefix_noun = m_prefix.group(1).strip()
+                a_clean = m_prefix.group(2).strip()
+                if re.search(r"\b(?:19|20)\d{2}\b", a_clean) and re.search(r"\b(?:19|20)\d{2}\b", b_raw):
+                    entities = [f"{prefix_noun} {a_clean}".strip(), f"{prefix_noun} {b_raw}".strip()]
+                else:
+                    entities = [a_clean, b_raw]
+            else:
+                entities = [a_raw, b_raw]
+        predicate = q[m_vi_between_first.end() :].strip(" ,")
 
-        ents, pred = _split_polarity_entities(query)
-        if len(ents) >= 2:
-            entities = [e.strip(" ,:;\"'") for e in ents[:2] if e.strip(" ,:;\"'")]
-            predicate = pred.strip()
-    except Exception:
-        pass
-
-    # 2. Explicit EN comparative: "Who is older, X or Y" / "Which X ... , A or B" / "Is A older than B"
+    # 1b. Explicit EN comparative: "Who is older, X or Y" / "Which X ... , A or B"
     if len(entities) < 2:
-        m_or = re.search(r",\s*([^,?]+?)\s+\bor\b\s+([^,?]+)$", q, re.IGNORECASE)
-        if m_or:
-            entities = [m_or.group(1).strip(" \"'"), m_or.group(2).strip(" \"'")]
-            predicate = q[: m_or.start()].strip()
+        m_or_first = re.search(r",\s*([^,?]+?)\s+\bor\b\s+([^,?]+)$", q, re.IGNORECASE)
+        if m_or_first:
+            entities = [m_or_first.group(1).strip(" \"'"), m_or_first.group(2).strip(" \"'")]
+            predicate = q[: m_or_first.start()].strip()
+
+    # 2. Try existing model helper for EN patterns ("Are X and Y both ...")
+    if len(entities) < 2:
+        try:
+            from src.unified_encoder.model import _split_polarity_entities
+
+            ents, pred = _split_polarity_entities(query)
+            if len(ents) >= 2:
+                entities = [e.strip(" ,:;\"'") for e in ents[:2] if e.strip(" ,:;\"'")]
+                predicate = pred.strip()
+        except Exception:
+            pass
 
     if len(entities) < 2:
         m_than = re.search(
@@ -233,9 +265,9 @@ def plan_query(query: str) -> QueryPlan:
         comp_op = "older"
     elif re.search(r"\b(younger|newer|later|tre hon|moi hon|sau hon)\b", folded):
         comp_op = "newer"
-    elif re.search(r"\b(higher|more|larger|bigger|greater|cao hon|nhieu hon|lon hon)\b", folded):
+    elif re.search(r"\b(higher|more|larger|bigger|greater|deeper|longer|stronger|cao hon|nhieu hon|lon hon|lau hon|sau hon|manh hon)\b", folded):
         comp_op = "higher"
-    elif re.search(r"\b(lower|less|smaller|fewer|it hon|thap hon|nho hon)\b", folded):
+    elif re.search(r"\b(lower|less|smaller|fewer|faster|quicker|stricter|shorter|it hon|thap hon|nho hon|nhanh hon|ngan hon|chat hon)\b", folded):
         comp_op = "lower"
     elif re.search(r"\b(same|giong nhau|cung cap|cung loai|cung muc|cung tinh|cung bang)\b", folded):
         comp_op = "same"

@@ -176,6 +176,144 @@ def build_notebook_briefing(
     }
 
 
+def build_verified_followups(
+    engine: Any,
+    *,
+    query: str,
+    citations: List[Dict[str, Any]],
+    allowed_doc_ids: Optional[List[str]] = None,
+    max_chips: int = 3,
+) -> List[Dict[str, Any]]:
+    """
+    Generates up to 3 verified NotebookLM-style follow-up suggestion chips strictly scoped
+    to `allowed_doc_ids`. Every candidate is verified against actual retrieval in scope
+    (not just surface word overlap) so clicking any chip yields a grounded answer.
+    """
+    if not citations or max_chips <= 0:
+        return []
+    if allowed_doc_ids is not None:
+        valid_ids = [did for did in allowed_doc_ids if did in engine.documents]
+    else:
+        valid_ids = [d.doc_id for d in engine.documents.values() if d.enabled]
+    if not valid_ids:
+        return []
+
+    allowed_set = set(valid_ids)
+    q_low = (query or "").strip().lower()
+    cited_doc_ids = list(dict.fromkeys(str(c.get("doc_id") or "") for c in citations if str(c.get("doc_id") or "") in allowed_set))
+    cited_secs = {str(c.get("section") or "").strip().lower() for c in citations if c.get("section")}
+    candidates: List[Dict[str, Any]] = []
+
+    def _short_doc(did: str) -> str:
+        rec = engine.documents.get(did)
+        name = getattr(rec, "name", did) if rec is not None else did
+        return str(name).split(" (")[0][:44]
+
+    # 1. Sibling sections in the cited document(s) (guaranteed grounded in active scope)
+    seen_secs: set = set(cited_secs)
+    for ch in engine.chunks:
+        if ch.doc_id not in cited_doc_ids:
+            continue
+        sec = str(getattr(ch, "section", "") or "").strip()
+        sec_l = sec.lower()
+        txt = str(getattr(ch, "text", "") or "").strip()
+        if not sec or len(sec) < 4 or sec_l in seen_secs or len(txt) < 55:
+            continue
+        if any(bad in sec_l for bad in ("mục lục", "tài liệu tham khảo", "phụ lục", "table of contents")):
+            continue
+        seen_secs.add(sec_l)
+        candidates.append(
+            {
+                "question": f'Nội dung chính của mục "{sec[:64]}" trong {_short_doc(ch.doc_id)} là gì?',
+                "kind": "sibling_section",
+                "doc_id": ch.doc_id,
+                "chunk_id": ch.chunk_id,
+                "section": sec,
+            }
+        )
+        if len(candidates) >= 5:
+            break
+
+    # 2. Grounded FactGraph comparison follow-up when >=2 named entities share a dimension in scope
+    try:
+        from webapp.reasoning.fact_graph import FactGraphIndex
+
+        scoped_chunks = [ch for ch in engine.chunks if ch.doc_id in allowed_set][:40]
+        fg = FactGraphIndex.build_from_chunks(scoped_chunks, {d.doc_id: d.name for d in engine.documents.values()})
+        for dim, fts in fg.by_dim.items():
+            subjs = list(dict.fromkeys(f.subject for f in fts if len(f.subject) >= 3))
+            if len(subjs) >= 2:
+                ea, eb = subjs[0], subjs[1]
+                q_cmp = f"So sánh số liệu giữa {ea} và {eb}?"
+                if ea.lower() not in q_low or eb.lower() not in q_low:
+                    candidates.insert(
+                        0,
+                        {
+                            "question": q_cmp,
+                            "kind": "fact_compare",
+                            "doc_id": fts[0].doc_id,
+                            "chunk_id": fts[0].chunk_id,
+                            "section": dim,
+                        },
+                    )
+                    break
+    except Exception:
+        pass
+
+    # 3. Cross-doc synthesis chip when >=2 active docs exist
+    if len(valid_ids) >= 2:
+        da = cited_doc_ids[0] if cited_doc_ids else valid_ids[0]
+        db = next((did for did in valid_ids if did != da), valid_ids[1])
+        candidates.append(
+            {
+                "question": f"So sánh những điểm khác biệt chính giữa {_short_doc(da)} và {_short_doc(db)}?",
+                "kind": "cross_doc",
+                "doc_id": da,
+                "chunk_id": "",
+                "section": "So sánh đa tài liệu",
+            }
+        )
+
+    # Verify every chip via real EvidenceVerifier + OutOfScopeGuard (never emit a chip that gets refused!)
+    from webapp.evidence_verifier import EvidenceVerifier
+    from webapp.section_pipeline import OutOfScopeGuard
+
+    verified: List[Dict[str, Any]] = []
+    seen_q: set = {q_low}
+    for cand in candidates:
+        cq = cand["question"].strip()
+        if not cq or cq.lower() in seen_q:
+            continue
+        try:
+            hits = engine.retrieve(query=cq, top_k=3, active_doc_ids=valid_ids)
+            if not hits or not any(str(h.get("doc_id") or "") in allowed_set for h in hits):
+                continue
+            ver = EvidenceVerifier.verify(
+                query=cq,
+                hits=[(h, float(h.get("score", 0.0))) for h in hits],
+                allowed_doc_ids=allowed_set,
+            )
+            if not ver.should_answer:
+                continue
+            if OutOfScopeGuard.should_refuse(cq, hits):
+                continue
+        except Exception:
+            continue
+        seen_q.add(cq.lower())
+        verified.append(
+            {
+                "question": cq,
+                "kind": cand["kind"],
+                "doc_id": cand["doc_id"],
+                "chunk_id": cand["chunk_id"],
+                "verified": True,
+            }
+        )
+        if len(verified) >= max_chips:
+            break
+    return verified
+
+
 def build_offline_audio_script(
     engine: Any,
     *,

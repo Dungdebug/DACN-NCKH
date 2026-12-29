@@ -135,6 +135,19 @@
   const sumTelemetry = $id("studioSummaryTelemetry");
   const composerSummarizeBtn = $id("summarizeChatBtn");
 
+  // v9.5 Zero-LLM Studio Artifacts refs (Flashcards, Slides, KPI Infographic SVG)
+  const fcRunBtn = $id("studioFlashcardsRunBtn");
+  const fcProgress = $id("studioFlashcardsProgress");
+  const fcTelemetry = $id("studioFlashcardsTelemetry");
+  const fcOutput = $id("studioFlashcardsOutput");
+  const slRunBtn = $id("studioSlidesRunBtn");
+  const slPrintBtn = $id("studioSlidesPrintBtn");
+  const slTelemetry = $id("studioSlidesTelemetry");
+  const slOutput = $id("studioSlidesOutput");
+  const igRunBtn = $id("studioInfographicRunBtn");
+  const igTelemetry = $id("studioInfographicTelemetry");
+  const igOutput = $id("studioInfographicOutput");
+
   // Dashboard Algorithm Map refs
   const algoInventoryHost = $id("benchAlgoInventoryHost");
   const algoLayersHost = $id("benchAlgoLayersHost");
@@ -1446,13 +1459,15 @@
     srcOutput.innerHTML = `<div class="studio-loading">Đang mở ngữ cảnh tài liệu &amp; định vị câu bằng chứng...</div>`;
     try {
       const qs = new URLSearchParams();
+      const sentId = cit.highlight_sentence_id || cit.sentence_id || "";
+      const spText = cit.highlight_span_text || cit.span_text || "";
       if (cit.chunk_id) qs.set("chunk_id", cit.chunk_id);
-      if (cit.highlight_sentence_id) qs.set("sentence_id", cit.highlight_sentence_id);
+      if (sentId) qs.set("sentence_id", sentId);
       if (cit.highlight_start != null) qs.set("highlight_start", String(cit.highlight_start));
       if (cit.highlight_end != null) qs.set("highlight_end", String(cit.highlight_end));
       if (cit.highlight_span_start != null) qs.set("span_start", String(cit.highlight_span_start));
       if (cit.highlight_span_end != null) qs.set("span_end", String(cit.highlight_span_end));
-      if (cit.highlight_span_text) qs.set("span_text", cit.highlight_span_text);
+      if (spText) qs.set("span_text", spText);
       if (cit.document_version != null) qs.set("version", String(cit.document_version));
 
       const nbId = studioState.activeNotebookId || "default";
@@ -1770,6 +1785,343 @@
     if (!data || !Array.isArray(data.nodes) || !data.nodes.length) return;
     renderMindmap(data);
   }
+
+  // ========================================================================
+  // v9.5 Zero-LLM Studio Artifacts: Flashcards (CSS Flip), Slides (Print PDF), Infographic SVG
+  // ========================================================================
+  function getActiveEnabledDocIds() {
+    const st = typeof hooks().getState === "function" ? hooks().getState() : { documents: [] };
+    return (st.documents || []).filter((d) => d.enabled).map((d) => d.doc_id);
+  }
+
+  let _fcCards = [];
+  let _fcIdx = 0;
+  let _fcFlipped = false;
+  let _fcKnown = new Set();
+
+  function renderFlashcardDeck() {
+    if (!fcOutput) return;
+    if (!_fcCards.length) {
+      if (fcProgress) fcProgress.classList.add("hidden");
+      fcOutput.innerHTML = `<div class="studio-empty">Không tìm thấy đủ dữ kiện để tạo thẻ ghi nhớ trong tài liệu đang bật.</div>`;
+      return;
+    }
+    if (fcProgress) {
+      fcProgress.classList.remove("hidden");
+      fcProgress.textContent = `${_fcKnown.size} / ${_fcCards.length} đã thuộc`;
+    }
+    const card = _fcCards[_fcIdx];
+    const isKnown = _fcKnown.has(card.card_id);
+    fcOutput.innerHTML = `
+      <div class="fc-deck-wrap">
+        <div class="fc-card-stage ${_fcFlipped ? "is-flipped" : ""}" id="fcFlipCard" tabindex="0" role="button" aria-label="Lật thẻ ghi nhớ">
+          <div class="fc-card-inner">
+            <div class="fc-face fc-front">
+              <div class="fc-meta-row">
+                <span class="studio-badge">${esc(card.tag || "Dữ kiện")}</span>
+                <span class="fc-counter">Thẻ ${_fcIdx + 1} / ${_fcCards.length}</span>
+              </div>
+              <div class="fc-question">${esc(card.front)}</div>
+              <div class="fc-hint">Bấm vào thẻ để lật xem đáp án gốc</div>
+            </div>
+            <div class="fc-face fc-back">
+              <div class="fc-meta-row">
+                <span class="studio-badge ok">Đáp án xác thực</span>
+                <button type="button" class="briefing-cit-btn" id="fcJumpSourceBtn">[${card.cit_index || 1}] Xem nguồn</button>
+              </div>
+              <div class="fc-answer">${esc(card.back)}</div>
+              <blockquote class="fc-quote">"${esc(card.context_quote || "")}"</blockquote>
+              <div class="fc-source-line">${esc(card.doc_name)} • ${esc(card.section)}</div>
+            </div>
+          </div>
+        </div>
+        <div class="studio-btn-row fc-nav-row">
+          <button type="button" class="mini-action-btn" id="fcPrevBtn" ${_fcIdx === 0 ? "disabled" : ""}>← Trước</button>
+          <button type="button" class="mini-action-btn ${isKnown ? "primary" : ""}" id="fcToggleKnownBtn">${isKnown ? "✓ Đã thuộc" : "Đánh dấu đã thuộc"}</button>
+          <button type="button" class="mini-action-btn" id="fcNextBtn" ${_fcIdx >= _fcCards.length - 1 ? "disabled" : ""}>Tiếp →</button>
+        </div>
+      </div>
+    `;
+    const flipEl = $id("fcFlipCard");
+    if (flipEl) {
+      flipEl.addEventListener("click", (ev) => {
+        if (ev.target && ev.target.closest("#fcJumpSourceBtn")) return;
+        _fcFlipped = !_fcFlipped;
+        flipEl.classList.toggle("is-flipped", _fcFlipped);
+      });
+    }
+    const jumpBtn = $id("fcJumpSourceBtn");
+    if (jumpBtn) {
+      jumpBtn.addEventListener("click", () => {
+        openSourceViewer({
+          doc_id: card.doc_id,
+          doc_name: card.doc_name,
+          document_version: card.document_version,
+          chunk_id: card.chunk_id,
+          sentence_id: card.sentence_id,
+          span_text: card.back,
+        });
+      });
+    }
+    const prevBtn = $id("fcPrevBtn");
+    const nextBtn = $id("fcNextBtn");
+    const knownBtn = $id("fcToggleKnownBtn");
+    if (prevBtn) prevBtn.addEventListener("click", () => { if (_fcIdx > 0) { _fcIdx -= 1; _fcFlipped = false; renderFlashcardDeck(); } });
+    if (nextBtn) nextBtn.addEventListener("click", () => { if (_fcIdx < _fcCards.length - 1) { _fcIdx += 1; _fcFlipped = false; renderFlashcardDeck(); } });
+    if (knownBtn) {
+      knownBtn.addEventListener("click", () => {
+        if (_fcKnown.has(card.card_id)) _fcKnown.delete(card.card_id);
+        else _fcKnown.add(card.card_id);
+        renderFlashcardDeck();
+      });
+    }
+  }
+
+  async function runFlashcards() {
+    const activeIds = getActiveEnabledDocIds();
+    if (!activeIds.length) {
+      toast("Hãy bật ít nhất 1 tài liệu ở cột Nguồn để tạo Thẻ ghi nhớ.");
+      return;
+    }
+    if (fcRunBtn) fcRunBtn.disabled = true;
+    if (fcOutput) fcOutput.innerHTML = `<div class="studio-loading">Đang trích xuất Thẻ ghi nhớ (FactGraph + Head 5 Zero-LLM)...</div>`;
+    try {
+      const res = await fetch("/api/studio/flashcards", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notebook_id: studioState.activeNotebookId || "default", doc_ids: activeIds, max_items: 12 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Lỗi tạo Thẻ ghi nhớ");
+      _fcCards = data.cards || [];
+      _fcIdx = 0;
+      _fcFlipped = false;
+      _fcKnown = new Set();
+      if (fcTelemetry) {
+        fcTelemetry.innerHTML = `
+          <span class="studio-badge ok">${_fcCards.length} thẻ</span>
+          <span class="studio-badge">${esc(data.telemetry?.latency_ms ?? 0)} ms</span>
+          <div class="studio-prov-line">${esc(data.telemetry?.algorithm || "FactGraph + Head 5")}</div>
+        `;
+      }
+      renderFlashcardDeck();
+    } catch (err) {
+      if (fcOutput) fcOutput.innerHTML = `<div class="studio-error">${esc(err.message)}</div>`;
+    } finally {
+      if (fcRunBtn) fcRunBtn.disabled = false;
+    }
+  }
+
+  let _slData = null;
+  let _slIdx = 0;
+
+  function renderSlidesDeck() {
+    if (!slOutput || !_slData) return;
+    const slides = _slData.slides || [];
+    if (!slides.length) {
+      slOutput.innerHTML = `<div class="studio-empty">Không đủ nội dung để dựng slide từ tài liệu đang bật.</div>`;
+      return;
+    }
+    const s = slides[_slIdx];
+    const kpiHtml = (s.kpis || []).length
+      ? `<div class="sl-kpi-row">${s.kpis.map((k) => `<div class="sl-kpi"><div class="sl-kpi-val">${esc(k.value)}</div><div class="sl-kpi-lbl">${esc(k.label)}</div></div>`).join("")}</div>`
+      : "";
+    const bulletsHtml = (s.bullets || [])
+      .map(
+        (b, bi) => `<li>${esc(b.text)} ${b.cit_index ? `<button type="button" class="briefing-cit-btn sl-cit-btn" data-bi="${bi}">[${b.cit_index}]</button>` : ""}</li>`
+      )
+      .join("");
+    slOutput.innerHTML = `
+      <div class="sl-deck-wrap">
+        <article class="sl-stage sl-kind-${esc(s.kind)}">
+          <div class="sl-head">
+            <span class="studio-badge">Slide ${s.slide_no} / ${slides.length}</span>
+            <span class="sl-sub">${esc(s.subtitle || "")}</span>
+          </div>
+          <h4 class="sl-title">${esc(s.title)}</h4>
+          ${kpiHtml}
+          <ul class="sl-bullets">${bulletsHtml}</ul>
+        </article>
+        <div class="studio-btn-row sl-nav-row">
+          <button type="button" class="mini-action-btn" id="slPrevBtn" ${_slIdx === 0 ? "disabled" : ""}>← Slide trước</button>
+          <button type="button" class="mini-action-btn" id="slNextBtn" ${_slIdx >= slides.length - 1 ? "disabled" : ""}>Slide tiếp →</button>
+        </div>
+      </div>
+    `;
+    slOutput.querySelectorAll(".sl-cit-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const b = (s.bullets || [])[Number(btn.getAttribute("data-bi"))];
+        if (b && b.doc_id) {
+          openSourceViewer({ doc_id: b.doc_id, doc_name: b.doc_name, chunk_id: b.chunk_id, sentence_id: b.sentence_id });
+        }
+      });
+    });
+    const prevBtn = $id("slPrevBtn");
+    const nextBtn = $id("slNextBtn");
+    if (prevBtn) prevBtn.addEventListener("click", () => { if (_slIdx > 0) { _slIdx -= 1; renderSlidesDeck(); } });
+    if (nextBtn) nextBtn.addEventListener("click", () => { if (_slIdx < slides.length - 1) { _slIdx += 1; renderSlidesDeck(); } });
+  }
+
+  function printSlidesToPdf() {
+    if (!_slData || !(_slData.slides || []).length) return;
+    const win = window.open("", "_blank", "width=1024,height=720");
+    if (!win) {
+      toast("Trình duyệt đang chặn cửa sổ in. Hãy cho phép pop-up rồi bấm lại.");
+      return;
+    }
+    const pages = (_slData.slides || [])
+      .map(
+        (s) => `
+          <section class="print-slide">
+            <div class="ps-meta">Slide ${s.slide_no} • ${esc(s.subtitle || "")}</div>
+            <h2>${esc(s.title)}</h2>
+            ${(s.kpis || []).length ? `<div class="ps-kpis">${s.kpis.map((k) => `<div class="ps-kpi"><b>${esc(k.value)}</b><span>${esc(k.label)}</span></div>`).join("")}</div>` : ""}
+            <ul>${(s.bullets || []).map((b) => `<li>${esc(b.text)}${b.cit_index ? ` [${b.cit_index}]` : ""}</li>`).join("")}</ul>
+          </section>`
+      )
+      .join("");
+    win.document.write(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><title>${esc(_slData.title || "Slides")}</title>
+      <style>
+        @page { size: landscape; margin: 14mm; }
+        body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; margin: 0; background: #fff; }
+        .print-slide { page-break-after: always; border: 1px solid #cbd5e1; border-radius: 12px; padding: 28px 34px; min-height: 82vh; box-sizing: border-box; }
+        .print-slide:last-child { page-break-after: auto; }
+        .ps-meta { font-size: 12px; color: #475569; margin-bottom: 8px; }
+        h2 { margin: 0 0 16px; font-size: 24px; color: #1e293b; }
+        .ps-kpis { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+        .ps-kpi { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 14px; background: #f8fafc; }
+        .ps-kpi b { display: block; font-size: 18px; color: #2563eb; }
+        .ps-kpi span { font-size: 12px; color: #475569; }
+        ul { line-height: 1.65; font-size: 15px; padding-left: 20px; }
+        li { margin-bottom: 8px; }
+      </style></head><body>${pages}</body></html>`);
+    win.document.close();
+    win.focus();
+    setTimeout(() => win.print(), 250);
+  }
+
+  async function runSlides() {
+    const activeIds = getActiveEnabledDocIds();
+    if (!activeIds.length) {
+      toast("Hãy bật ít nhất 1 tài liệu ở cột Nguồn để dựng Bản trình bày.");
+      return;
+    }
+    if (slRunBtn) slRunBtn.disabled = true;
+    if (slOutput) slOutput.innerHTML = `<div class="studio-loading">Đang dựng Bản trình bày 100% Zero-LLM...</div>`;
+    try {
+      const res = await fetch("/api/studio/slides", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notebook_id: studioState.activeNotebookId || "default", doc_ids: activeIds, max_items: 10 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Lỗi dựng Slide");
+      _slData = data;
+      _slIdx = 0;
+      if (slPrintBtn) slPrintBtn.disabled = !(data.slides || []).length;
+      if (slTelemetry) {
+        slTelemetry.innerHTML = `
+          <span class="studio-badge ok">${(data.slides || []).length} slide</span>
+          <span class="studio-badge">${esc(data.telemetry?.latency_ms ?? 0)} ms</span>
+          <div class="studio-prov-line">${esc(data.telemetry?.algorithm || "SA-CMS + FactGraph")}</div>
+        `;
+      }
+      renderSlidesDeck();
+    } catch (err) {
+      if (slOutput) slOutput.innerHTML = `<div class="studio-error">${esc(err.message)}</div>`;
+    } finally {
+      if (slRunBtn) slRunBtn.disabled = false;
+    }
+  }
+
+  async function runInfographic() {
+    const activeIds = getActiveEnabledDocIds();
+    if (!activeIds.length) {
+      toast("Hãy bật ít nhất 1 tài liệu ở cột Nguồn để tổng hợp KPI.");
+      return;
+    }
+    if (igRunBtn) igRunBtn.disabled = true;
+    if (igOutput) igOutput.innerHTML = `<div class="studio-loading">Đang trích xuất KPI &amp; vẽ biểu đồ SVG nội tuyến...</div>`;
+    try {
+      const res = await fetch("/api/studio/infographic", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notebook_id: studioState.activeNotebookId || "default", doc_ids: activeIds, max_items: 8 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Lỗi tạo Infographic");
+      const kpis = data.kpi_cards || [];
+      const charts = data.charts || [];
+      if (igTelemetry) {
+        igTelemetry.innerHTML = `
+          <span class="studio-badge ok">${kpis.length} KPI</span>
+          <span class="studio-badge">${charts.length} biểu đồ SVG</span>
+          <span class="studio-badge">${esc(data.telemetry?.latency_ms ?? 0)} ms</span>
+        `;
+      }
+      if (!kpis.length && !charts.length) {
+        igOutput.innerHTML = `<div class="studio-empty">Tài liệu đang bật không có đủ số liệu có đơn vị để lập KPI hoặc biểu đồ tương thích.</div>`;
+        return;
+      }
+      const kpiHtml = kpis.length
+        ? `<div class="ig-kpi-grid">${kpis
+            .map(
+              (k, ki) => `<button type="button" class="ig-kpi-card" data-ki="${ki}" title="${esc(k.sentence_text)}">
+                <div class="ig-kpi-val">${esc(k.value_surface)}</div>
+                <div class="ig-kpi-subj">${esc(k.subject)}</div>
+                <div class="ig-kpi-doc">[${k.cit_index}] ${esc(k.doc_name)}</div>
+              </button>`
+            )
+            .join("")}</div>`
+        : "";
+      const chartsHtml = charts
+        .map((ch, ci) => {
+          const rowH = 30;
+          const svgH = Math.max(40, (ch.bars || []).length * rowH + 10);
+          const barsSvg = (ch.bars || [])
+            .map((b, bi) => {
+              const y = bi * rowH + 4;
+              const barW = Math.max(8, Math.round((Number(b.pct_width) || 10) * 1.45));
+              return `
+                <g class="ig-svg-row" data-ci="${ci}" data-bi="${bi}" style="cursor:pointer;">
+                  <text x="0" y="${y + 15}" class="ig-svg-lbl">${esc((b.subject || "").slice(0, 18))}</text>
+                  <rect x="115" y="${y + 3}" width="${barW}" height="18" rx="4" class="ig-svg-bar" />
+                  <text x="${120 + barW}" y="${y + 16}" class="ig-svg-val">${esc(b.value_surface)} [${b.cit_index}]</text>
+                </g>`;
+            })
+            .join("");
+          return `
+            <div class="ig-chart-card">
+              <div class="ig-chart-title">${esc(ch.dimension_label)}</div>
+              <svg viewBox="0 0 340 ${svgH}" class="ig-svg" role="img" aria-label="${esc(ch.dimension_label)}">${barsSvg}</svg>
+            </div>`;
+        })
+        .join("");
+      igOutput.innerHTML = `${kpiHtml}${chartsHtml}`;
+      igOutput.querySelectorAll(".ig-kpi-card").forEach((el) => {
+        el.addEventListener("click", () => {
+          const k = kpis[Number(el.getAttribute("data-ki"))];
+          if (k) openSourceViewer({ doc_id: k.doc_id, doc_name: k.doc_name, document_version: k.document_version, chunk_id: k.chunk_id, sentence_id: k.sentence_id, span_text: k.value_surface });
+        });
+      });
+      igOutput.querySelectorAll(".ig-svg-row").forEach((el) => {
+        el.addEventListener("click", () => {
+          const ch = charts[Number(el.getAttribute("data-ci"))];
+          const b = ch && (ch.bars || [])[Number(el.getAttribute("data-bi"))];
+          if (b) openSourceViewer({ doc_id: b.doc_id, doc_name: b.doc_name, document_version: b.document_version, chunk_id: b.chunk_id, sentence_id: b.sentence_id, span_text: b.value_surface });
+        });
+      });
+    } catch (err) {
+      if (igOutput) igOutput.innerHTML = `<div class="studio-error">${esc(err.message)}</div>`;
+    } finally {
+      if (igRunBtn) igRunBtn.disabled = false;
+    }
+  }
+
+  if (fcRunBtn) fcRunBtn.addEventListener("click", runFlashcards);
+  if (slRunBtn) slRunBtn.addEventListener("click", runSlides);
+  if (slPrintBtn) slPrintBtn.addEventListener("click", printSlidesToPdf);
+  if (igRunBtn) igRunBtn.addEventListener("click", runInfographic);
 
   // Re-render SVG mindmaps smoothly when user switches Dark / Light theme
   if (typeof MutationObserver !== "undefined") {
