@@ -75,7 +75,11 @@ _MULTIDOC_YESNO_GUARD_RE = re.compile(
 _MULTIDOC_TOPIC_Q_GUARD_RE = re.compile(
     r"\b(?:ve|lien\s+quan\s+den|about|regarding|concerning)\s+"
     r"(?!(?:ca|tat\s+ca|toan\s+bo|cac|nhung|2|hai|3|ba|\d+)\s+(?:tai\s+lieu|file|nguon|van\s+ban|docs?|files?|documents?|sources?)\b)"
-    r"\S.{0,100}\?\s*$",
+    r"\S.{0,100}\??\s*$",
+    re.IGNORECASE,
+)
+_SINGLE_DOC_DEMO_RE = re.compile(
+    r"\b(?:(?:tai\s+lieu|file|van\s+ban|nguon|bao\s+cao)\s+(?:nay|do|hien\s+tai)|(?:this|that|current)\s+(?:doc|document|file|source|paper))\b",
     re.IGNORECASE,
 )
 _QA_GEN_CUES = (
@@ -108,11 +112,12 @@ def detect_multidoc_studio_intent(query: str, active_doc_count: int) -> Optional
         has_narrow_q_guard = bool(
             _MULTIDOC_YESNO_GUARD_RE.search(norm_q) or _MULTIDOC_TOPIC_Q_GUARD_RE.search(norm_q)
         )
+        has_single_doc_ref = bool(_SINGLE_DOC_DEMO_RE.search(norm_q)) and not has_multi_cue
         if has_sum_verb and has_multi_cue and not has_chapter_ref and not has_narrow_q_guard:
             return "multidoc_summary"
-        # Short bare "tóm tắt" / "tóm tắt giúp tôi" when >= 2 docs are active and no specific topic/chapter
+        # Short bare "tóm tắt" / "tóm tắt giúp tôi" when >= 2 docs are active and no specific topic/chapter/single-doc cue
         toks = re.findall(r"[a-z0-9]+", norm_q)
-        if has_sum_verb and len(toks) <= 5 and not has_chapter_ref:
+        if has_sum_verb and len(toks) <= 5 and not has_chapter_ref and not has_narrow_q_guard and not has_single_doc_ref:
             generic_words = {
                 "tom", "tat", "tong", "hop", "quan", "giup", "toi", "minh", "cho",
                 "xem", "di", "nhe", "nay", "cac", "tai", "lieu", "file", "ca", "hai", "2",
@@ -265,7 +270,7 @@ def _select_doc_key_sentences(
 
     bullets: List[Dict[str, Any]] = []
     citations: List[Dict[str, Any]] = []
-    seen_cids: Set[str] = set()
+    seen_cit_keys: Set[Tuple[str, str]] = set()
     for idx in chosen_idxs:
         c = cand_sents[idx]
         badge = ""
@@ -289,8 +294,10 @@ def _select_doc_key_sentences(
                 "salience": c["salience"],
             }
         )
-        if c["chunk_id"] not in seen_cids:
-            seen_cids.add(c["chunk_id"])
+        sent_norm = re.sub(r"\s+", " ", c["text"].strip().lower())
+        cit_key = (c["chunk_id"], sent_norm)
+        if cit_key not in seen_cit_keys:
+            seen_cit_keys.add(cit_key)
             citations.append(
                 {
                     "doc_id": doc_id,
@@ -359,38 +366,47 @@ def _extract_fact_graph_version_deltas(
     doc_meta: Dict[str, Tuple[Optional[int], Tuple[str, ...], Set[str], Set[str]]] = {}
     for did in target_ids:
         raw_name = doc_names.get(did, did)
-        no_ext = re.sub(r"\.[a-z0-9]{1,5}$", "", raw_name, flags=re.IGNORECASE)
+        no_ext = re.sub(r"\.(?:pdf|docx|doc|md|txt|csv|json|html|htm|rtf)$", "", raw_name, flags=re.IGNORECASE)
         norm_name = re.sub(r"[_\-]+|(?<!\d)\.(?!\d)", " ", _strip_accents(no_ext.lower()))
         name_years = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", norm_name)]
         doc_years = fg.doc_years.get(did, set())
         yr = name_years[0] if name_years else (next(iter(doc_years)) if len(doc_years) == 1 else None)
-        vers = tuple(re.findall(r"\b(?:v\d+(?:\.\d+)?|ver\s*\d+(?:\.\d+)?|rev\s*\d+(?:\.\d+)?|ban\s*\d+(?:\.\d+)?)\b", norm_name))
-        stem = re.sub(
-            r"\b(?:(?:19|20)\d{2}|v\d+(?:\.\d+)?|ver\s*\d+(?:\.\d+)?|rev\s*\d+(?:\.\d+)?|ban\s*\d+(?:\.\d+)?|tai|lieu|doc|file|bao|cao|report)\b",
+        vers = tuple(
+            re.findall(
+                r"\b(?:v\d+(?:\.\d+)*|ver\s*\d+(?:\.\d+)*|rev\s*\d+(?:\.\d+)*|ban\s*\d+(?:\.\d+)*)\b",
+                norm_name,
+            )
+        )
+        raw_stem = re.sub(
+            r"\b(?:(?:19|20)\d{2}|v\d+(?:\.\d+)*|ver\s*\d+(?:\.\d+)*|rev\s*\d+(?:\.\d+)*|ban\s*\d+(?:\.\d+)*)\b",
             " ",
             norm_name,
         )
+        stem = re.sub(
+            r"\b(?:tai|lieu|doc|file|bao|cao|report)\b",
+            " ",
+            raw_stem,
+        )
         stem_toks = set(re.findall(r"[a-z0-9]{2,}", stem))
-        secs = {
-            re.sub(r"\s+", " ", _strip_accents((getattr(ch, "section", "") or "").lower())).strip()
-            for ch in active_chunks
-            if getattr(ch, "doc_id", "") == did and getattr(ch, "section", "")
-        }
-        doc_meta[did] = (yr, vers, stem_toks, secs)
+        raw_stem_toks = set(re.findall(r"[a-z0-9]{2,}", raw_stem))
+        doc_meta[did] = (yr, vers, stem_toks, raw_stem_toks)
 
     paired_docs: List[Tuple[str, str]] = []
     for i in range(len(target_ids)):
         for j in range(i + 1, len(target_ids)):
             d1, d2 = target_ids[i], target_ids[j]
-            y1, v1, st1, sc1 = doc_meta[d1]
-            y2, v2, st2, sc2 = doc_meta[d2]
+            y1, v1, st1, rst1 = doc_meta[d1]
+            y2, v2, st2, rst2 = doc_meta[d2]
             diff_year = y1 is not None and y2 is not None and y1 != y2
             vk1, vk2 = _ver_num_key(v1), _ver_num_key(v2)
             diff_ver = bool(vk1) and bool(vk2) and vk1 != vk2
             if not (diff_year or diff_ver):
                 continue
-            stem_jacc = len(st1 & st2) / max(1, len(st1 | st2)) if (st1 and st2) else 0.0
-            if stem_jacc >= 0.5 or len(sc1 & sc2) >= 1 or len(target_ids) == 2:
+            if st1 or st2:
+                same_stem = bool(st1 and st2 and (len(st1 & st2) / len(st1 | st2)) >= 0.5)
+            else:
+                same_stem = bool(rst1 and rst2 and (len(rst1 & rst2) / len(rst1 | rst2)) >= 0.5)
+            if same_stem:
                 if (diff_year and y1 > y2) or (not diff_year and vk1 > vk2):
                     d1, d2 = d2, d1
                 paired_docs.append((d1, d2))
@@ -581,16 +597,20 @@ def synthesize_multidoc_summary(
         bullets, cits = _select_doc_key_sentences(
             engine, did, runtime, max_bullets=bullets_per_doc, heads_used=heads_used
         )
-        # Assign sequential global citation indices [1], [2], ...
+        # Assign sequential global citation indices [1], [2], ... keyed per (chunk_id, sentence)
+        sent_to_cit_idx: Dict[Tuple[str, str], int] = {}
         chunk_to_cit_idx: Dict[str, int] = {}
         for c in cits:
             idx_num = len(all_citations) + 1
             c["index"] = idx_num
             all_citations.append(c)
-            chunk_to_cit_idx[c["chunk_id"]] = idx_num
+            s_norm = re.sub(r"\s+", " ", str(c.get("text") or "").strip().lower())
+            sent_to_cit_idx[(c["chunk_id"], s_norm)] = idx_num
+            chunk_to_cit_idx.setdefault(c["chunk_id"], idx_num)
             global_chunk_to_cit.setdefault(c["chunk_id"], idx_num)
         for b in bullets:
-            b["cit_index"] = chunk_to_cit_idx.get(b["chunk_id"], 1)
+            s_norm = re.sub(r"\s+", " ", str(b.get("text") or "").strip().lower())
+            b["cit_index"] = sent_to_cit_idx.get((b["chunk_id"], s_norm), chunk_to_cit_idx.get(b["chunk_id"], 1))
 
         cms_node = engine.cms_memory.get_document_node(did) if hasattr(engine, "cms_memory") else None
         per_doc_summaries.append(

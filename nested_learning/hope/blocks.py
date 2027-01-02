@@ -11,7 +11,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from nested_learning.cms.blocks import ResidualMLPBlock
+from nested_learning.cms.blocks import ResidualMLPBlock, make_rmsnorm
 from nested_learning.cms.continuum_memory import ContinuumMemorySystem
 from nested_learning.cms.structure_aligned_cms import StructureAlignedCMS
 from nested_learning.titans.self_referential_titans import DeepSelfReferentialTitans
@@ -177,8 +177,7 @@ class HOPEBlock(nn.Module):
         self.mixer_type = mixer_type
         self.use_cms = use_cms
 
-        NormCls = nn.RMSNorm if hasattr(nn, "RMSNorm") else nn.LayerNorm
-        self.pre_mixer_norm = NormCls(d_model)
+        self.pre_mixer_norm = make_rmsnorm(d_model)
 
         if mixer_type in ("titans", "titans_baseline"):
             self.mixer = DeepSelfReferentialTitans(
@@ -242,7 +241,7 @@ class HOPEBlock(nn.Module):
                 dropout=0.0 if structure_aligned_cms else dropout,
                 inner_optimizer=cms_inner_optimizer,
             )
-            self.post_mixer_norm = NormCls(d_model) if cms_variant == "independent" else None
+            self.post_mixer_norm = make_rmsnorm(d_model) if cms_variant == "independent" else None
             self.static_ffn = None
         else:
             self.cms = None

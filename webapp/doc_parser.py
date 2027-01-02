@@ -221,11 +221,12 @@ def _format_word_paragraph(
     norm_line = _strip_accents(txt).strip()
     style_low = (style_name or "").lower()
 
-    # Never promote Table-of-Contents lines (dotted leaders or trailing stuck page numbers like "CHƯƠNG 2...13")
+    # Never promote Table-of-Contents lines (TOC style, dot leaders, or tab/multi-space + trailing page number)
     is_toc_line = bool(
         "toc" in style_low
         or txt.count("....") >= 1
-        or re.search(r"[A-Za-zÀ-ỹ]\d{1,3}$", txt)
+        or re.search(r"(?:\.{3,}|…|\.\s+\.\s+\.)\s*\d{1,4}\s*$", txt)
+        or re.search(r"(?:\t|\s{2,})\d{1,4}\s*$", txt)
     )
     if is_toc_line:
         return txt
@@ -869,10 +870,10 @@ def extract_file_report(
             extractor="doc",
         )
     if ext == ".json":
-        raw = read_text_smart(fpath)
+        raw = unicodedata.normalize("NFC", read_text_smart(fpath))
         try:
             obj = json.loads(raw)
-            txt = json.dumps(obj, indent=2, ensure_ascii=False)
+            txt = unicodedata.normalize("NFC", json.dumps(obj, indent=2, ensure_ascii=False))
         except Exception:
             txt = raw
         if progress_cb is not None:
@@ -885,7 +886,7 @@ def extract_file_report(
             status="ready" if txt.strip() else "failed",
             extractor="json",
         )
-    txt = read_text_smart(fpath)
+    txt = unicodedata.normalize("NFC", read_text_smart(fpath))
     if progress_cb is not None:
         progress_cb(1, 1)
     return ExtractionReport(

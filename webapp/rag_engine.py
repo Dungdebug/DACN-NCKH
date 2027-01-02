@@ -50,7 +50,7 @@ from webapp.section_pipeline import (
     chunk_pdf_by_headings,
     word_safe_split,
 )
-from webapp.synthesizer import StructuredExtractiveSynthesizer
+from webapp.synthesizer import StructuredExtractiveSynthesizer, SynthesisResult
 from webapp.vector_store import LocalVectorStore
 
 
@@ -806,6 +806,36 @@ class DocumentRAGEngine:
         text, _ = cls._extract_file_text_with_warnings(fpath)
         return text
 
+    @staticmethod
+    def _sanitize_upload_filename(raw_name: str, max_len: int = 120) -> str:
+        base_name = Path((raw_name or "").replace("\\", "/")).name
+        safe_name = re.sub(r"[^a-zA-Z0-9._\-\u00C0-\u024F\u1E00-\u1EFF ]+", "_", base_name).strip(" .")
+        if not safe_name:
+            return f"document_{uuid.uuid4().hex[:6]}.txt"
+        ext = Path(safe_name).suffix
+        if len(ext) > 16:
+            ext = ext[:16]
+        stem = safe_name[: len(safe_name) - len(ext)] if ext else safe_name
+        max_stem = max(1, max_len - len(ext))
+        if len(stem) > max_stem:
+            stem = stem[:max_stem].rstrip(" ._-") or f"doc_{uuid.uuid4().hex[:6]}"
+        return f"{stem}{ext}"
+
+    def _unlink_upload_if_unreferenced(self, source_path: str, exclude_path: Optional[Path] = None) -> None:
+        if not source_path:
+            return
+        if any(d.source_path == source_path for d in self.documents.values()):
+            return
+        fpath = self.root / source_path
+        if exclude_path is not None:
+            try:
+                if fpath.resolve() == exclude_path.resolve():
+                    return
+            except OSError:
+                pass
+        if fpath.exists() and fpath.is_file():
+            fpath.unlink(missing_ok=True)
+
     def upload_documents_batch(
         self,
         items: List[Tuple[str, bytes]],
@@ -839,15 +869,14 @@ class DocumentRAGEngine:
                 skipped.append({"file": raw_rel_name, "reason": "Vượt quá 25 MB"})
                 continue
 
-            safe_base = re.sub(r"[^a-zA-Z0-9._\-\u00C0-\u024F\u1E00-\u1EFF ]+", "_", base_name).strip()
-            if not safe_base:
-                safe_base = f"document_{uuid.uuid4().hex[:6]}{ext or '.txt'}"
-            h8 = hashlib.sha1(f"{rel_norm}:{len(content_bytes)}".encode("utf-8")).hexdigest()[:8]
-            stored_name = f"{h8}_{safe_base}"
+            safe_base = self._sanitize_upload_filename(base_name, max_len=100)
+            path_h8 = hashlib.sha256(rel_norm.encode("utf-8")).hexdigest()[:8]
+            content_sha = hashlib.sha256(content_bytes).hexdigest()[:8]
+            stored_name = f"{path_h8}_{content_sha[:6]}_{self._sanitize_upload_filename(safe_base, max_len=104)}"
             dest = self.uploads_dir / stored_name
             dest.write_bytes(content_bytes)
             display_name = rel_norm if "/" in rel_norm else safe_base
-            doc_id = f"upload_{h8}_{Path(safe_base).stem[:32]}"
+            doc_id = f"upload_{path_h8}_{Path(safe_base).stem[:32]}"
             jobs.append((raw_rel_name, display_name, doc_id, stored_name, dest, ext))
 
         # Phase 2: Parallel text extraction OUTSIDE lock (max 4 workers)
@@ -861,7 +890,7 @@ class DocumentRAGEngine:
             if not rep.text.strip():
                 dest.unlink(missing_ok=True)
                 return ("skip", raw_rel_name, "Không trích xuất được văn bản")
-            return ("ok", raw_rel_name, display_name, doc_id, stored_name, ext, rep)
+            return ("ok", raw_rel_name, display_name, doc_id, stored_name, dest, ext, rep)
 
         parsed_results = []
         if len(jobs) > 1:
@@ -871,15 +900,36 @@ class DocumentRAGEngine:
             parsed_results = [_parse_job(j) for j in jobs]
 
         # Phase 3: Brief critical section to register chunks + single incremental index update
+        replaced_any = False
         with self.cms_memory.lock:
             for res in parsed_results:
                 if res[0] == "skip":
                     skipped.append({"file": res[1], "reason": res[2]})
                     continue
-                _, _raw_rel, display_name, doc_id, stored_name, ext, rep = res
+                _, _raw_rel, display_name, doc_id, stored_name, dest, ext, rep = res
                 has_md_headings = ext == ".md" or (
                     ext in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,9}\s+", rep.text))
                 )
+                existing_rec = next(
+                    (
+                        d
+                        for d in self.documents.values()
+                        if d.category == "uploaded" and (d.doc_id == doc_id or d.name == display_name)
+                    ),
+                    None,
+                )
+                old_source_path = ""
+                next_ver = 1
+                if existing_rec is not None:
+                    doc_id = existing_rec.doc_id
+                    old_source_path = existing_rec.source_path
+                    next_ver = int(existing_rec.version) + 1
+                    self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
+                    self.cms_memory.remove_document(doc_id)
+                    self.vector_store.delete_by_doc_id(doc_id)
+                    self._self_study_cache.pop(doc_id, None)
+                    replaced_any = True
+
                 before_count = len(self.chunks)
                 rec = self._add_document_from_text(
                     doc_id=doc_id,
@@ -890,8 +940,14 @@ class DocumentRAGEngine:
                     is_markdown=has_md_headings,
                     is_paper_pages=(ext == ".pdf"),
                     warnings=rep.warnings,
+                    document_version=next_ver,
                     extraction_report=rep,
                 )
+                if existing_rec is not None:
+                    rec.added_at = existing_rec.added_at
+                    rec.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+                    rec.enabled = existing_rec.enabled
+                    self._unlink_upload_if_unreferenced(old_source_path, exclude_path=dest)
                 all_new_chunks.extend(self.chunks[before_count:])
                 uploaded.append(rec.to_dict())
 
@@ -900,7 +956,27 @@ class DocumentRAGEngine:
                     if d.category == "builtin":
                         d.enabled = False
 
-            if all_new_chunks:
+            if replaced_any:
+                self._recompute_bm25_stats()
+                self._self_study_cache.clear()
+                if all_new_chunks:
+                    self.vector_store.upsert_chunks([
+                        {
+                            "chunk_id": ch.chunk_id,
+                            "doc_id": ch.doc_id,
+                            "doc_name": ch.doc_name,
+                            "section": ch.section_path or ch.section,
+                            "text": ch.text,
+                            "page_number": ch.page_number,
+                            "heading_path": ch.section_path or ch.section,
+                            "section_id": ch.section_id,
+                            "parent_section_id": ch.parent_section_id,
+                            "document_version": ch.document_version,
+                        }
+                        for ch in all_new_chunks
+                    ])
+                    self.prewarm_unified_cache(all_new_chunks)
+            elif all_new_chunks:
                 self._index_incremental_chunks(all_new_chunks)
 
         return {
@@ -919,10 +995,10 @@ class DocumentRAGEngine:
         cancel_event: Any = None,
         progress_cb: Optional[Any] = None,
     ) -> DocumentRecord:
-        safe_name = re.sub(r"[^a-zA-Z0-9._\-\u00C0-\u024F\u1E00-\u1EFF ]+", "_", filename).strip()
-        if not safe_name:
-            safe_name = f"document_{uuid.uuid4().hex[:6]}.txt"
-        dest = self.uploads_dir / safe_name
+        safe_name = self._sanitize_upload_filename(filename, max_len=120)
+        file_uid = uuid.uuid4().hex[:8]
+        stored_name = f"{file_uid}_{self._sanitize_upload_filename(safe_name, max_len=111)}"
+        dest = self.uploads_dir / stored_name
         dest.write_bytes(content_bytes)
 
         try:
@@ -930,6 +1006,9 @@ class DocumentRAGEngine:
         except InterruptedError:
             dest.unlink(missing_ok=True)
             raise
+        except Exception as exc:
+            dest.unlink(missing_ok=True)
+            raise ValueError(f"Tệp bị hỏng hoặc không thể đọc: {exc}") from exc
         if not rep.text.strip():
             dest.unlink(missing_ok=True)
             raise ValueError("Tệp không chứa văn bản có thể trích xuất được (nếu là PDF scan, cần cài OCR nội bộ).")
@@ -938,16 +1017,68 @@ class DocumentRAGEngine:
             dest.unlink(missing_ok=True)
             raise InterruptedError("Tác vụ nạp tài liệu đã bị hủy.")
 
-        doc_id = f"upload_{dest.stem}_{uuid.uuid4().hex[:4]}"
         has_md_headings = dest.suffix.lower() == ".md" or (
             dest.suffix.lower() in (".docx", ".doc") and bool(re.search(r"(?m)^#{1,9}\s+", rep.text))
         )
         with self.cms_memory.lock:
+            existing_rec = next(
+                (d for d in self.documents.values() if d.category == "uploaded" and d.name == safe_name),
+                None,
+            )
+            if existing_rec is not None:
+                doc_id = existing_rec.doc_id
+                old_source_path = existing_rec.source_path
+                next_ver = int(existing_rec.version) + 1
+                self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
+                self.cms_memory.remove_document(doc_id)
+                self.vector_store.delete_by_doc_id(doc_id)
+                self._self_study_cache.pop(doc_id, None)
+
+                before_count = len(self.chunks)
+                rec = self._add_document_from_text(
+                    doc_id=doc_id,
+                    name=safe_name,
+                    source_path=f"webapp/uploads/{stored_name}",
+                    text=rep.text,
+                    category="uploaded",
+                    is_markdown=has_md_headings,
+                    is_paper_pages=(dest.suffix.lower() == ".pdf"),
+                    warnings=rep.warnings,
+                    document_version=next_ver,
+                    extraction_report=rep,
+                )
+                rec.version = next_ver
+                rec.added_at = existing_rec.added_at
+                rec.updated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+                rec.enabled = existing_rec.enabled
+                self._unlink_upload_if_unreferenced(old_source_path, exclude_path=dest)
+                self._recompute_bm25_stats()
+                new_chunks = self.chunks[before_count:]
+                if new_chunks:
+                    self.vector_store.upsert_chunks([
+                        {
+                            "chunk_id": ch.chunk_id,
+                            "doc_id": ch.doc_id,
+                            "doc_name": ch.doc_name,
+                            "section": ch.section_path or ch.section,
+                            "text": ch.text,
+                            "page_number": ch.page_number,
+                            "heading_path": ch.section_path or ch.section,
+                            "section_id": ch.section_id,
+                            "parent_section_id": ch.parent_section_id,
+                            "document_version": ch.document_version,
+                        }
+                        for ch in new_chunks
+                    ])
+                    self.prewarm_unified_cache(new_chunks)
+                return rec
+
+            doc_id = f"upload_{Path(safe_name).stem[:40]}_{file_uid[:4]}"
             before_count = len(self.chunks)
             rec = self._add_document_from_text(
                 doc_id=doc_id,
                 name=safe_name,
-                source_path=f"webapp/uploads/{safe_name}",
+                source_path=f"webapp/uploads/{stored_name}",
                 text=rep.text,
                 category="uploaded",
                 is_markdown=has_md_headings,
@@ -965,13 +1096,17 @@ class DocumentRAGEngine:
         if old_rec is None:
             raise KeyError(f"Không tìm thấy tài liệu '{doc_id}'.")
 
-        safe_name = re.sub(r"[^a-zA-Z0-9._\-\u00C0-\u024F\u1E00-\u1EFF ]+", "_", filename).strip()
-        if not safe_name:
-            safe_name = old_rec.name or f"document_{uuid.uuid4().hex[:6]}.txt"
-        dest = self.uploads_dir / safe_name
+        safe_name = self._sanitize_upload_filename(filename or old_rec.name, max_len=120)
+        file_uid = uuid.uuid4().hex[:8]
+        stored_name = f"{file_uid}_{self._sanitize_upload_filename(safe_name, max_len=111)}"
+        dest = self.uploads_dir / stored_name
         dest.write_bytes(content_bytes)
 
-        rep = extract_file_report(dest)
+        try:
+            rep = extract_file_report(dest)
+        except Exception as exc:
+            dest.unlink(missing_ok=True)
+            raise ValueError(f"Tệp phiên bản mới bị hỏng hoặc không thể đọc: {exc}") from exc
         if not rep.text.strip():
             dest.unlink(missing_ok=True)
             raise ValueError("Tệp phiên bản mới không chứa văn bản có thể trích xuất được.")
@@ -984,6 +1119,7 @@ class DocumentRAGEngine:
 
         with self.cms_memory.lock:
             old_sec_map = self.cms_memory.get_section_text_map(doc_id)
+            old_source_path = old_rec.source_path
             self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
             self.cms_memory.remove_document(doc_id)
             self.vector_store.delete_by_doc_id(doc_id)
@@ -993,7 +1129,7 @@ class DocumentRAGEngine:
             rec = self._add_document_from_text(
                 doc_id=doc_id,
                 name=safe_name,
-                source_path=f"webapp/uploads/{safe_name}",
+                source_path=f"webapp/uploads/{stored_name}",
                 text=rep.text,
                 category="uploaded",
                 is_markdown=has_md_headings,
@@ -1008,6 +1144,7 @@ class DocumentRAGEngine:
             rec.enabled = old_rec.enabled
             rec.self_study_consolidated = False
             rec.self_study_qa_count = 0
+            self._unlink_upload_if_unreferenced(old_source_path, exclude_path=dest)
 
             new_sec_map = self.cms_memory.get_section_text_map(doc_id)
             delta = self.cms_memory.diff_document_versions(
@@ -1172,9 +1309,26 @@ class DocumentRAGEngine:
         if not p.exists():
             raise FileNotFoundError(f"Không tìm thấy tệp sao lưu bộ nhớ: {snapshot_path}")
 
-        data = json.loads(p.read_text(encoding="utf-8"))
-        docs_raw = data.get("documents", [])
-        chunks_raw = data.get("chunks", [])
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ValueError(f"Snapshot JSON không hợp lệ: {exc}") from exc
+        if (
+            not isinstance(data, dict)
+            or "documents" not in data
+            or "chunks" not in data
+            or not isinstance(data["documents"], (list, dict))
+            or not isinstance(data["chunks"], list)
+        ):
+            raise ValueError("Snapshot JSON không hợp lệ.")
+        docs_raw = list(data["documents"].values()) if isinstance(data["documents"], dict) else data["documents"]
+        chunks_raw = data["chunks"]
+        for d in docs_raw:
+            if not isinstance(d, dict) or "doc_id" not in d or "name" not in d:
+                raise ValueError("Snapshot JSON không hợp lệ.")
+        for c in chunks_raw:
+            if not isinstance(c, dict) or "chunk_id" not in c or "doc_id" not in c or "doc_name" not in c:
+                raise ValueError("Snapshot JSON không hợp lệ.")
 
         with self.cms_memory.lock:
             for existing_id in list(self.documents.keys()):
@@ -1262,9 +1416,7 @@ class DocumentRAGEngine:
             self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
             del self.documents[doc_id]
             if rec.category == "uploaded":
-                fpath = self.root / rec.source_path
-                if fpath.exists():
-                    fpath.unlink(missing_ok=True)
+                self._unlink_upload_if_unreferenced(rec.source_path)
             else:
                 self._hidden_builtins.add(doc_id)
                 self._save_hidden_builtins()
@@ -1353,6 +1505,8 @@ class DocumentRAGEngine:
     # BM25 + Phrase Boost Retrieval
     # -------------------------------------------------------------------------
     def _recompute_bm25_stats(self) -> None:
+        # Invalidate cached sentences even if a replacement kept the same chunk count.
+        self._fact_graph_cache = {}
         df: Dict[str, int] = {}
         total_len = 0
         for ch in self.chunks:
@@ -1368,6 +1522,7 @@ class DocumentRAGEngine:
         """Incrementally updates BM25 stats and upserts only new chunks to VectorStore."""
         if not new_chunks:
             return
+        self._fact_graph_cache = {}
         for ch in new_chunks:
             self._chunk_by_id[ch.chunk_id] = ch
             self._total_tokens_len += len(ch.tokens)
@@ -1561,10 +1716,11 @@ class DocumentRAGEngine:
         cfg = config or self.hybrid_retriever.default_config
 
         with self.cms_memory.lock:
+            enabled_doc_ids = {d.doc_id for d in self.documents.values() if d.enabled}
             allowed_ids = (
-                set(active_doc_ids)
+                set(active_doc_ids) & enabled_doc_ids
                 if active_doc_ids is not None
-                else {d.doc_id for d in self.documents.values() if d.enabled}
+                else enabled_doc_ids
             )
 
             def _sa_cms_align(q: str, l1_pairs: List[Tuple[float, Any]], doc_ids: Set[str]) -> Dict[str, Any]:
@@ -1606,10 +1762,11 @@ class DocumentRAGEngine:
     ) -> List[Dict[str, Any]]:
         norm_query = strip_accents(query.lower())
         with self.cms_memory.lock:
+            enabled_doc_ids = {d.doc_id for d in self.documents.values() if d.enabled}
             allowed_ids = (
-                set(active_doc_ids)
+                set(active_doc_ids) & enabled_doc_ids
                 if active_doc_ids is not None
-                else {d.doc_id for d in self.documents.values() if d.enabled}
+                else enabled_doc_ids
             )
             if not allowed_ids:
                 return []
@@ -2463,14 +2620,20 @@ class DocumentRAGEngine:
         if resolution.get("clarification_needed"):
             return clarify(resolution)
 
+        enabled_doc_ids = {d.doc_id for d in self.documents.values() if d.enabled}
         allowed_ids = (
-            set(active_doc_ids)
+            set(active_doc_ids) & enabled_doc_ids
             if active_doc_ids is not None
-            else {d.doc_id for d in self.documents.values() if d.enabled}
+            else enabled_doc_ids
+        )
+        eff_active_doc_ids = (
+            [did for did in active_doc_ids if did in enabled_doc_ids]
+            if active_doc_ids is not None
+            else None
         )
 
         # --- Natural-Language Chat-Session Summarization (Homegrown Zero-LLM: Head 3 + Head 5 + Head 1 MMR) ---
-        if norm_mode != "full_context":
+        if norm_mode not in ("full_context", "pure_sa_cms"):
             try:
                 from webapp.studio.chat_summary import detect_chat_summary_intent, summarize_chat_session
 
@@ -2508,7 +2671,7 @@ class DocumentRAGEngine:
                 pass
 
         # --- Natural-Language Conversational Mindmap Drawing (Homegrown Zero-LLM: SA-CMS + H2 + H1 + H5) ---
-        if norm_mode != "full_context":
+        if norm_mode not in ("full_context", "pure_sa_cms"):
             try:
                 from webapp.studio.mindmap import build_conversational_mindmap, detect_mindmap_intent
 
@@ -2533,7 +2696,7 @@ class DocumentRAGEngine:
 
         # --- Conversational NotebookLM Studio Commands in DocChat (Quiz / Audio / 2-Doc Compare) ---
         synthesis_directives: Dict[str, Any] = {"depth_mode": "", "force_table": False}
-        if norm_mode != "full_context":
+        if norm_mode not in ("full_context", "pure_sa_cms"):
             try:
                 from webapp.studio.chat_router import detect_synthesis_directives, try_route_conversational_studio
 
@@ -2559,7 +2722,7 @@ class DocumentRAGEngine:
                 pass
 
         # --- Multi-Document Summary & Q&A Generator (Homegrown Zero-LLM: SA-CMS + H1/H3/H5/H6) ---
-        if norm_mode != "full_context" and allowed_ids:
+        if norm_mode not in ("full_context", "pure_sa_cms") and allowed_ids:
             try:
                 from webapp.studio.multidoc_ai import (
                     detect_multidoc_studio_intent,
@@ -2608,7 +2771,7 @@ class DocumentRAGEngine:
                 default=0,
             )
             has_content_match = bool(q_tokens) and best_chunk_hits >= min_hits
-            citations = self.retrieve(query=retrieval_query, top_k=min(5, top_k), active_doc_ids=active_doc_ids) if has_content_match else []
+            citations = self.retrieve(query=retrieval_query, top_k=min(5, top_k), active_doc_ids=eff_active_doc_ids) if has_content_match else []
             # Build 14k full-context window prioritizing matched chunks first so uploaded docs are never truncated behind built-ins
             if citations:
                 matched_cids = {c["chunk_id"] for c in citations}
@@ -2849,7 +3012,27 @@ class DocumentRAGEngine:
                     vector_backend=self.vector_store.backend,
                 )
 
-        if section_routed is not None:
+        joined = None
+        if (section_routed is None and eff_cfg.enabled and fact_graph is not None
+                and all(os.environ.get(flag, "1").strip().lower() not in ("0", "false", "off", "no")
+                        for flag in ("USE_V8_ITERATIVE_2HOP", "USE_V7_EVIDENCE_FUSION",
+                                     "USE_V7_RELATION_EXECUTOR", "USE_RELATIONAL_QA"))):
+            from webapp.reasoning.relational_qa import answer_relational
+            t_join = time.perf_counter()
+            joined = answer_relational(retrieval_query, fact_graph)
+        if joined is not None:
+            citations = joined.citations
+            retrieve_ms = round((time.perf_counter() - t_join) * 1000, 2)
+            verify_ms = 0.0
+            retrieval_mode_label = "typed_relation_lookup"
+            retrieval_timings = {"relation_lookup_ms": retrieve_ms, "total_ms": retrieve_ms}
+            evidence_verification = {
+                "should_answer": not joined.refused, "refused": joined.refused,
+                "reason": "incomplete_chain" if joined.refused else "sentence_bound",
+                "counts": {label: sum(c["evidence_label"] == label for c in citations)
+                           for label in ("direct_answer", "supporting")},
+            }
+        elif section_routed is not None:
             if section_routed.get("clarification_question"):
                 return clarify({**resolution, "clarification_needed": True,
                                 "clarification_question": section_routed["clarification_question"]})
@@ -2871,7 +3054,7 @@ class DocumentRAGEngine:
                 resolved_query=retrieval_query,
                 resolution=resolution,
                 top_k=top_k,
-                active_doc_ids=active_doc_ids,
+                active_doc_ids=eff_active_doc_ids,
                 episodic_boosts=episodic_boosts,
                 config=eff_cfg,
             )
@@ -2917,7 +3100,7 @@ class DocumentRAGEngine:
             citations = self.retrieve(
                 query=retrieval_query,
                 top_k=top_k,
-                active_doc_ids=active_doc_ids,
+                active_doc_ids=eff_active_doc_ids,
                 episodic_boosts=episodic_boosts,
             )
             retrieve_ms = round((time.perf_counter() - t_ret0) * 1000.0, 2)
@@ -2980,6 +3163,7 @@ class DocumentRAGEngine:
         if (
             eff_sec_cfg.enable_out_of_scope_guard
             and section_routed is None
+            and joined is None
             and OutOfScopeGuard.should_refuse(retrieval_query, citations)
         ):
             gates = self._compute_gate_activations(query, [], mode="hybrid_sa_cms")
@@ -3010,7 +3194,12 @@ class DocumentRAGEngine:
         # Struct-HOPE AI v8.0: True Iterative 2-Hop / Bridge-Entity Retrieval Controller (bounded <=2 rounds)
         resolved_bridges: List[str] = []
         v8_multihop_tel: Dict[str, Any] = {"enabled": False, "hops_executed": 0, "bridges": []}
-        if section_routed is None and not qa_a.get("is_overview") and citations:
+        if joined is not None:
+            v8_multihop_tel = {
+                "enabled": True, "bridges": joined.bridges,
+                "hops_executed": 1 if joined.telemetry["answer_type"] == "table" else len(joined.bridges),
+            }
+        elif section_routed is None and not qa_a.get("is_overview") and citations:
             try:
                 from webapp.reasoning.multihop_controller import run_iterative_multihop_recovery
 
@@ -3028,16 +3217,19 @@ class DocumentRAGEngine:
 
         context_fusion = ContextFusion.fuse(query, resolution, conv_state, user_ctx, citations)
         t_syn0 = time.perf_counter()
-        synth_res = self._synthesize_cms_rag_result(
-            retrieval_query,
-            citations,
-            detail_level=detail_level,
-            contradictions=contradictions,
-            resolved_bridges=resolved_bridges,
-            fact_graph=fact_graph,
-            depth_mode=str(synthesis_directives.get("depth_mode") or ""),
-            force_table=bool(synthesis_directives.get("force_table")),
-        )
+        if joined:
+            synth_res = SynthesisResult(joined.answer, "typed_relation_lookup", joined.telemetry)
+        else:
+            synth_res = self._synthesize_cms_rag_result(
+                retrieval_query,
+                citations,
+                detail_level=detail_level,
+                contradictions=contradictions,
+                resolved_bridges=resolved_bridges,
+                fact_graph=fact_graph,
+                depth_mode=str(synthesis_directives.get("depth_mode") or ""),
+                force_table=bool(synthesis_directives.get("force_table")),
+            )
         answer = synth_res.answer
         synth_tel = getattr(synth_res, "telemetry", None) or {}
         synth_ms = round((time.perf_counter() - t_syn0) * 1000.0, 2)
@@ -3075,7 +3267,8 @@ class DocumentRAGEngine:
             cid_ev = str(ev_item.get("chunk_id") or "")
             if cid_ev and cid_ev not in chain_by_chunk:
                 chain_by_chunk[cid_ev] = ev_item
-        for cit in citations:
+        # Joined answers already have per-sentence offsets, including repeated chunks.
+        for cit in ([] if joined is not None else citations):
             cid_c = str(cit.get("chunk_id") or "")
             if hl_target and str(hl_target.get("chunk_id") or "") == cid_c:
                 cit["highlight_sentence_id"] = hl_target.get("sentence_id", "")
@@ -3133,6 +3326,7 @@ class DocumentRAGEngine:
 
         telemetry = {
             "engine": (
+                "SA-CMS FactGraph + Typed Relations" if joined else
                 f"SA-CMS Core + Hybrid Retrieval ({gates['checkpoint']})"
                 if (eff_cfg.enabled and gates.get("source") == "struct_hope_sft_tensors")
                 else (
@@ -3150,6 +3344,7 @@ class DocumentRAGEngine:
             "head6_polarity_active": h6_active,
             "head7_used": bool(synth_tel.get("head7_used")),
             "v8_multihop": v8_multihop_tel,
+            "refused": bool(joined and joined.refused),
             "comparison_winner": str(synth_tel.get("comparison_winner") or ""),
             "extracted_span": str(synth_tel.get("extracted_span") or ""),
             "span_confidence": float(synth_tel.get("span_confidence") or 0.0),

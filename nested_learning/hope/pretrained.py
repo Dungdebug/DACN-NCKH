@@ -66,11 +66,14 @@ def _load_hf_causal_lm_safe(
     from transformers import AutoConfig, AutoModelForCausalLM
     from huggingface_hub import hf_hub_download
 
+    allow_download = os.environ.get("HOPE_ALLOW_HF_DOWNLOAD") == "1"
     if sys.version_info >= (3, 15):
         try:
             cfg = AutoConfig.from_pretrained(model_name_or_path, local_files_only=True)
             local_only = True
         except Exception:
+            if not allow_download:
+                raise
             cfg = AutoConfig.from_pretrained(model_name_or_path)
             local_only = False
 
@@ -100,6 +103,8 @@ def _load_hf_causal_lm_safe(
             local_files_only=True,
         ).to(device_obj)
     except Exception:
+        if not allow_download:
+            raise
         return AutoModelForCausalLM.from_pretrained(
             model_name_or_path,
             dtype=torch_dtype,
@@ -240,9 +245,12 @@ class PretrainedCMSLanguageModel(nn.Module):
             torch_dtype = torch.float32 if "135M" in model_name_or_path else torch.float16
         self.torch_dtype = torch_dtype
 
+        allow_download = os.environ.get("HOPE_ALLOW_HF_DOWNLOAD") == "1"
         try:
             self.tokenizer = AutoTokenizer.from_pretrained(model_name_or_path, local_files_only=True)
         except Exception:
+            if not allow_download:
+                raise
             self.tokenizer = AutoTokenizer.from_pretrained(model_name_or_path)
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token

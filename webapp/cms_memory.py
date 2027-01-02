@@ -50,7 +50,7 @@ _PRONOUN_CUES_VI_EN = (
     "nguoi do", "tac gia do", "nhom do",
     "phan nay", "phan do", "phan tren", "muc do", "muc nay", "cai do", "cai nay",
     "vua neu", "vua roi", "ke tren", "o tren", "nhu tren",
-    " no ", " no?", " chung ", "uu diem cua no", "nhuoc diem cua no", "han che cua no",
+    " chung ", "uu diem cua no", "nhuoc diem cua no", "han che cua no", "cua no",
     "this method", "this model", "that section", "this concept", "that cell", "that model",
     "that device", "that runtime", "that version", "that revision",
     "above", " its ", " it ", " it?", " they ", " her ", " his ", " their ",
@@ -275,34 +275,45 @@ class QueryUnderstanding:
         subject = cls.extract_vietnamese_subject(q)
         entities = cls.extract_entities(q)
 
-        is_compare = any(
-            kw in norm_q
-            for kw in (
+        norm_ws = re.sub(r"\s+", " ", norm_q)
+
+        def _has_intent_phrase(phrases: Tuple[str, ...]) -> bool:
+            for kw in phrases:
+                raw_kw = kw.strip()
+                if not raw_kw:
+                    continue
+                tail = r"(?=\s)" if kw.endswith(" ") else r"(?![a-z0-9])"
+                if re.search(rf"(?<![a-z0-9]){re.escape(raw_kw)}{tail}", norm_ws):
+                    return True
+            return False
+
+        is_compare = _has_intent_phrase(
+            (
                 "so sanh", "khac nhau", "khac biet", "thay doi the nao giua", "giong nhau",
                 "compare", "vs", "versus", "hon gi",
             )
-        ) or bool(re.search(r"\bgiua\b.+\bva\b", norm_q))
-        is_overview = any(
-            kw in norm_q
-            for kw in (
+        ) or bool(re.search(r"\bgiua\b.+\bva\b", norm_ws))
+        is_overview = _has_intent_phrase(
+            (
                 "tong quan", "tom tat", "tat ca", "toan bo", "noi dung",
                 "co gi", "co nhung gi", "gom gi", "noi ve gi",
                 "overview", "summarize", "summary",
             )
         )
-        is_section_list = any(
-            kw in norm_q
-            for kw in (
+        is_section_list = _has_intent_phrase(
+            (
                 "cac luong", "cac buoc", "cac chuc nang", "cac thanh phan", "gom nhung gi",
                 "liet ke", "muc ", "phan ", "list all", "what are the",
             )
         )
-        is_detail = any(kw in norm_q for kw in ("bao nhieu", "chi tiet", "cong thuc", "bang", "hinh", "table", "figure", "eq", "trang"))
+        is_detail = _has_intent_phrase(
+            ("bao nhieu", "chi tiet", "cong thuc", "bang", "hinh", "table", "figure", "eq", "trang")
+        )
 
         if is_compare:
             intent = "compare"
             cms_weight_mode = "overview_compare"
-        elif is_overview and any(kw in norm_q for kw in ("chuong", "chapter", "tai lieu", "toan bo", "tong quan")):
+        elif is_overview and _has_intent_phrase(("chuong", "chapter", "tai lieu", "toan bo", "tong quan")):
             intent = "overview"
             cms_weight_mode = "overview_compare"
         elif is_overview or is_section_list:
@@ -315,7 +326,16 @@ class QueryUnderstanding:
             intent = "lookup"
             cms_weight_mode = "detail"
 
-        has_pronoun_ref = any(cue in padded_norm for cue in _PRONOUN_CUES_VI_EN) or bool(_CONTRAST_SHIFT_RE.match(q))
+        q_low_raw = unicodedata.normalize("NFC", q.lower())
+        is_vi_no_pronoun = bool(re.search(r"\bnó\b", q_low_raw)) or (
+            (" no " in padded_norm or " no?" in padded_norm)
+            and bool(re.search(r"\b(?:co|bao nhieu|la gi|hoat dong|nhu the nao|nao|tai sao|dung|dat|trong|cua)\b", norm_q))
+        )
+        has_pronoun_ref = (
+            any(cue in padded_norm for cue in _PRONOUN_CUES_VI_EN)
+            or is_vi_no_pronoun
+            or bool(_CONTRAST_SHIFT_RE.match(q))
+        )
         has_prev_answer_ref = any(cue in norm_q for cue in _PREV_ANSWER_CUES_VI_EN)
         has_doc_span_ref = any(cue in norm_q for cue in _DOC_SPAN_CUES_VI_EN)
         has_topic_shift_cue = any(cue in norm_q for cue in _TOPIC_SHIFT_CUES_VI_EN)
@@ -515,9 +535,20 @@ class ContextResolver:
                 if m.get("role") == "assistant":
                     first_line = content.splitlines()[0] if content else ""
                     # Bold lead entity or rigid code inside the first line is the highest-confidence antecedent
+                    _generic_bold_hdrs = frozenset({
+                        "trong tam", "key answer", "co", "khong", "yes", "no",
+                        "ket qua so sanh", "so sanh", "tom tat", "bang so sanh",
+                        "tong quan", "ket luan", "comparison", "comparison result",
+                        "summary", "conclusion",
+                    })
                     for bm in re.findall(r"\*\*([^*]{2,50})\*\*", first_line):
                         bm_c = bm.strip(" .:,;-")
-                        if bm_c and bm_c.lower() not in ("trọng tâm", "key answer", "có", "không", "yes", "no"):
+                        bm_norm = re.sub(r"\s+", " ", _strip_accents(bm_c.lower())).strip()
+                        if (
+                            bm_c
+                            and bm_norm not in _generic_bold_hdrs
+                            and not bm_norm.startswith(("ket qua so sanh", "so sanh ", "tom tat "))
+                        ):
                             prev_assist_entities.append(bm_c)
                             prev_assist_bold.append(bm_c)
                     for code in extract_rigid_codes(first_line) + extract_rigid_codes(content[:300]):
@@ -573,7 +604,17 @@ class ContextResolver:
             else:
                 resolved_entity = candidates[0]
 
-        singular_demo = any(
+        is_vi_demo_ctx = any(ord(ch) > 127 for ch in q) or any(
+            cue in f" {qa['norm_query']} "
+            for cue in (
+                " bao nhieu", " la gi", " co ", " cua no", " cong suat",
+                " do tre", " hieu suat", " chinh xac", " nhu the nao", " khong",
+            )
+        )
+        has_standalone_vi_no = bool(re.search(r"\bnó\b", q, re.IGNORECASE)) or (
+            is_vi_demo_ctx and bool(re.search(r"\bno\b", qa["norm_query"]))
+        )
+        singular_demo = has_standalone_vi_no or any(
             cue in qa["norm_query"]
             for cue in (
                 "phuong phap nay", "mo hinh nay", "thuat toan nay", "cach nay",
@@ -583,7 +624,14 @@ class ContextResolver:
         )
         if singular_demo and not qa["has_standalone_subject"] and prev_user_queries and not (conv_state and conv_state.get("comparison_winner")):
             comp_targets = cls._extract_compare_targets(prev_user_queries[0])
-            if len(comp_targets) >= 2 and not prev_assist_bold:
+            comp_norms = [re.sub(r"\s+", " ", _strip_accents(t.lower())).strip() for t in comp_targets if t.strip()]
+            bold_norms = [re.sub(r"\s+", " ", _strip_accents(b.lower())).strip() for b in prev_assist_bold if b.strip()]
+            matched_bold_targets = {
+                cn for cn in comp_norms
+                if any(cn == bn or cn in bn or bn in cn for bn in bold_norms)
+            }
+            assist_is_neutral = (not prev_assist_bold) or (len(matched_bold_targets) >= 2)
+            if len(comp_targets) >= 2 and assist_is_neutral:
                 opts = ", ".join(f"**{e}**" for e in comp_targets[:3])
                 return {
                     "resolved_query": q,

@@ -886,6 +886,20 @@ class OutOfScopeGuard:
         if citations[0].get("is_section_exact"):
             return False
 
+        # Refuse empty, punctuation/zero-width-only, or SQL-like single-digit noise queries BEFORE short-query bypass
+        q_norm_raw = _strip_accents((query or "").lower())
+        if not re.search(r"[a-z0-9]", q_norm_raw):
+            return True
+        has_struct_ref = bool(
+            re.search(r"\b(?:chuong|muc|phan|bai|bang|hinh|trang|chapter|section|table|figure|page)\b", q_norm_raw)
+        )
+        raw_alnum = [
+            t for t in re.findall(r"[a-z0-9]+", q_norm_raw)
+            if t not in cls._GENERIC_WORDS and t not in ("or", "and", "select", "union", "drop", "where")
+        ]
+        if not has_struct_ref and (not raw_alnum or all(t.isdigit() and len(t) <= 2 for t in raw_alnum)):
+            return True
+
         # A shared generic prefix ("khái niệm ...") is not evidence for a
         # two-word subject. Require both words in one passage, accents intact.
         definition = re.match(
@@ -893,11 +907,11 @@ class OutOfScopeGuard:
             unicodedata.normalize("NFC", query.strip().lower()),
         )
         if definition:
-            subject = set(definition.groups())
+            w1, w2 = definition.groups()
+            phrase_pat = re.compile(rf"(?<!\w){re.escape(w1)}\s+{re.escape(w2)}(?!\w)")
             for citation in citations[:4]:
                 body = " ".join(str(citation.get(k) or "") for k in ("section_path", "section", "text"))
-                words = re.findall(r"[^\W_]+", unicodedata.normalize("NFC", body.lower()))
-                if subject.issubset(words):
+                if phrase_pat.search(unicodedata.normalize("NFC", body.lower())):
                     return False
             return True
 
@@ -948,32 +962,61 @@ class OutOfScopeGuard:
                 return False
 
         # Cross-lingual VI->EN direct answer verified by EvidenceVerifier (requires shared entity + bridged attribute)
+        from webapp.evidence_verifier import _BILINGUAL_ATTR_BRIDGE, _has_vi_diacritics_text, _looks_like_accentless_vi
+
         q_norm_xl = _strip_accents((query or "").lower())
-        is_vi_xl = bool(q_accent) or any(
-            m in q_norm_xl
-            for m in ("bao nhieu", "phan tram", "do chinh xac", "cong suat", "do tre", "hieu suat", "dung luong", "la gi")
+        is_vi_xl = (
+            bool(q_accent)
+            or _looks_like_accentless_vi(q_norm_xl)
+            or any(any(vp in q_norm_xl for vp in vi_p) for vi_p, _ in _BILINGUAL_ATTR_BRIDGE)
         )
         if is_vi_xl and citations[0].get("evidence_label") == "direct_answer" and float(citations[0].get("evidence_score", 0.0) or 0.0) >= 0.45:
-            from webapp.evidence_verifier import _BILINGUAL_ATTR_BRIDGE
-
             for c in citations[:3]:
                 combo_xl = f"{c.get('doc_name', '')} {c.get('section', '')} {c.get('text', '')}"
-                c_acc_xl = {w for w in re.findall(r"[^\W_]{2,}", unicodedata.normalize("NFC", combo_xl.lower())) if not w.isascii()}
-                if c_acc_xl:
+                if _has_vi_diacritics_text(combo_xl):
                     continue
                 c_toks_xl = set(_norm_tokens(combo_xl))
                 if not (q_set & c_toks_xl):
                     continue
+                combo_low_xl = combo_xl.lower()
                 if any(
                     any(vp in q_norm_xl for vp in vi_p)
-                    and any((et in c_toks_xl) or (et == "%" and "%" in combo_xl) for et in en_t)
+                    and any(
+                        (et in c_toks_xl) or (any(sym in et for sym in ("%", "/", "°")) and et in combo_low_xl)
+                        for et in en_t
+                    )
                     for vi_p, en_t in _BILINGUAL_ATTR_BRIDGE
                 ):
                     return False
 
-        # Refuse when normalized content coverage is too low (<0.40), or borderline (<0.55) with weak accented Vietnamese match
+        # Offline paraphrase/synonym recovery bypass (ONLY for verified direct_answer citations;
+        # preserves all empty/noise/2-word-definition/rigid-code/dimension refusal guards)
+        from webapp.reasoning.semantic_recovery import compute_concept_bridge_hits, is_semantic_recovery_enabled
+
+        if (
+            is_semantic_recovery_enabled()
+            and citations[0].get("evidence_label") == "direct_answer"
+            and float(citations[0].get("evidence_score", 0.0) or 0.0) >= 0.44
+        ):
+            top_reason = str(citations[0].get("evidence_reason") or "")
+            if "[sem_recovery_h7_h3v4" in top_reason:
+                return False
+            if "[H7+H3v4 rescue" in top_reason and best_norm_cov >= 0.15:
+                return False
+            for c in citations[:3]:
+                combo_sem = f"{c.get('doc_name', '')} {c.get('section', '')} {c.get('section_path', '')} {c.get('text', '')}"
+                c_toks_sem = set(_norm_tokens(combo_sem))
+                bridged_q, concepts_sem = compute_concept_bridge_hits(query, combo_sem, q_set, c_toks_sem)
+                if concepts_sem:
+                    eff_cov = len((q_set & c_toks_sem) | bridged_q) / max(1, len(q_set))
+                    if eff_cov >= 0.50:
+                        return False
+
+        # Refuse when normalized content coverage is too low (<0.40), or borderline (<0.55) with weak/zero accented Vietnamese match
         if best_norm_cov < 0.40:
             return True
         if best_norm_cov < 0.55 and len(q_accent) >= 3 and best_acc_cov < 0.40:
+            return True
+        if best_norm_cov < 0.55 and len(q_accent) >= 2 and best_acc_cov == 0.0:
             return True
         return False

@@ -30,18 +30,71 @@ def compute_scope_fingerprint(engine: Any, doc_ids: List[str]) -> str:
 
 
 def _verify_question_answerable_in_scope(engine: Any, question: str, doc_ids: List[str]) -> bool:
-    """Fast lexical + section check confirming the question has grounded support inside `doc_ids`."""
+    """Verifies the question has grounded answerable support inside enabled `doc_ids` via EvidenceVerifier."""
     q_toks = content_tokens(question)
     if len(q_toks) < 2:
         return False
-    allowed = set(doc_ids)
+    allowed = {
+        did
+        for did in doc_ids
+        if did in engine.documents and bool(getattr(engine.documents.get(did), "enabled", True))
+    }
+    if not allowed:
+        return False
+
+    scored_chunks: List[tuple] = []
+    min_ov = min(3, max(2, len(q_toks) // 2))
     for ch in engine.chunks:
         if ch.doc_id not in allowed:
             continue
         ch_toks = content_tokens(f"{ch.section} {ch.text[:500]}")
-        if len(q_toks & ch_toks) >= min(3, max(2, len(q_toks) // 2)):
-            return True
-    return False
+        ov = len(q_toks & ch_toks)
+        if ov >= min_ov:
+            scored_chunks.append((ov / max(1, len(q_toks)), ch))
+    if not scored_chunks:
+        return False
+
+    try:
+        from webapp.evidence_verifier import EvidenceVerifier
+        from webapp.section_pipeline import OutOfScopeGuard
+
+        ver_hits: List[tuple] = []
+        oos_hits: List[Dict[str, Any]] = []
+        if hasattr(engine, "retrieve"):
+            ret_hits = engine.retrieve(query=question, top_k=3, active_doc_ids=list(allowed)) or []
+            ret_hits = [h for h in ret_hits if str(h.get("doc_id") or "") in allowed]
+            ver_hits = [(h, float(h.get("score", 0.0))) for h in ret_hits]
+            oos_hits = ret_hits
+        if not ver_hits:
+            scored_chunks.sort(key=lambda x: -x[0])
+            for sc, ch in scored_chunks[:3]:
+                sc_val = round(0.55 + 0.40 * min(1.0, sc), 4)
+                ver_hits.append((ch, sc_val))
+                oos_hits.append(
+                    {
+                        "doc_id": ch.doc_id,
+                        "doc_name": getattr(engine.documents.get(ch.doc_id), "name", ch.doc_id),
+                        "chunk_id": ch.chunk_id,
+                        "section": getattr(ch, "section", ""),
+                        "section_path": getattr(ch, "section_path", ""),
+                        "text": getattr(ch, "text", ""),
+                        "score": sc_val,
+                    }
+                )
+        if not ver_hits:
+            return False
+        ver = EvidenceVerifier.verify(
+            query=question,
+            hits=ver_hits,
+            allowed_doc_ids=allowed,
+        )
+        if not ver.should_answer:
+            return False
+        if OutOfScopeGuard.should_refuse(question, oos_hits):
+            return False
+        return True
+    except Exception:
+        return True
 
 
 def build_notebook_briefing(
@@ -59,9 +112,13 @@ def build_notebook_briefing(
     """
     t0 = time.perf_counter()
     if doc_ids is not None:
-        valid_ids = [did for did in doc_ids if did in engine.documents]
+        valid_ids = [
+            did
+            for did in dict.fromkeys(doc_ids)
+            if did in engine.documents and bool(getattr(engine.documents.get(did), "enabled", True))
+        ]
     else:
-        valid_ids = [d.doc_id for d in engine.documents.values() if d.enabled]
+        valid_ids = [d.doc_id for d in engine.documents.values() if bool(getattr(d, "enabled", True))]
 
     if not valid_ids:
         return {
@@ -71,6 +128,7 @@ def build_notebook_briefing(
             "doc_count": 0,
             "requested_doc_count": 0,
             "total_sections": 0,
+            "overview": "",
             "overview_bullets": [],
             "cross_doc_highlights": [],
             "starter_questions": [],
@@ -192,9 +250,13 @@ def build_verified_followups(
     if not citations or max_chips <= 0:
         return []
     if allowed_doc_ids is not None:
-        valid_ids = [did for did in allowed_doc_ids if did in engine.documents]
+        valid_ids = [
+            did
+            for did in dict.fromkeys(allowed_doc_ids)
+            if did in engine.documents and bool(getattr(engine.documents.get(did), "enabled", True))
+        ]
     else:
-        valid_ids = [d.doc_id for d in engine.documents.values() if d.enabled]
+        valid_ids = [d.doc_id for d in engine.documents.values() if bool(getattr(d, "enabled", True))]
     if not valid_ids:
         return []
 

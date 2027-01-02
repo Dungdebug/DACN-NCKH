@@ -139,12 +139,13 @@ class SalienceMaxSimHead(nn.Module):
         # Fully vectorized GPU stats (zero Python loop, zero CUDA sync!)
         masked_high = torch.where(q_valid, per_q_max, torch.full_like(per_q_max, 2.0))
         sorted_v, _ = torch.sort(masked_high, dim=-1)  # valid tokens first in ascending order
+        q_has_valid = q_valid.any(dim=-1)
         n_valid = q_valid.sum(dim=-1).clamp(min=1)  # [B]
         idx_p10 = ((n_valid - 1).to(torch.float32) * 0.10).long().clamp(min=0)
         idx_p25 = ((n_valid - 1).to(torch.float32) * 0.25).long().clamp(min=0)
         b_arange = torch.arange(q_64.shape[0], device=q_64.device)
-        p10 = sorted_v[b_arange, idx_p10]
-        p25 = sorted_v[b_arange, idx_p25]
+        p10 = torch.where(q_has_valid, sorted_v[b_arange, idx_p10], torch.zeros_like(mean_maxsim))
+        p25 = torch.where(q_has_valid, sorted_v[b_arange, idx_p25], torch.zeros_like(mean_maxsim))
         # Salient min: min match among tokens with salience >= median valid weight
         w_med = q_w.sum(dim=-1, keepdim=True) / q_counts.unsqueeze(-1)
         sal_mask = q_valid & (q_w >= w_med * 0.90)
@@ -339,16 +340,24 @@ class MultiSpanPointerHeadV2(nn.Module):
     ) -> Dict[str, torch.Tensor]:
         qp = _masked_mean_and_attn_pool(q_cross, q_mask, self.q_pool)  # [B, D]
         qp_exp = qp.unsqueeze(1).expand_as(p_cross)
-        fused = self.in_fuse(torch.cat([p_cross, qp_exp, p_cross * qp_exp], dim=-1))
-        seq_out, _ = self.bigru(fused)
-        h = self.norm(fused + self.drop(seq_out)) * p_mask.unsqueeze(-1).to(p_cross.dtype)
+        p_valid = p_mask.bool()
+        p_f = p_valid.unsqueeze(-1).to(p_cross.dtype)
+        fused = self.in_fuse(torch.cat([p_cross, qp_exp, p_cross * qp_exp], dim=-1)) * p_f
+        lengths = p_valid.sum(dim=1).clamp(min=1).cpu()
+        packed = nn.utils.rnn.pack_padded_sequence(
+            fused, lengths, batch_first=True, enforce_sorted=False
+        )
+        packed_out, _ = self.bigru(packed)
+        seq_out, _ = nn.utils.rnn.pad_packed_sequence(
+            packed_out, batch_first=True, total_length=p_cross.shape[1]
+        )
+        h = self.norm(fused + self.drop(seq_out)) * p_f
 
         t_scale = self.temperature.clamp(min=0.35, max=5.0) if apply_temperature else 1.0
         start_logits = self.start_head(h).squeeze(-1) / t_scale
         end_logits = self.end_head(h).squeeze(-1) / t_scale
         bio_logits = self.bio_head(h) / t_scale
 
-        p_valid = p_mask.bool()
         start_logits = start_logits.masked_fill(~p_valid, -1e4)
         end_logits = end_logits.masked_fill(~p_valid, -1e4)
 
@@ -595,15 +604,16 @@ def decode_multispan_from_outputs(
     def _slice_span(i0: int, j0: int, conf_val: float, origin_sub: str) -> Optional[Dict[str, Any]]:
         c0 = max(0, min(len(text), int(char_spans[i0][0])))
         c1 = max(c0, min(len(text), int(char_spans[j0][1])))
-        raw = text[c0:c1]
-        ltrim = len(raw) - len(raw.lstrip(" \t\r\n.,;:()[]\"'"))
-        rtrim = len(raw) - len(raw.rstrip(" \t\r\n.,;:()[]\"'"))
-        c0_t = c0 + ltrim
-        c1_t = c1 - rtrim
+        punct = ".,;:()[]\"'"
+        c0_t, c1_t = c0, c1
+        while c0_t < c1_t and (text[c0_t].isspace() or text[c0_t] in punct):
+            c0_t += 1
+        while c1_t > c0_t and (text[c1_t - 1].isspace() or text[c1_t - 1] in punct):
+            c1_t -= 1
         if c1_t <= c0_t:
             return None
         clean = text[c0_t:c1_t]
-        if not clean:
+        if not clean.strip():
             return None
         return {
             "text": clean,

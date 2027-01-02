@@ -5,15 +5,19 @@ Zero external dependencies (Python stdlib sqlite3 + PBKDF2-HMAC-SHA256).
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import hmac
 import json
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
+
+_UNSET: Any = object()
 
 
 DEFAULT_DEMO_ACCOUNTS: List[Dict[str, str]] = [
@@ -47,18 +51,27 @@ class SQLiteStorageL0:
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._write_lock = threading.RLock()
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA busy_timeout=15000;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+        try:
+            conn.execute("PRAGMA busy_timeout=15000;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS users (
@@ -447,6 +460,7 @@ class SQLiteStorageL0:
         user_id: Optional[int] = None,
         conversation_id: Optional[str] = None,
         limit: int = 50,
+        notebook_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
         params: List[Any] = []
@@ -455,9 +469,23 @@ class SQLiteStorageL0:
             params.append(int(user_id))
         else:
             clauses.append("user_id IS NULL")
-        if conversation_id:
+        nb_clean = (notebook_id or "").strip()
+        is_custom_nb = bool(nb_clean and nb_clean != "default" and not nb_clean.startswith("default_"))
+        if is_custom_nb:
+            prefix = f"nb::{nb_clean}::"
+            if conversation_id:
+                scoped_cid = conversation_id if conversation_id.startswith(prefix) else f"{prefix}{conversation_id}"
+                clauses.append("conversation_id = ?")
+                params.append(scoped_cid)
+            else:
+                esc_prefix = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                clauses.append("conversation_id LIKE ? ESCAPE '\\'")
+                params.append(f"{esc_prefix}%")
+        elif conversation_id:
             clauses.append("conversation_id = ?")
             params.append(conversation_id)
+        else:
+            clauses.append("conversation_id NOT LIKE 'nb::%'")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(max(1, min(int(limit), 500)))
         with self._connect() as conn:
@@ -482,7 +510,12 @@ class SQLiteStorageL0:
             )
         return out
 
-    def clear_chat_history(self, user_id: Optional[int] = None, conversation_id: Optional[str] = None) -> int:
+    def clear_chat_history(
+        self,
+        user_id: Optional[int] = None,
+        conversation_id: Optional[str] = None,
+        notebook_id: Optional[str] = None,
+    ) -> int:
         clauses: List[str] = []
         params: List[Any] = []
         if user_id is not None:
@@ -490,13 +523,38 @@ class SQLiteStorageL0:
             params.append(int(user_id))
         else:
             clauses.append("user_id IS NULL")
-        if conversation_id:
+        nb_clean = (notebook_id or "").strip()
+        is_custom_nb = bool(nb_clean and nb_clean != "default" and not nb_clean.startswith("default_"))
+        if is_custom_nb:
+            prefix = f"nb::{nb_clean}::"
+            if conversation_id:
+                scoped_cid = conversation_id if conversation_id.startswith(prefix) else f"{prefix}{conversation_id}"
+                clauses.append("conversation_id = ?")
+                params.append(scoped_cid)
+            else:
+                esc_prefix = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                clauses.append("conversation_id LIKE ? ESCAPE '\\'")
+                params.append(f"{esc_prefix}%")
+        elif conversation_id:
             clauses.append("conversation_id = ?")
             params.append(conversation_id)
+        else:
+            clauses.append("conversation_id NOT LIKE 'nb::%'")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._connect() as conn:
             cur = conn.execute(f"DELETE FROM chat_history {where}", params)
             return int(cur.rowcount)
+
+    def has_snapshot_with_mem_path(self, mem_path: str) -> bool:
+        mp = (mem_path or "").strip()
+        if not mp:
+            return False
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM memory_snapshots WHERE mem_path = ? LIMIT 1",
+                (mp,),
+            ).fetchone()
+            return row is not None
 
     # -------------------------------------------------------------------------
     # Versioned Memory Snapshots
@@ -511,22 +569,27 @@ class SQLiteStorageL0:
         note: str = "",
         user_id: Optional[int] = None,
     ) -> Dict[str, Any]:
+        tokens_int = int(tokens_ingested)
+        if tokens_int < 0 or tokens_int > (1 << 62):
+            raise ValueError("tokens_ingested phải nằm trong khoảng 0 đến 2^62.")
         snap_id = f"snap_{uuid.uuid4().hex[:10]}"
         now = time.time()
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT COALESCE(MAX(version), 0) AS v FROM memory_snapshots WHERE doc_id = ?",
-                (doc_id,),
-            ).fetchone()
-            next_ver = int(row["v"]) + 1
-            conn.execute(
-                """
-                INSERT INTO memory_snapshots
-                    (snapshot_id, user_id, doc_id, doc_name, version, mem_path, model_arch, tokens_ingested, note, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (snap_id, user_id, doc_id, doc_name, next_ver, mem_path, model_arch, int(tokens_ingested), note, now),
-            )
+        with self._write_lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT COALESCE(MAX(version), 0) AS v FROM memory_snapshots WHERE doc_id = ?",
+                    (doc_id,),
+                ).fetchone()
+                next_ver = int(row["v"]) + 1
+                conn.execute(
+                    """
+                    INSERT INTO memory_snapshots
+                        (snapshot_id, user_id, doc_id, doc_name, version, mem_path, model_arch, tokens_ingested, note, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (snap_id, user_id, doc_id, doc_name, next_ver, mem_path, model_arch, tokens_int, note, now),
+                )
         return {
             "snapshot_id": snap_id,
             "user_id": user_id,
@@ -535,7 +598,7 @@ class SQLiteStorageL0:
             "version": next_ver,
             "mem_path": mem_path,
             "model_arch": model_arch,
-            "tokens_ingested": int(tokens_ingested),
+            "tokens_ingested": tokens_int,
             "note": note,
             "created_at": now,
         }
@@ -543,7 +606,7 @@ class SQLiteStorageL0:
     def list_snapshots(
         self,
         doc_id: Optional[str] = None,
-        user_id: Optional[int] = None,
+        user_id: Any = _UNSET,
         limit: int = 50,
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
@@ -551,7 +614,9 @@ class SQLiteStorageL0:
         if doc_id:
             clauses.append("doc_id = ?")
             params.append(doc_id)
-        if user_id is not None:
+        if user_id is None:
+            clauses.append("user_id IS NULL")
+        elif user_id is not _UNSET:
             clauses.append("user_id = ?")
             params.append(int(user_id))
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -563,17 +628,36 @@ class SQLiteStorageL0:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def get_snapshot(self, snapshot_id: str) -> Optional[Dict[str, Any]]:
+    def get_snapshot(self, snapshot_id: str, user_id: Any = _UNSET) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM memory_snapshots WHERE snapshot_id = ?",
                 (snapshot_id,),
             ).fetchone()
-        return dict(row) if row is not None else None
+        if row is None:
+            return None
+        if user_id is None:
+            if row["user_id"] is not None:
+                return None
+        elif user_id is not _UNSET:
+            if row["user_id"] != int(user_id):
+                return None
+        return dict(row)
 
-    def delete_snapshot(self, snapshot_id: str) -> bool:
+    def delete_snapshot(self, snapshot_id: str, user_id: Any = _UNSET) -> bool:
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM memory_snapshots WHERE snapshot_id = ?", (snapshot_id,))
+            if user_id is None:
+                cur = conn.execute(
+                    "DELETE FROM memory_snapshots WHERE snapshot_id = ? AND user_id IS NULL",
+                    (snapshot_id,),
+                )
+            elif user_id is not _UNSET:
+                cur = conn.execute(
+                    "DELETE FROM memory_snapshots WHERE snapshot_id = ? AND user_id = ?",
+                    (snapshot_id, int(user_id)),
+                )
+            else:
+                cur = conn.execute("DELETE FROM memory_snapshots WHERE snapshot_id = ?", (snapshot_id,))
             return cur.rowcount > 0
 
     @staticmethod
@@ -899,11 +983,10 @@ class SQLiteStorageL0:
         ukey = self._user_key(user_id)
         nb_id = "default" if ukey == "guest" else f"default_{ukey}"
         now = time.time()
-        with self._connect() as conn:
-            row = conn.execute("SELECT * FROM notebooks WHERE notebook_id = ?", (nb_id,)).fetchone()
-            if row is None:
+        with self._write_lock:
+            with self._connect() as conn:
                 conn.execute(
-                    "INSERT INTO notebooks(notebook_id, owner_key, title, description, created_at, updated_at) "
+                    "INSERT OR IGNORE INTO notebooks(notebook_id, owner_key, title, description, created_at, updated_at) "
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     (nb_id, ukey, "Sổ tay mặc định", "Kho tài liệu & nghiên cứu chính", now, now),
                 )
@@ -1070,7 +1153,9 @@ class SQLiteStorageL0:
         citations: Optional[List[Dict[str, Any]]] = None,
         user_id: Optional[int] = None,
     ) -> Dict[str, Any]:
-        nb = self.get_notebook(notebook_id, user_id=user_id) or self.ensure_default_notebook(user_id)
+        nb = self.get_notebook(notebook_id, user_id=user_id)
+        if nb is None:
+            raise KeyError(f"Không tìm thấy sổ tay '{notebook_id}' hoặc không có quyền truy cập.")
         actual_id = nb["notebook_id"]
         ukey = self._user_key(user_id)
         note_id = f"note_{secrets.token_hex(6)}"
@@ -1107,8 +1192,24 @@ class SQLiteStorageL0:
             "created_at": now,
         }
 
-    def delete_studio_note(self, note_id: str, user_id: Optional[int] = None) -> bool:
+    def delete_studio_note(
+        self,
+        note_id: str,
+        user_id: Optional[int] = None,
+        notebook_id: Optional[str] = None,
+    ) -> bool:
         ukey = self._user_key(user_id)
+        if notebook_id is not None:
+            nb = self.get_notebook(notebook_id, user_id=user_id)
+            if nb is None:
+                return False
+            actual_nb_id = nb["notebook_id"]
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "DELETE FROM studio_notes WHERE note_id = ? AND notebook_id = ? AND owner_key = ?",
+                    (note_id, actual_nb_id, ukey),
+                )
+            return cur.rowcount > 0
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM studio_notes WHERE note_id = ? AND owner_key = ?", (note_id, ukey))
         return cur.rowcount > 0

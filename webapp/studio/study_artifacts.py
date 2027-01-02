@@ -81,9 +81,15 @@ def _sentence_utf16_bounds(chunk_text: str, sentence_text: str, span_text: str =
     )
 
 
+def _chunk_page(ch: Any) -> int:
+    if ch is None:
+        return 1
+    return int(getattr(ch, "page_number", None) or getattr(ch, "page_start", None) or 1)
+
+
 def _register_citation(
     citations: List[Dict[str, Any]],
-    cit_key_to_idx: Dict[Tuple[str, str], int],
+    cit_key_to_idx: Dict[Tuple[str, ...], int],
     *,
     doc_id: str,
     doc_name: str,
@@ -93,7 +99,9 @@ def _register_citation(
     page_number: int,
     snippet: str,
 ) -> int:
-    key = (doc_id, chunk_id)
+    snip_clean = (snippet or "").strip()
+    snip_key = re.sub(r"\s+", " ", snip_clean.lower())[:160]
+    key = (doc_id, chunk_id, snip_key)
     if key in cit_key_to_idx:
         return cit_key_to_idx[key]
     idx = len(citations) + 1
@@ -107,7 +115,7 @@ def _register_citation(
             "chunk_id": chunk_id,
             "section": section,
             "page_number": page_number,
-            "snippet": snippet[:280],
+            "snippet": snip_clean[:280],
             "source_type": "local",
         }
     )
@@ -175,7 +183,7 @@ def build_grounded_flashcards(
 
     fg = FactGraphIndex.build_from_chunks(scoped_chunks, doc_names)
     citations: List[Dict[str, Any]] = []
-    cit_map: Dict[Tuple[str, str], int] = {}
+    cit_map: Dict[Tuple[str, ...], int] = {}
     cards: List[Dict[str, Any]] = []
     seen_back: set = set()
     heads_used: List[str] = []
@@ -203,7 +211,7 @@ def build_grounded_flashcards(
             doc_version=d_ver,
             chunk_id=ft.chunk_id,
             section=ch.section,
-            page_number=int(getattr(ch, "page_number", 1) or 1),
+            page_number=_chunk_page(ch),
             snippet=ft.sentence_text,
         )
         s0, s1, sp0, sp1 = _sentence_utf16_bounds(ch.text, ft.sentence_text, ft.value_surface)
@@ -242,6 +250,7 @@ def build_grounded_flashcards(
                 doc_ids=valid_ids,
                 num_questions=max(4, max_cards - len(cards) + 2),
                 mode="quiz",
+                include_true_false=False,
             )
             for h in ((qz.get("telemetry") or {}).get("provenance") or {}).get("neural") or []:
                 if h not in heads_used:
@@ -249,8 +258,12 @@ def build_grounded_flashcards(
             for qitem in qz.get("questions") or []:
                 if len(cards) >= max_cards:
                     break
+                if str(qitem.get("type") or "").lower() == "true_false":
+                    continue
                 qcit = qitem.get("citation") or {}
                 ans_txt = str(qitem.get("correct_answer") or qitem.get("correct_text") or "").strip()
+                if ans_txt.lower() in ("đúng", "sai", "true", "false"):
+                    continue
                 stem = str(qitem.get("question") or "").strip()
                 did = str(qcit.get("doc_id") or qitem.get("doc_id") or "")
                 cid = str(qcit.get("chunk_id") or qitem.get("chunk_id") or "")
@@ -272,7 +285,7 @@ def build_grounded_flashcards(
                     doc_version=d_ver,
                     chunk_id=cid,
                     section=sec,
-                    page_number=int(getattr(ch, "page_number", 1) or 1) if ch else 1,
+                    page_number=_chunk_page(ch),
                     snippet=quote or stem,
                 )
                 s0, s1, sp0, sp1 = _sentence_utf16_bounds(ch.text if ch else "", quote, ans_txt)
@@ -340,13 +353,18 @@ def build_grounded_slides(
     """
     t0 = time.perf_counter()
     valid_ids = _resolve_valid_doc_ids(engine, doc_ids)
-    if not valid_ids:
+    max_slides = int(max_slides)
+    if not valid_ids or max_slides <= 0:
         return {
-            "doc_ids": [],
-            "title": deck_title or "Bản trình bày",
+            "doc_ids": valid_ids if valid_ids else [],
+            "title": (deck_title or "").strip() or "Bản trình bày",
             "slides": [],
             "citations": [],
-            "empty_message": "Chưa có tài liệu nào đang bật để dựng Bản trình bày.",
+            "empty_message": (
+                "Chưa có tài liệu nào đang bật để dựng Bản trình bày."
+                if not valid_ids
+                else "Số slide tối đa là 0."
+            ),
             "telemetry": {"latency_ms": round((time.perf_counter() - t0) * 1000.0, 2), "slide_count": 0},
         }
 
@@ -359,7 +377,7 @@ def build_grounded_slides(
         facts_by_chunk.setdefault(ft.chunk_id, []).append(ft)
 
     citations: List[Dict[str, Any]] = []
-    cit_map: Dict[Tuple[str, str], int] = {}
+    cit_map: Dict[Tuple[str, ...], int] = {}
 
     # Group non-TOC sections preserving document order
     sec_groups: List[Dict[str, Any]] = []
@@ -401,7 +419,7 @@ def build_grounded_slides(
             doc_version=d_ver,
             chunk_id=fch.chunk_id,
             section=fch.section or "Nội dung chính",
-            page_number=int(getattr(fch, "page_number", 1) or 1),
+            page_number=_chunk_page(fch),
             snippet=fch.text,
         )
         cover_bullets.append(
@@ -418,18 +436,16 @@ def build_grounded_slides(
     if fg.facts:
         for ft in fg.facts[:3]:
             fch = chunk_by_id.get(ft.chunk_id) or first_chunk_by_doc.get(ft.doc_id)
-            c_idx = cit_map.get((ft.doc_id, ft.chunk_id)) or (
-                _register_citation(
-                    citations,
-                    cit_map,
-                    doc_id=ft.doc_id,
-                    doc_name=doc_names.get(ft.doc_id, ft.doc_name),
-                    doc_version=int(getattr(engine.documents.get(ft.doc_id), "version", 1) or 1),
-                    chunk_id=ft.chunk_id,
-                    section=(fch.section if fch else "Nội dung chính"),
-                    page_number=int(getattr(fch, "page_number", 1) or 1) if fch else 1,
-                    snippet=ft.sentence_text,
-                )
+            c_idx = _register_citation(
+                citations,
+                cit_map,
+                doc_id=ft.doc_id,
+                doc_name=doc_names.get(ft.doc_id, ft.doc_name),
+                doc_version=int(getattr(engine.documents.get(ft.doc_id), "version", 1) or 1),
+                chunk_id=ft.chunk_id,
+                section=(fch.section if fch else "Nội dung chính"),
+                page_number=_chunk_page(fch),
+                snippet=ft.sentence_text,
             )
             cover_kpis.append(
                 {
@@ -487,7 +503,7 @@ def build_grounded_slides(
                 doc_version=d_ver,
                 chunk_id=ch.chunk_id,
                 section=g["section"],
-                page_number=int(getattr(ch, "page_number", 1) or 1),
+                page_number=_chunk_page(ch),
                 snippet=ch.text,
             )
             for si, (sent, _, _) in enumerate(split_sentences_with_offsets(ch.text)):
@@ -558,7 +574,7 @@ def build_grounded_slides(
                 doc_version=int(b.get("document_version") or 1),
                 chunk_id=b["chunk_id"],
                 section=b["section"],
-                page_number=int(getattr(b_ch, "page_number", 1) or 1) if b_ch else 1,
+                page_number=_chunk_page(b_ch),
                 snippet=b["sentence_text"],
             )
             if len(cmp_kpis) < 4:
@@ -665,9 +681,28 @@ def build_grounded_infographic(
     fg = FactGraphIndex.build_from_chunks(scoped_chunks, doc_names)
 
     citations: List[Dict[str, Any]] = []
-    cit_map: Dict[Tuple[str, str], int] = {}
+    cit_map: Dict[Tuple[str, ...], int] = {}
     kpi_cards: List[Dict[str, Any]] = []
     seen_kpi: set = set()
+
+    # Detect duplicate document stems (e.g. Solar_2024 vs Solar_2026) & cross-doc shared subjects for year disambiguation
+    doc_year_map: Dict[str, str] = {}
+    doc_stems: Dict[str, str] = {}
+    stem_counts: Dict[str, int] = {}
+    for did in valid_ids:
+        dn = doc_names.get(did, did)
+        m_y = re.search(r"(?<!\d)((?:19|20)\d{2})(?!\d)", dn)
+        if m_y:
+            doc_year_map[did] = m_y.group(1)
+        st = re.sub(r"\.(?:pdf|docx|doc|md|txt|csv|json|html|htm|rtf)$", "", dn, flags=re.IGNORECASE)
+        st = re.sub(r"(?<!\d)(?:19|20)\d{2}(?!\d)", "", st)
+        st = re.sub(r"[\s_\-]+", " ", st).strip().lower()
+        doc_stems[did] = st
+        if st:
+            stem_counts[st] = stem_counts.get(st, 0) + 1
+    subj_docs: Dict[str, set] = {}
+    for ft in fg.facts:
+        subj_docs.setdefault(ft.subject_norm, set()).add(ft.doc_id)
 
     for ft in _round_robin_facts(fg.facts, valid_ids):
         if len(kpi_cards) >= max_kpis:
@@ -689,21 +724,33 @@ def build_grounded_infographic(
             doc_version=d_ver,
             chunk_id=ft.chunk_id,
             section=ch.section,
-            page_number=int(getattr(ch, "page_number", 1) or 1),
+            page_number=_chunk_page(ch),
             snippet=ft.sentence_text,
         )
         s0, s1, sp0, sp1 = _sentence_utf16_bounds(ch.text, ft.sentence_text, ft.value_surface)
         dim_lbl, base_unit = _DIM_LABELS_VI.get(ft.dimension, (ft.dimension, ft.unit_norm))
+        yr_tag = str(ft.year) if ft.year else doc_year_map.get(ft.doc_id, "")
+        dup_stem = bool(doc_stems.get(ft.doc_id) and stem_counts.get(doc_stems[ft.doc_id], 0) > 1)
+        dup_subj = len(subj_docs.get(ft.subject_norm, set())) > 1
+        subj_lbl = ft.subject
+        doc_lbl = doc_names.get(ft.doc_id, ft.doc_name)
+        if yr_tag and (dup_stem or dup_subj):
+            if yr_tag not in subj_lbl:
+                subj_lbl = f"{subj_lbl} ({yr_tag})"
+            if yr_tag not in doc_lbl:
+                doc_lbl = f"{doc_lbl} ({yr_tag})"
         kpi_cards.append(
             {
-                "subject": ft.subject,
+                "subject": subj_lbl,
+                "label": subj_lbl,
                 "value_surface": ft.value_surface,
                 "base_value": round(_to_base_value(ft.value_num, ft.unit_norm), 6),
                 "dimension": ft.dimension,
                 "dimension_label": dim_lbl,
                 "base_unit": base_unit,
                 "doc_id": ft.doc_id,
-                "doc_name": doc_names.get(ft.doc_id, ft.doc_name),
+                "doc_name": doc_lbl,
+                "doc_label": doc_lbl,
                 "document_version": d_ver,
                 "section": ch.section,
                 "chunk_id": ft.chunk_id,
@@ -748,7 +795,7 @@ def build_grounded_infographic(
                 doc_version=d_ver,
                 chunk_id=ft.chunk_id,
                 section=ch.section,
-                page_number=int(getattr(ch, "page_number", 1) or 1),
+                page_number=_chunk_page(ch),
                 snippet=ft.sentence_text,
             )
             s0, s1, sp0, sp1 = _sentence_utf16_bounds(ch.text, ft.sentence_text, ft.value_surface)

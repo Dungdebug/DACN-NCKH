@@ -24,6 +24,7 @@ Provenance (100% Homegrown — ZERO External Pretrained AI Models):
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import random
@@ -1150,28 +1151,22 @@ class AnswerSpanHead(nn.Module):
         return start_logits, end_logits
 
 
-def decode_answer_span_from_logits(
+def _decode_answer_span_core(
     text: str,
     char_spans: Sequence[Tuple[int, int]],
     start_logits: Union[np.ndarray, Sequence[float]],
     end_logits: Union[np.ndarray, Sequence[float]],
     max_span_tokens: int = 24,
-) -> Tuple[str, float, int, int]:
-    """
-    Decode the highest-probability valid extractive sub-span `0 <= s <= e < min(L, s + max_span_tokens)`
-    maximizing `log_p_start[s] + log_p_end[e]`, returning `(verbatim_span, confidence, best_s, best_e)`.
-
-    Applies gentle word-boundary alignment so subword BPE boundaries never chop a word in half,
-    while guaranteeing `verbatim_span in text`.
-    """
+) -> Tuple[str, float, int, int, int, int]:
+    """Internal helper returning `(verbatim_span, conf, best_s, best_e, char_start, char_end)`."""
     real_len = len(char_spans)
     if not text or real_len == 0:
-        return "", 0.0, 0, 0
+        return "", 0.0, 0, 0, 0, 0
 
     s_arr = np.asarray(start_logits[:real_len], dtype=np.float64)
     e_arr = np.asarray(end_logits[:real_len], dtype=np.float64)
     if s_arr.size == 0 or e_arr.size == 0 or not (np.isfinite(s_arr).all() and np.isfinite(e_arr).all()):
-        return "", 0.0, 0, 0
+        return "", 0.0, 0, 0, 0, 0
 
     s_shift = s_arr - np.max(s_arr)
     log_ps = s_shift - np.log(np.sum(np.exp(s_shift)) + 1e-12)
@@ -1190,7 +1185,7 @@ def decode_answer_span_from_logits(
     valid &= ends_c[None, :] > starts_c[:, None]
 
     if not np.any(valid):
-        return "", 0.0, 0, 0
+        return "", 0.0, 0, 0, 0, 0
 
     masked_scores = np.where(valid, scores, -1e18)
     flat_best = int(np.argmax(masked_scores))
@@ -1218,8 +1213,35 @@ def decode_answer_span_from_logits(
     if 0 < c_end < slen and text[c_end - 1].isdigit() and text[c_end] == "%":
         c_end += 1
 
-    span = text[c_start:c_end].strip()
-    return span, conf, int(best_s), int(best_e)
+    while c_start < c_end and text[c_start].isspace():
+        c_start += 1
+    while c_end > c_start and text[c_end - 1].isspace():
+        c_end -= 1
+
+    span = text[c_start:c_end]
+    if not span:
+        return "", conf, int(best_s), int(best_e), 0, 0
+    return span, conf, int(best_s), int(best_e), c_start, c_end
+
+
+def decode_answer_span_from_logits(
+    text: str,
+    char_spans: Sequence[Tuple[int, int]],
+    start_logits: Union[np.ndarray, Sequence[float]],
+    end_logits: Union[np.ndarray, Sequence[float]],
+    max_span_tokens: int = 24,
+) -> Tuple[str, float, int, int]:
+    """
+    Decode the highest-probability valid extractive sub-span `0 <= s <= e < min(L, s + max_span_tokens)`
+    maximizing `log_p_start[s] + log_p_end[e]`, returning `(verbatim_span, confidence, best_s, best_e)`.
+
+    Applies gentle word-boundary alignment so subword BPE boundaries never chop a word in half,
+    while guaranteeing `verbatim_span in text`.
+    """
+    span, conf, best_s, best_e, _cs, _ce = _decode_answer_span_core(
+        text, char_spans, start_logits, end_logits, max_span_tokens=max_span_tokens
+    )
+    return span, conf, best_s, best_e
 
 
 def decode_answer_span_with_char_offsets(
@@ -1234,19 +1256,12 @@ def decode_answer_span_with_char_offsets(
     offsets `(verbatim_span, confidence, char_start, char_end)` such that
     `text[char_start:char_end] == verbatim_span` when `verbatim_span` is non-empty.
     """
-    span, conf, best_s, best_e = decode_answer_span_from_logits(
+    span, conf, _best_s, _best_e, c_start, c_end = _decode_answer_span_core(
         text, char_spans, start_logits, end_logits, max_span_tokens=max_span_tokens
     )
     if not span:
         return "", float(conf), 0, 0
-    raw_start = int(char_spans[best_s][0]) if best_s < len(char_spans) else 0
-    search_from = max(0, raw_start - 32)
-    pos = text.find(span, search_from)
-    if pos < 0:
-        pos = text.find(span)
-    if pos < 0:
-        return "", 0.0, 0, 0
-    return span, float(conf), pos, pos + len(span)
+    return span, float(conf), c_start, c_end
 
 
 class PolarityHead(nn.Module):
@@ -1629,6 +1644,40 @@ class UnifiedZeroLLMHeads(nn.Module):
 
         model.to(map_location)
         model.eval()
+        extra_meta = payload.get("extra_meta", {})
+        manifest = payload.get("bundle_manifest")
+        if not isinstance(manifest, dict) and isinstance(extra_meta, dict):
+            manifest = extra_meta.get("bundle_manifest")
+        if isinstance(manifest, dict):
+            exp_bb = str(manifest.get("backbone_sha256") or "").strip().lower()
+            if exp_bb:
+                repo_root = Path(__file__).resolve().parents[2]
+                candidates: List[Path] = []
+                bb_rel = manifest.get("backbone_path")
+                if bb_rel:
+                    p_rel = Path(str(bb_rel))
+                    candidates.append(p_rel if p_rel.is_absolute() else (repo_root / p_rel))
+                env_bb = os.environ.get("STRUCT_HOPE_CKPT", "").strip()
+                if env_bb:
+                    candidates.append(Path(env_bb))
+                candidates.extend(
+                    [
+                        repo_root / "checkpoints" / "struct_hope_sft" / "best.pt",
+                        repo_root / "checkpoints" / "struct_hope" / "best.pt",
+                    ]
+                )
+                bb_file = next((p for p in candidates if p.is_file()), None)
+                if bb_file is not None:
+                    h = hashlib.sha256()
+                    with bb_file.open("rb") as fh:
+                        for blk in iter(lambda: fh.read(1 << 20), b""):
+                            h.update(blk)
+                    cur_bb = h.hexdigest()
+                    if not cur_bb.startswith(exp_bb):
+                        raise ValueError(
+                            f"Bundle mismatch: checkpoint expects backbone_sha256={exp_bb}, "
+                            f"got {cur_bb[:len(exp_bb)]} ({bb_file})"
+                        )
         meta = {
             "format_version": fmt_ver,
             "has_contrastive_head": has_c,
@@ -1639,6 +1688,8 @@ class UnifiedZeroLLMHeads(nn.Module):
             "label_maps": payload.get("label_maps", {}),
             "provenance": payload.get("provenance", {}),
             "metrics": payload.get("metrics", {}),
-            "extra_meta": payload.get("extra_meta", {}),
+            "extra_meta": extra_meta,
         }
+        if isinstance(manifest, dict):
+            meta["bundle_manifest"] = manifest
         return model, meta

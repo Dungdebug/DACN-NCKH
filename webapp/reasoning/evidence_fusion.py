@@ -166,7 +166,7 @@ def _extract_entities_bilingual(query: str) -> Tuple[List[str], str]:
 
     if len(entities) < 2:
         m_than = re.search(
-            r"^\s*(?:is|was|are|were)\s+(.+?)\s+(?:older|younger|earlier|newer|higher|larger|bigger|more|less|lower|smaller|faster|slower)\s+than\s+([^,?]+)",
+            r"^\s*(?:is|was|are|were)\s+(.+?)\s+(?:older|younger|earlier|newer|higher|larger|bigger|greater|deeper|longer|stronger|heavier|warmer|hotter|more|less|lower|smaller|faster|slower|shorter|lighter|cooler|colder)\s+than\s+([^,?]+)",
             q,
             re.IGNORECASE,
         )
@@ -176,7 +176,7 @@ def _extract_entities_bilingual(query: str) -> Tuple[List[str], str]:
 
     if len(entities) < 2:
         m_does_than = re.search(
-            r"^\s*(?:does|did|do)\s+(.+?)\s+(?:have|offer|provide|deliver|reach|achieve|require|use|cost|weigh|run)\s+(?:a\s+)?(?:higher|lower|more|less|larger|bigger|smaller|greater|faster|slower|longer|shorter|older|newer)\s+.+?\s+than\s+([^,?]+)",
+            r"^\s*(?:does|did|do)\s+(.+?)\s+(?:have|offer|provide|deliver|reach|achieve|require|use|cost|weigh|run|dive|operate)\s+(?:a\s+)?(?:higher|lower|more|less|larger|bigger|smaller|greater|deeper|heavier|lighter|warmer|hotter|cooler|colder|faster|slower|longer|shorter|older|newer)\s+(?:.+?\s+)?than\s+([^,?]+)",
             q,
             re.IGNORECASE,
         )
@@ -185,9 +185,15 @@ def _extract_entities_bilingual(query: str) -> Tuple[List[str], str]:
             predicate = q
 
     if len(entities) < 2:
-        m_vi_cmp_bin = re.search(
-            r"^(?:có\s+phải\s+|co\s+phai\s+|liệu\s+|lieu\s+)?(.+?)\s+(?:có|co|đạt|dat)\s+.+?\s+(?:cao\s+hơn|cao\s+hon|thấp\s+hơn|thap\s+hon|lớn\s+hơn|lon\s+hon|nhỏ\s+hơn|nho\s+hon|nhanh\s+hơn|nhanh\s+hon|chậm\s+hơn|cham\s+hon|nhiều\s+hơn|nhieu\s+hon|ít\s+hơn|it\s+hon|sớm\s+hơn|som\s+hon|muộn\s+hơn|muon\s+hon)\s+(?:so\s+với\s+|so\s+voi\s+)?(.+?)(?:\s+(?:không|khong|đúng\s+không|phải\s+không))?$",
+        q_vi_cmp = re.sub(
+            r"(?:\s+(?:có\s+|co\s+)?(?:đúng|dung|phải|phai)\s+(?:không|khong)|\s+(?:không|khong))+$",
+            "",
             q,
+            flags=re.IGNORECASE,
+        ).strip()
+        m_vi_cmp_bin = re.search(
+            r"^(?:có\s+phải\s+|co\s+phai\s+|liệu\s+|lieu\s+)?(.+?)\s+(?:có|co|đạt|dat|lặn|lan|ra\s+đời|ra\s+doi|thành\s+lập|thanh\s+lap)\s+(?:.+?\s+)?(?:cao\s+hơn|cao\s+hon|thấp\s+hơn|thap\s+hon|lớn\s+hơn|lon\s+hon|nhỏ\s+hơn|nho\s+hon|nhanh\s+hơn|nhanh\s+hon|chậm\s+hơn|cham\s+hon|nhiều\s+hơn|nhieu\s+hon|ít\s+hơn|it\s+hon|sớm\s+hơn|som\s+hon|muộn\s+hơn|muon\s+hon|sâu\s+hơn|sau\s+hon|mới\s+hơn|moi\s+hon|trẻ\s+hơn|tre\s+hon|lớn\s+tuổi\s+hơn|lon\s+tuoi\s+hon|lâu\s+hơn|lau\s+hon|mạnh\s+hơn|manh\s+hon|nặng\s+hơn|nang\s+hon|nhẹ\s+hơn|nhe\s+hon|lạnh\s+hơn|lanh\s+hon|nóng\s+hơn|nong\s+hon)\s+(?:so\s+với\s+|so\s+voi\s+)?(.+)$",
+            q_vi_cmp,
             re.IGNORECASE,
         )
         if m_vi_cmp_bin:
@@ -274,15 +280,22 @@ def plan_query(query: str) -> QueryPlan:
     )
     entities, predicate = _extract_entities_bilingual(q)
 
-    # Detect comparison operator
+    # Detect comparison operator (check accented "sâu hơn" BEFORE fold_vi collapses it to "sau hon"!)
+    q_nfc_low = unicodedata.normalize("NFC", q.lower())
+    has_vi_deeper = bool(re.search(r"\bsâu\s+hơn\b", q_nfc_low)) or (
+        bool(re.search(r"\bsau\s+hon\b", folded))
+        and bool(re.search(r"\b(lan|do\s+sau|depth|bien|met|meters)\b", folded))
+    )
     comp_op = ""
-    if re.search(r"\b(older|earlier|lon tuoi hon|ra doi truoc|thanh lap truoc|truoc hon)\b", folded):
-        comp_op = "older"
-    elif re.search(r"\b(younger|newer|later|tre hon|moi hon|sau hon)\b", folded):
-        comp_op = "newer"
-    elif re.search(r"\b(higher|more|larger|bigger|greater|deeper|longer|stronger|cao hon|nhieu hon|lon hon|lau hon|sau hon|manh hon)\b", folded):
+    if has_vi_deeper:
         comp_op = "higher"
-    elif re.search(r"\b(lower|less|smaller|fewer|faster|quicker|stricter|shorter|it hon|thap hon|nho hon|nhanh hon|ngan hon|chat hon)\b", folded):
+    elif re.search(r"\b(older|earlier|lon tuoi hon|ra doi truoc|thanh lap truoc|truoc hon|ra doi som hon|thanh lap som hon|som hon)\b", folded):
+        comp_op = "older"
+    elif re.search(r"\b(younger|newer|later|tre hon|moi hon|muon hon|ra doi sau|thanh lap sau|sau hon)\b", folded):
+        comp_op = "newer"
+    elif re.search(r"\b(higher|more|larger|bigger|greater|deeper|longer|stronger|heavier|warmer|hotter|cao hon|nhieu hon|lon hon|lau hon|manh hon|nang hon|nong hon|am hon)\b", folded):
+        comp_op = "higher"
+    elif re.search(r"\b(lower|less|smaller|fewer|faster|quicker|slower|stricter|shorter|lighter|cooler|colder|it hon|thap hon|nho hon|nhanh hon|cham hon|ngan hon|chat hon|nhe hon|lanh hon|mat hon)\b", folded):
         comp_op = "lower"
     elif re.search(r"\b(same|giong nhau|cung cap|cung loai|cung muc|cung tinh|cung bang)\b", folded):
         comp_op = "same"
@@ -397,17 +410,31 @@ def build_sentence_evidence_pool(
     max_chunks: int = 5,
     max_sentences: int = 28,
     head3_rt: Any = None,
+    head7_rt: Any = None,
     resolved_bridges: Sequence[str] = (),
 ) -> List[SentenceEvidence]:
     """
     Extracts candidate sentences with exact offsets from top citations and batch-scores them
     with Head 3 (`SentenceRefusalHead`) when available, applying v8 bridge variable binding.
     """
+    from webapp.reasoning.semantic_recovery import compute_concept_bridge_hits, is_semantic_recovery_enabled
+
+    sem_on = is_semantic_recovery_enabled()
     raw_items: List[SentenceEvidence] = []
+    raw_lex_ovs: List[float] = []
     seen_norm: Set[Tuple[str, str]] = set()
     q_toks = content_tokens(query)
     q_years = set(re.findall(r"\b(?:19|20)\d{2}\b", query))
     bridge_norms = [fold_vi(b) for b in (resolved_bridges or ()) if fold_vi(b)]
+
+    def _concept_delta(txt: str, s_toks: Set[str]) -> float:
+        if not sem_on or not q_toks:
+            return 0.0
+        bridged_q, concepts = compute_concept_bridge_hits(query, txt, q_toks, s_toks)
+        if not concepts:
+            return 0.0
+        new_b = bridged_q - (q_toks & s_toks)
+        return 0.12 * (len(new_b) / max(1, len(q_toks))) if new_b else 0.0
 
     def _bridge_delta(sec: str, txt: str) -> float:
         if not bridge_norms:
@@ -445,8 +472,10 @@ def build_sentence_evidence_pool(
             seen_norm.add(key)
             s_toks = content_tokens(s_txt)
             lex_ov = len(q_toks & s_toks) / max(1, len(q_toks)) if q_toks else 0.0
+            raw_lex_ovs.append(lex_ov)
             y_delta = _year_pin_delta(doc_name, section, s_txt)
             b_delta = _bridge_delta(section, s_txt)
+            c_delta = _concept_delta(s_txt, s_toks)
             raw_items.append(
                 SentenceEvidence(
                     doc_id=doc_id,
@@ -461,7 +490,7 @@ def build_sentence_evidence_pool(
                     end_offset=s_end,
                     page_number=int(page_num) if page_num is not None else None,
                     citation_index=cit_index,
-                    score=round(0.45 * lex_ov + 0.15 * max(0.0, 1.0 - 0.12 * c_idx) + y_delta + b_delta, 4),
+                    score=round(0.45 * lex_ov + 0.15 * max(0.0, 1.0 - 0.12 * c_idx) + y_delta + b_delta + c_delta, 4),
                 )
             )
             if len(raw_items) >= max_sentences:
@@ -484,7 +513,8 @@ def build_sentence_evidence_pool(
                     lex_ov = len(q_toks & s_toks) / max(1, len(q_toks)) if q_toks else 0.0
                     y_delta = _year_pin_delta(it.doc_name, it.section, it.text)
                     b_delta = _bridge_delta(it.section, it.text)
-                    comb = 0.42 * ans_p + 0.28 * rel_p + 0.30 * lex_ov + y_delta + b_delta
+                    c_delta = _concept_delta(it.text, s_toks)
+                    comb = 0.42 * ans_p + 0.28 * rel_p + 0.30 * lex_ov + y_delta + b_delta + c_delta
                     scored.append(
                         SentenceEvidence(
                             doc_id=it.doc_id,
@@ -508,6 +538,43 @@ def build_sentence_evidence_pool(
         except Exception:
             pass
 
+    # Lightweight Head 7A token-level MaxSim rerank at sentence level ONLY when lexical overlap is low (paraphrase/VI<->EN)
+    if (
+        sem_on
+        and head7_rt is not None
+        and hasattr(head7_rt, "score_maxsim_batch")
+        and raw_lex_ovs
+        and max(raw_lex_ovs) < 0.35
+    ):
+        try:
+            ms_rows = head7_rt.score_maxsim_batch(query, [it.text[:400] for it in raw_items])
+            if len(ms_rows) == len(raw_items):
+                rescored: List[SentenceEvidence] = []
+                for it, row in zip(raw_items, ms_rows):
+                    ms_val = max(0.0, min(1.0, float(row.get("maxsim", 0.0) or 0.0)))
+                    rescored.append(
+                        SentenceEvidence(
+                            doc_id=it.doc_id,
+                            doc_name=it.doc_name,
+                            document_version=it.document_version,
+                            chunk_id=it.chunk_id,
+                            section=it.section,
+                            section_id=it.section_id,
+                            sentence_id=it.sentence_id,
+                            text=it.text,
+                            start_offset=it.start_offset,
+                            end_offset=it.end_offset,
+                            page_number=it.page_number,
+                            citation_index=it.citation_index,
+                            h3_rel=it.h3_rel,
+                            h3_ans=it.h3_ans,
+                            score=round(it.score + 0.18 * ms_val, 4),
+                        )
+                    )
+                raw_items = rescored
+        except Exception:
+            pass
+
     raw_items.sort(key=lambda x: x.score, reverse=True)
     return raw_items
 
@@ -521,15 +588,45 @@ def entity_matches_sentence(entity: str, sent_text: str) -> float:
         return 0.0
     # Preserve 1-char uppercase entity distinguishers (e.g. `Sensor A` vs `Sensor B`, or bare `A` vs `B`)
     if re.fullmatch(r"[A-Z]", e_raw):
-        return 1.0 if re.search(rf"(?<![A-Za-zÀ-ỹ0-9]){re.escape(e_raw)}(?![A-Za-zÀ-ỹ0-9])", sent_text or "") else 0.0
-    id_pairs = re.findall(r"([A-Za-zÀ-ỹ0-9]{2,})[\s\-]+([A-Z])(?![A-Za-zÀ-ỹ0-9.])\s*$", e_raw)
-    if id_pairs:
-        for noun, letter in id_pairs:
-            if not re.search(rf"(?<![a-z0-9]){re.escape(fold_vi(noun))}[\s\-]+{re.escape(letter.lower())}(?![a-z0-9])", s_fold):
+        return 1.0 if re.search(rf"(?<![A-Za-zÀ-ỹ0-9-]){re.escape(e_raw)}(?![A-Za-zÀ-ỹ0-9-])", sent_text or "") else 0.0
+    m_trail_id = re.match(r"^(.+?)[\s\-]+([A-Z])(?![A-Za-zÀ-ỹ0-9.-])\s*$", e_raw)
+    if m_trail_id:
+        prefix_f = fold_vi(m_trail_id.group(1))
+        letter = m_trail_id.group(2)
+        if prefix_f and len(prefix_f) >= 2:
+            for ml in re.finditer(rf"[\s\-]+{re.escape(letter)}(?![A-Za-zÀ-ỹ0-9-])", sent_text or ""):
+                before_f = fold_vi((sent_text or "")[: ml.start()])
+                if before_f.endswith(prefix_f) and (
+                    len(before_f) == len(prefix_f)
+                    or not (before_f[-(len(prefix_f) + 1)].isalnum() or before_f[-(len(prefix_f) + 1)] == "-")
+                ):
+                    return 1.0
+            return 0.0
+    # Preserve middle initial distinction ("Gerald R. Ford" must NOT match "Gerald S. Ford")
+    for first_n, mid_ch, last_n in re.findall(r"\b([A-Za-zÀ-ỹ]{2,})\s+([A-Z])\.?\s+([A-Za-zÀ-ỹ]{2,})\b", e_raw):
+        if re.search(
+            rf"\b{re.escape(first_n)}\s+(?!{re.escape(mid_ch)})[A-Za-zÀ-ỹ]+\.?\s+{re.escape(last_n)}\b",
+            sent_text or "",
+            re.IGNORECASE,
+        ):
+            return 0.0
+        if not re.search(
+            rf"\b{re.escape(first_n)}\s+{re.escape(mid_ch)}(?:\.|[a-zà-ỹ]+)\s+{re.escape(last_n)}\b",
+            sent_text or "",
+            re.IGNORECASE,
+        ):
+            other_inits = [
+                ch for ch in re.findall(r"(?<![A-Za-zÀ-ỹ0-9])([A-Z])\.(?![A-Za-zÀ-ỹ0-9])", sent_text or "")
+                if ch != mid_ch
+            ]
+            if other_inits:
                 return 0.0
+    if re.search(rf"(?<![a-z0-9-]){re.escape(e_fold)}(?![a-z0-9-])", s_fold):
         return 1.0
-    if re.search(rf"(?<![a-z0-9]){re.escape(e_fold)}(?![a-z0-9])", s_fold):
-        return 1.0
+    # Every rigid code inside the entity ("Model X-2" -> "x-2", "Alpha-2" -> "alpha-2") must appear verbatim in the sentence
+    for rc in re.findall(r"\b[a-z]+-[a-z0-9]+\b|\b[a-z]+\d+\b", e_fold):
+        if not re.search(rf"(?<![a-z0-9-]){re.escape(rc)}(?![a-z0-9-])", s_fold):
+            return 0.0
     # Strip leading articles/titles ("model ", "nút biên ", "chương trình ")
     e_toks = [w for w in _WORD_RE.findall(e_fold) if len(w) >= 2 and w not in _STOPWORDS]
     if not e_toks:

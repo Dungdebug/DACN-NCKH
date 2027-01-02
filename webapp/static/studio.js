@@ -17,7 +17,8 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function renderStudioMd(str) {
@@ -42,7 +43,7 @@
   }
 
   const studioState = {
-    open: true,
+    open: typeof window !== "undefined" ? window.innerWidth > 900 : true,
     activeTab: "mindmap", // "mindmap" | "compare" | "quiz" | "summary" | "source" | "notes"
     activeNotebookId: localStorage.getItem("hope_active_notebook_id") || "default",
     notebooks: [],
@@ -164,6 +165,7 @@
     if (studioPanel) studioPanel.classList.toggle("collapsed", !studioState.open);
     if (toggleStudioBtn) toggleStudioBtn.classList.toggle("active", studioState.open);
   }
+  setStudioOpen(studioState.open);
 
   function setStudioTab(tab) {
     studioState.activeTab = tab;
@@ -1387,7 +1389,7 @@
             (b) => `<li>
               <b>${esc(b.doc_name)}</b> (${esc(b.section)}): ${renderStudioMd(b.text)}
               ${b.badge ? `<span class="mm-kpi-chip">${esc(b.badge)}</span>` : ""}
-              <button type="button" class="briefing-cit-btn" data-cit-idx="${b.cit_index}">[${b.cit_index}]</button>
+              <button type="button" class="briefing-cit-btn" data-cit-idx="${esc(b.cit_index)}">[${esc(b.cit_index)}]</button>
             </li>`
           )
           .join("")}</ul>`;
@@ -1509,7 +1511,10 @@
       srcOutput.innerHTML = `<div class="src-viewer-box">${preHtml}<mark id="srcActiveHighlight" class="src-hl-sent">${sentInnerHtml.replace(/\n/g, "<br/>")}</mark>${postHtml}</div>`;
 
       const markEl = $id("srcActiveHighlight");
-      if (markEl) markEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (markEl) {
+        const reducedMotion = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        markEl.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+      }
     } catch (err) {
       srcOutput.innerHTML = `<div class="studio-error">${esc(err.message)}</div>`;
     }
@@ -1566,11 +1571,13 @@
           const tm = typeLabels[n.note_type] || typeLabels.answer_note;
           const citBtns = (n.citations || [])
             .slice(0, 4)
-            .map(
-              (c, ci) =>
-                `<button type="button" class="briefing-cit-btn note-cit-btn" data-nid="${esc(n.note_id)}" data-ci="${ci}">[${c.index || ci + 1}] ${esc((c.doc_name || "").slice(0, 22))}</button>`
-            )
+            .map((c, ci) => {
+              const rawIdx = c && c.index != null && String(c.index).trim() !== "" ? c.index : ci + 1;
+              const safeIdx = Number.isFinite(Number(rawIdx)) ? String(Number(rawIdx)) : esc(String(rawIdx));
+              return `<button type="button" class="briefing-cit-btn note-cit-btn" data-nid="${esc(n.note_id)}" data-ci="${ci}">[${safeIdx}] ${esc((c && c.doc_name ? c.doc_name : "").slice(0, 22))}</button>`;
+            })
             .join(" ");
+          const noteContent = String(n.content || "");
           return `
             <div class="note-card" data-note-id="${esc(n.note_id)}">
               <div class="note-card-head">
@@ -1578,7 +1585,7 @@
                 <button type="button" class="mini-action-btn danger note-del-btn" data-nid="${esc(n.note_id)}">Xóa</button>
               </div>
               <div class="note-card-title">${esc(n.title)}</div>
-              <div class="note-card-body">${renderStudioMd(n.content.slice(0, 700))}${n.content.length > 700 ? "…" : ""}</div>
+              <div class="note-card-body">${renderStudioMd(noteContent.slice(0, 700))}${noteContent.length > 700 ? "…" : ""}</div>
               ${citBtns ? `<div class="note-cit-row">${citBtns}</div>` : ""}
             </div>
           `;
@@ -1592,10 +1599,19 @@
       notesOutput.querySelectorAll(".note-del-btn").forEach((b) => {
         b.addEventListener("click", async () => {
           const nid = b.getAttribute("data-nid");
-          await fetch(`/api/notebooks/${encodeURIComponent(nbId)}/notes/${encodeURIComponent(nid)}`, { method: "DELETE" });
-          await loadNotes();
-          await loadNotebooks(false);
-          toast("Đã xóa ghi chú");
+          try {
+            const delRes = await fetch(`/api/notebooks/${encodeURIComponent(nbId)}/notes/${encodeURIComponent(nid)}`, { method: "DELETE" });
+            if (!delRes.ok) {
+              const errData = await delRes.json().catch(() => ({}));
+              toast(errData.detail || `Không thể xóa ghi chú (HTTP ${delRes.status})`);
+              return;
+            }
+            await loadNotes();
+            await loadNotebooks(false);
+            toast("Đã xóa ghi chú");
+          } catch (_) {
+            toast("Không thể xóa ghi chú do lỗi kết nối");
+          }
         });
       });
       notesOutput.querySelectorAll(".note-cit-btn").forEach((b) => {
@@ -1740,7 +1756,7 @@
       sumOutput.innerHTML = (data.turns || [])
         .map(
           (t) => `<div class="audio-turn audio-role-${esc(t.role)}">
-            <div class="audio-speaker">${esc(t.speaker)} ${t.cit_index ? `<button type="button" class="briefing-cit-btn" data-cit-idx="${t.cit_index}">[${t.cit_index}]</button>` : ""}</div>
+            <div class="audio-speaker">${esc(t.speaker)} ${t.cit_index ? `<button type="button" class="briefing-cit-btn" data-cit-idx="${esc(t.cit_index)}">[${esc(t.cit_index)}]</button>` : ""}</div>
             <div class="audio-text">${esc(t.text)}</div>
           </div>`
         )
@@ -1827,7 +1843,7 @@
             <div class="fc-face fc-back">
               <div class="fc-meta-row">
                 <span class="studio-badge ok">Đáp án xác thực</span>
-                <button type="button" class="briefing-cit-btn" id="fcJumpSourceBtn">[${card.cit_index || 1}] Xem nguồn</button>
+                <button type="button" class="briefing-cit-btn" id="fcJumpSourceBtn">[${esc(card.cit_index ?? 1)}] Xem nguồn</button>
               </div>
               <div class="fc-answer">${esc(card.back)}</div>
               <blockquote class="fc-quote">"${esc(card.context_quote || "")}"</blockquote>
@@ -1844,10 +1860,18 @@
     `;
     const flipEl = $id("fcFlipCard");
     if (flipEl) {
-      flipEl.addEventListener("click", (ev) => {
+      const toggleFlip = (ev) => {
         if (ev.target && ev.target.closest("#fcJumpSourceBtn")) return;
         _fcFlipped = !_fcFlipped;
         flipEl.classList.toggle("is-flipped", _fcFlipped);
+      };
+      flipEl.addEventListener("click", toggleFlip);
+      flipEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " " || ev.key === "Spacebar") {
+          if (ev.target && ev.target.closest("#fcJumpSourceBtn")) return;
+          ev.preventDefault();
+          toggleFlip(ev);
+        }
       });
     }
     const jumpBtn = $id("fcJumpSourceBtn");
@@ -1928,7 +1952,7 @@
       : "";
     const bulletsHtml = (s.bullets || [])
       .map(
-        (b, bi) => `<li>${esc(b.text)} ${b.cit_index ? `<button type="button" class="briefing-cit-btn sl-cit-btn" data-bi="${bi}">[${b.cit_index}]</button>` : ""}</li>`
+        (b, bi) => `<li>${esc(b.text)} ${b.cit_index ? `<button type="button" class="briefing-cit-btn sl-cit-btn" data-bi="${bi}">[${esc(String(b.cit_index))}]</button>` : ""}</li>`
       )
       .join("");
     slOutput.innerHTML = `
@@ -1976,7 +2000,7 @@
             <div class="ps-meta">Slide ${s.slide_no} • ${esc(s.subtitle || "")}</div>
             <h2>${esc(s.title)}</h2>
             ${(s.kpis || []).length ? `<div class="ps-kpis">${s.kpis.map((k) => `<div class="ps-kpi"><b>${esc(k.value)}</b><span>${esc(k.label)}</span></div>`).join("")}</div>` : ""}
-            <ul>${(s.bullets || []).map((b) => `<li>${esc(b.text)}${b.cit_index ? ` [${b.cit_index}]` : ""}</li>`).join("")}</ul>
+            <ul>${(s.bullets || []).map((b) => `<li>${esc(b.text)}${b.cit_index ? ` [${esc(String(b.cit_index))}]` : ""}</li>`).join("")}</ul>
           </section>`
       )
       .join("");
@@ -2069,7 +2093,7 @@
               (k, ki) => `<button type="button" class="ig-kpi-card" data-ki="${ki}" title="${esc(k.sentence_text)}">
                 <div class="ig-kpi-val">${esc(k.value_surface)}</div>
                 <div class="ig-kpi-subj">${esc(k.subject)}</div>
-                <div class="ig-kpi-doc">[${k.cit_index}] ${esc(k.doc_name)}</div>
+                <div class="ig-kpi-doc">[${esc(String(k.cit_index ?? ""))}] ${esc(k.doc_name)}</div>
               </button>`
             )
             .join("")}</div>`
@@ -2087,10 +2111,10 @@
               const shortVal = rawVal.length > 16 ? `${rawVal.slice(0, 15)}…` : rawVal;
               return `
                 <g class="ig-svg-row" data-ci="${ci}" data-bi="${bi}" style="cursor:pointer;">
-                  <title>${esc(b.subject || "")}: ${esc(rawVal)} [${b.cit_index}]</title>
+                  <title>${esc(b.subject || "")}: ${esc(rawVal)} [${esc(String(b.cit_index ?? ""))}]</title>
                   <text x="0" y="${y + 15}" class="ig-svg-lbl">${esc((b.subject || "").slice(0, 18))}</text>
                   <rect x="115" y="${y + 3}" width="${barW}" height="18" rx="4" class="ig-svg-bar" />
-                  <text x="${120 + barW}" y="${y + 16}" class="ig-svg-val">${esc(shortVal)} [${b.cit_index}]</text>
+                  <text x="${120 + barW}" y="${y + 16}" class="ig-svg-val">${esc(shortVal)} [${esc(String(b.cit_index ?? ""))}]</text>
                 </g>`;
             })
             .join("");

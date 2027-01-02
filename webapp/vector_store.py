@@ -534,6 +534,8 @@ class LocalVectorStore:
         top_k: int = 5,
         allowed_doc_ids: Optional[Set[str]] = None,
     ) -> List[Dict[str, Any]]:
+        if top_k <= 0:
+            return []
         q_vec = self._encode_query(query)
         if float(np.linalg.norm(q_vec)) <= 1e-8:
             return []

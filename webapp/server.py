@@ -26,12 +26,13 @@ import os
 import threading
 import time
 import uuid
+import zipfile
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from webapp.doc_parser import SUPPORTED_UPLOAD_EXTENSIONS
 from webapp.rag_engine import DocumentRAGEngine
@@ -42,6 +43,40 @@ from webapp.torch_guard import register_main_loop, run_on_torch_thread
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+SNAPSHOTS_DIR = WORKSPACE_ROOT / "webapp" / "data" / "snapshots"
+
+
+def _resolve_safe_snapshot_path(mem_path: str) -> Optional[Path]:
+    raw = (mem_path or "").strip()
+    if not raw:
+        return None
+    p = Path(raw)
+    if not p.is_absolute():
+        p = WORKSPACE_ROOT / p
+    try:
+        resolved = p.resolve()
+        base = SNAPSHOTS_DIR.resolve()
+        norm_res = os.path.normcase(str(resolved))
+        norm_base = os.path.normcase(str(base))
+        if os.path.commonpath([norm_res, norm_base]) != norm_base or norm_res == norm_base:
+            return None
+        return resolved
+    except (ValueError, OSError):
+        return None
+
+
+def _scoped_history_conv_id(
+    notebook_id: Optional[str],
+    conversation_id: Optional[str],
+    *,
+    is_default: bool = False,
+) -> str:
+    cid = (conversation_id or "default").strip() or "default"
+    nb_clean = (notebook_id or "").strip()
+    if is_default or not nb_clean or nb_clean == "default" or nb_clean.startswith("default_"):
+        return cid
+    prefix = f"nb::{nb_clean}::"
+    return cid if cid.startswith(prefix) else f"{prefix}{cid}"
 
 if (WORKSPACE_ROOT / "checkpoints" / "unified_zero_llm" / "heads.pt").is_file():
     os.environ.setdefault("USE_HEAD1_CONTRASTIVE", "1")
@@ -170,7 +205,7 @@ class SnapshotCreateRequest(BaseModel):
     doc_name: str
     mem_path: str = ""
     model_arch: str = "struct_hope"
-    tokens_ingested: int = 0
+    tokens_ingested: int = Field(default=0, ge=0, le=(1 << 62))
     note: str = ""
 
 
@@ -216,6 +251,7 @@ class StudioExamGradeRequest(BaseModel):
 
 class StudioChatSummaryRequest(BaseModel):
     conversation_id: str = "default"
+    notebook_id: str = "default"
     messages: Optional[List[Dict[str, Any]]] = None
     active_doc_ids: Optional[List[str]] = None
     max_bullets: int = 8
@@ -422,7 +458,7 @@ async def upload_document(file: UploadFile = File(...)) -> Dict[str, Any]:
             )
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail="Quá thời gian xử lý tài liệu (120s).")
-    except ValueError as exc:
+    except (ValueError, UnicodeError, OSError, zipfile.BadZipFile) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Không thể đọc tệp: {exc}")
@@ -623,7 +659,7 @@ async def update_document_version(
         raise HTTPException(status_code=504, detail="Quá thời gian xử lý tài liệu (120s).")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-    except ValueError as exc:
+    except (ValueError, UnicodeError, OSError, zipfile.BadZipFile) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Không thể cập nhật phiên bản tài liệu: {exc}")
@@ -750,20 +786,35 @@ def auth_update_profile(
 @app.get("/api/history")
 def get_chat_history(
     conversation_id: Optional[str] = None,
+    notebook_id: Optional[str] = None,
     limit: int = 50,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     uid = _resolve_user_id(authorization)
-    return {"messages": storage_l0.list_chat_history(user_id=uid, conversation_id=conversation_id, limit=limit)}
+    return {
+        "messages": storage_l0.list_chat_history(
+            user_id=uid,
+            conversation_id=conversation_id,
+            limit=limit,
+            notebook_id=notebook_id,
+        )
+    }
 
 
 @app.delete("/api/history")
 def delete_chat_history(
     conversation_id: Optional[str] = None,
+    notebook_id: Optional[str] = None,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     uid = _resolve_user_id(authorization)
-    return {"deleted": storage_l0.clear_chat_history(user_id=uid, conversation_id=conversation_id)}
+    return {
+        "deleted": storage_l0.clear_chat_history(
+            user_id=uid,
+            conversation_id=conversation_id,
+            notebook_id=notebook_id,
+        )
+    }
 
 
 @app.get("/api/snapshots")
@@ -782,15 +833,26 @@ def create_snapshot(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     uid = _resolve_user_id(authorization)
-    snap = storage_l0.create_snapshot(
-        doc_id=body.doc_id,
-        doc_name=body.doc_name,
-        mem_path=body.mem_path,
-        model_arch=body.model_arch,
-        tokens_ingested=body.tokens_ingested,
-        note=body.note,
-        user_id=uid,
-    )
+    clean_mem_path = (body.mem_path or "").strip()
+    if clean_mem_path:
+        safe_p = _resolve_safe_snapshot_path(clean_mem_path)
+        if safe_p is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Đường dẫn mem_path không hợp lệ (chỉ chấp nhận tệp nằm trong thư mục snapshots).",
+            )
+    try:
+        snap = storage_l0.create_snapshot(
+            doc_id=body.doc_id,
+            doc_name=body.doc_name,
+            mem_path=clean_mem_path,
+            model_arch=body.model_arch,
+            tokens_ingested=body.tokens_ingested,
+            note=body.note,
+            user_id=uid,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     return {"snapshot": snap}
 
 
@@ -801,9 +863,8 @@ async def backup_memory_snapshot(
 ) -> Dict[str, Any]:
     uid = _resolve_user_id(authorization)
     note = (body.note.strip() if body and body.note else "") or f"Sao lưu thủ công ({len(engine.documents)} tài liệu)"
-    snapshots_dir = WORKSPACE_ROOT / "webapp" / "data" / "snapshots"
     async with _HEAVY_SEM:
-        info = await asyncio.to_thread(engine.export_memory_snapshot, snapshots_dir, note)
+        info = await asyncio.to_thread(engine.export_memory_snapshot, SNAPSHOTS_DIR, note)
     snap = storage_l0.create_snapshot(
         doc_id="workspace_memory",
         doc_name=f"Kho SA-CMS ({info['doc_count']} tài liệu, {info['chunk_count']} đoạn)",
@@ -817,35 +878,46 @@ async def backup_memory_snapshot(
 
 
 @app.post("/api/snapshots/{snapshot_id}/restore")
-async def restore_memory_snapshot(snapshot_id: str) -> Dict[str, Any]:
-    snap = storage_l0.get_snapshot(snapshot_id)
+async def restore_memory_snapshot(
+    snapshot_id: str,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    snap = storage_l0.get_snapshot(snapshot_id, user_id=uid)
     if snap is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy bản sao lưu bộ nhớ.")
     mem_path = str(snap.get("mem_path") or "").strip()
     if not mem_path:
         raise HTTPException(status_code=400, detail="Bản sao lưu này không chứa tệp dữ liệu trạng thái bộ nhớ.")
+    safe_p = _resolve_safe_snapshot_path(mem_path)
+    if safe_p is None:
+        raise HTTPException(status_code=400, detail="Đường dẫn tệp sao lưu không hợp lệ.")
     try:
         async with _HEAVY_SEM:
-            restored = await asyncio.to_thread(engine.restore_memory_snapshot, Path(mem_path))
+            restored = await asyncio.to_thread(engine.restore_memory_snapshot, safe_p)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Không thể khôi phục bộ nhớ: {exc}")
     return {"snapshot": snap, **restored}
 
 
 @app.delete("/api/snapshots/{snapshot_id}")
-def delete_snapshot(snapshot_id: str) -> Dict[str, Any]:
-    snap = storage_l0.get_snapshot(snapshot_id)
-    if snap is None or not storage_l0.delete_snapshot(snapshot_id):
+def delete_snapshot(
+    snapshot_id: str,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    uid = _resolve_user_id(authorization)
+    snap = storage_l0.get_snapshot(snapshot_id, user_id=uid)
+    if snap is None or not storage_l0.delete_snapshot(snapshot_id, user_id=uid):
         raise HTTPException(status_code=404, detail="Không tìm thấy snapshot.")
     mem_path = str(snap.get("mem_path") or "").strip()
-    if mem_path:
-        p = Path(mem_path)
-        if not p.is_absolute():
-            p = WORKSPACE_ROOT / p
-        if p.exists() and p.is_file():
-            p.unlink(missing_ok=True)
+    if mem_path and not storage_l0.has_snapshot_with_mem_path(mem_path):
+        safe_p = _resolve_safe_snapshot_path(mem_path)
+        if safe_p is not None and safe_p.exists() and safe_p.is_file():
+            safe_p.unlink(missing_ok=True)
     return {"deleted": snapshot_id}
 
 
@@ -900,9 +972,11 @@ def search_evidence(q: str, top_k: int = 5, active_doc_ids: Optional[str] = None
         raise HTTPException(status_code=400, detail="Thiếu truy vấn tìm chứng cứ.")
     if active_doc_ids is not None and active_doc_ids.strip():
         requested = {x.strip() for x in active_doc_ids.split(",") if x.strip()}
-        allowed = {d.doc_id for d in engine.documents.values() if d.doc_id in requested}
+        allowed = {d.doc_id for d in engine.documents.values() if d.enabled and d.doc_id in requested}
     else:
         allowed = {d.doc_id for d in engine.documents.values() if d.enabled}
+    if top_k <= 0:
+        return {"backend": engine.vector_store.backend, "allowed_doc_ids": sorted(allowed), "hits": []}
     hits = engine.vector_store.search(query=q.strip(), top_k=top_k, allowed_doc_ids=allowed)
     return {"backend": engine.vector_store.backend, "allowed_doc_ids": sorted(allowed), "hits": hits}
 
@@ -974,12 +1048,17 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
     def _prepare_chat():
         uid_local = _resolve_user_id(authorization)
         _nb_c, eff_doc_ids = _resolve_notebook_allowed_docs(req.notebook_id, req.active_doc_ids, uid_local)
+        hist_conv_id = _scoped_history_conv_id(
+            _nb_c["notebook_id"],
+            req.conversation_id,
+            is_default=bool(_nb_c.get("is_default")),
+        )
         from webapp.studio.chat_summary import detect_chat_summary_intent
 
         is_cs = detect_chat_summary_intent(q, has_history=True)
         hist = storage_l0.list_chat_history(
             user_id=uid_local,
-            conversation_id=req.conversation_id,
+            conversation_id=hist_conv_id,
             limit=40 if is_cs else 8,
         )
         if is_cs and req.chat_messages and len(req.chat_messages) >= len(hist):
@@ -988,10 +1067,10 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
         c_state = storage_l0.get_conversation_state(eff_mem_conv, user_id=uid_local)
         u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=eff_mem_conv)
         ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=eff_mem_conv)
-        storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
-        return uid_local, hist, c_state, u_ctx, ep_boosts, eff_doc_ids, eff_mem_conv
+        storage_l0.append_chat("user", q, mode=req.mode, conversation_id=hist_conv_id, user_id=uid_local, snapshot_id=req.snapshot_id)
+        return uid_local, hist, c_state, u_ctx, ep_boosts, eff_doc_ids, eff_mem_conv, hist_conv_id
 
-    uid, history, conv_state, user_ctx, ep_boosts, eff_doc_ids, mem_conv_id = await asyncio.to_thread(_prepare_chat)
+    uid, history, conv_state, user_ctx, ep_boosts, eff_doc_ids, mem_conv_id, hist_conv_id = await asyncio.to_thread(_prepare_chat)
     async with _HEAVY_SEM:
         res = await asyncio.wait_for(
             asyncio.to_thread(
@@ -1036,7 +1115,7 @@ async def chat_sync(req: ChatRequest, authorization: Optional[str] = Header(defa
             "assistant",
             res["answer"],
             mode=req.mode,
-            conversation_id=req.conversation_id,
+            conversation_id=hist_conv_id,
             user_id=uid,
             citations=res["citations"],
             snapshot_id=req.snapshot_id,
@@ -1057,12 +1136,17 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
     def _prepare_stream():
         uid_local = _resolve_user_id(authorization)
         _nb_s, eff_doc_ids = _resolve_notebook_allowed_docs(req.notebook_id, req.active_doc_ids, uid_local)
+        hist_conv_id = _scoped_history_conv_id(
+            _nb_s["notebook_id"],
+            req.conversation_id,
+            is_default=bool(_nb_s.get("is_default")),
+        )
         from webapp.studio.chat_summary import detect_chat_summary_intent
 
         is_cs = detect_chat_summary_intent(q, has_history=True)
         hist = storage_l0.list_chat_history(
             user_id=uid_local,
-            conversation_id=req.conversation_id,
+            conversation_id=hist_conv_id,
             limit=40 if is_cs else 8,
         )
         if is_cs and req.chat_messages and len(req.chat_messages) >= len(hist):
@@ -1071,10 +1155,10 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
         c_state = storage_l0.get_conversation_state(eff_mem_conv, user_id=uid_local)
         u_ctx = storage_l0.get_user_context(user_id=uid_local, conversation_id=eff_mem_conv)
         ep_boosts = storage_l0.get_episodic_boosts(user_id=uid_local, conversation_id=eff_mem_conv)
-        storage_l0.append_chat("user", q, mode=req.mode, conversation_id=req.conversation_id, user_id=uid_local, snapshot_id=req.snapshot_id)
-        return uid_local, hist, c_state, u_ctx, ep_boosts, eff_doc_ids, eff_mem_conv
+        storage_l0.append_chat("user", q, mode=req.mode, conversation_id=hist_conv_id, user_id=uid_local, snapshot_id=req.snapshot_id)
+        return uid_local, hist, c_state, u_ctx, ep_boosts, eff_doc_ids, eff_mem_conv, hist_conv_id
 
-    uid, history, conv_state, user_ctx, ep_boosts, eff_doc_ids, mem_conv_id = await asyncio.to_thread(_prepare_stream)
+    uid, history, conv_state, user_ctx, ep_boosts, eff_doc_ids, mem_conv_id, hist_conv_id = await asyncio.to_thread(_prepare_stream)
 
     async def event_generator():
         try:
@@ -1122,7 +1206,7 @@ async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(de
                     "assistant",
                     result["answer"],
                     mode=req.mode,
-                    conversation_id=req.conversation_id,
+                    conversation_id=hist_conv_id,
                     user_id=uid,
                     citations=result["citations"],
                     snapshot_id=req.snapshot_id,
@@ -1543,7 +1627,12 @@ async def studio_mindmap_multi(
 
     uid = _resolve_user_id(authorization)
     _nb, eff_doc_ids = _resolve_notebook_allowed_docs(req.notebook_id, req.doc_ids, uid)
-    target_ids = eff_doc_ids if eff_doc_ids is not None else [d.doc_id for d in engine.documents.values() if d.enabled]
+    enabled_ids = {d.doc_id for d in engine.documents.values() if d.enabled}
+    target_ids = [
+        did
+        for did in (eff_doc_ids if eff_doc_ids is not None else [d.doc_id for d in engine.documents.values() if d.enabled])
+        if did in enabled_ids
+    ]
     if not target_ids:
         raise HTTPException(status_code=400, detail="Không có tài liệu nào đang bật trong sổ tay để vẽ sơ đồ.")
     async with _HEAVY_SEM:
@@ -1559,6 +1648,8 @@ async def studio_mindmap_multi(
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/studio/mindmap/{doc_id}")
@@ -1584,6 +1675,8 @@ async def studio_mindmap(
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/studio/compare")
@@ -1603,6 +1696,8 @@ async def studio_compare_docs(req: StudioCompareRequest) -> Dict[str, Any]:
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1632,7 +1727,10 @@ async def studio_generate_quiz(req: StudioQuizRequest) -> Dict[str, Any]:
 def studio_grade_exam(req: StudioExamGradeRequest) -> Dict[str, Any]:
     from webapp.studio import grade_exam_submission
 
-    return grade_exam_submission(req.questions, req.user_answers)
+    try:
+        return grade_exam_submission(req.questions, req.user_answers)
+    except (KeyError, ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(status_code=400, detail=f"Dữ liệu chấm điểm không hợp lệ: {exc}")
 
 
 @app.post("/api/studio/chat-summary")
@@ -1646,7 +1744,13 @@ async def studio_chat_summary(
     if not msgs:
         uid = _resolve_user_id(authorization)
         msgs = await asyncio.to_thread(
-            partial(storage_l0.list_chat_history, user_id=uid, conversation_id=req.conversation_id, limit=40)
+            partial(
+                storage_l0.list_chat_history,
+                user_id=uid,
+                conversation_id=req.conversation_id,
+                limit=40,
+                notebook_id=req.notebook_id,
+            )
         )
     async with _HEAVY_SEM:
         return await asyncio.to_thread(
@@ -1818,16 +1922,16 @@ def _resolve_notebook_allowed_docs(
         else:
             raise HTTPException(status_code=404, detail=f"Không tìm thấy sổ tay `{clean_nb_id}` hoặc không có quyền truy cập.")
 
-    valid_all = set(engine.documents.keys())
+    valid_enabled = {d.doc_id for d in engine.documents.values() if d.enabled}
     if not nb["is_default"]:
-        nb_set = {d for d in nb["all_doc_ids"] if d in valid_all}
+        nb_set = {d for d in nb["all_doc_ids"] if d in valid_enabled}
         nb_pool = [d for d in nb["doc_ids"] if d in nb_set]
         if requested_doc_ids is not None:
             return nb, [d for d in requested_doc_ids if d in nb_set]
         return nb, nb_pool
 
     if requested_doc_ids is not None:
-        return nb, [d for d in requested_doc_ids if d in valid_all]
+        return nb, [d for d in requested_doc_ids if d in valid_enabled]
     return nb, [d.doc_id for d in engine.documents.values() if d.enabled]
 
 
@@ -1975,6 +2079,9 @@ def api_create_notebook_note(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     uid = _resolve_user_id(authorization)
+    nb = storage_l0.get_notebook(notebook_id, user_id=uid)
+    if nb is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy sổ tay `{notebook_id}` hoặc không có quyền truy cập.")
     try:
         note = storage_l0.create_studio_note(
             notebook_id,
@@ -1986,6 +2093,8 @@ def api_create_notebook_note(
             user_id=uid,
         )
         return {"note": note}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1997,7 +2106,7 @@ def api_delete_notebook_note(
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     uid = _resolve_user_id(authorization)
-    ok = storage_l0.delete_studio_note(note_id, user_id=uid)
+    ok = storage_l0.delete_studio_note(note_id, user_id=uid, notebook_id=notebook_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Không tìm thấy ghi chú.")
     return {"deleted": True, "note_id": note_id}

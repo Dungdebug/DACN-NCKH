@@ -7,6 +7,13 @@ const STORAGE_THEME_KEY = "hope_docchat_theme_v1";
 const STORAGE_MODE_KEY = "hope_docchat_mode_v1";
 
 const state = {
+  user: (() => {
+    try {
+      return JSON.parse(localStorage.getItem("sa_cms_auth_user") || "null");
+    } catch {
+      return null;
+    }
+  })(),
   sessions: [],
   activeSessionId: null,
   documents: [],
@@ -220,6 +227,14 @@ document.addEventListener("keydown", (e) => {
     citationModal.classList.add("hidden");
     modelDropdown.classList.add("hidden");
     modelPickerBtn.setAttribute("aria-expanded", "false");
+    const profileModalEl = $("profileModal");
+    if (profileModalEl) profileModalEl.classList.add("hidden");
+    const ragItemModalEl = $("ragItemModal");
+    if (ragItemModalEl) ragItemModalEl.classList.add("hidden");
+    const profileMenuEl = $("profileMenu");
+    if (profileMenuEl) profileMenuEl.classList.add("hidden");
+    const authUserBtnEl = $("authUserBtn");
+    if (authUserBtnEl) authUserBtnEl.setAttribute("aria-expanded", "false");
   }
 });
 
@@ -284,25 +299,53 @@ document.addEventListener("click", () => {
 });
 
 // ==========================================================================
-// Chat Sessions (Persisted in localStorage)
+// Chat Sessions (Persisted in localStorage, Scoped per Account)
 // ==========================================================================
+function getSessionStorageKey(userObj) {
+  const u = userObj !== undefined ? userObj : state.user;
+  const uid = u && (u.id || u.username) ? String(u.id || u.username).trim() : "guest";
+  return `${STORAGE_SESSIONS_KEY}:${uid}`;
+}
+
+function getActiveNotebookIdSafe() {
+  return window._hopeStudyStudio && typeof window._hopeStudyStudio.getActiveNotebookId === "function"
+    ? window._hopeStudyStudio.getActiveNotebookId() || "default"
+    : "default";
+}
+
 function loadSessions() {
   try {
-    const raw = localStorage.getItem(STORAGE_SESSIONS_KEY);
+    const raw = localStorage.getItem(getSessionStorageKey());
     state.sessions = raw ? JSON.parse(raw) : [];
     state.sessions.forEach((s) => (s.messages || []).forEach((m) => { if (m.loading) m.loading = false; }));
   } catch {
     state.sessions = [];
   }
-  if (state.sessions.length > 0) {
-    state.activeSessionId = state.sessions[0].id;
-  }
+  const activeNb = getActiveNotebookIdSafe();
+  const scoped = state.sessions.filter((s) => (s.notebookId || "default") === activeNb);
+  state.activeSessionId = scoped.length > 0 ? scoped[0].id : null;
   renderHistory();
   renderActiveSession();
 }
 
 function saveSessions() {
-  localStorage.setItem(STORAGE_SESSIONS_KEY, JSON.stringify(state.sessions.slice(0, 40)));
+  localStorage.setItem(getSessionStorageKey(), JSON.stringify(state.sessions.slice(0, 40)));
+}
+
+function resetChatSessionsForUser(nextUser, { clearPrevStorage = false } = {}) {
+  const prevKey = getSessionStorageKey();
+  if (state.abortController) {
+    try { state.abortController.abort(); } catch (_) {}
+  }
+  if (clearPrevStorage) {
+    localStorage.removeItem(prevKey);
+  }
+  localStorage.removeItem(STORAGE_SESSIONS_KEY);
+  state.user = nextUser || null;
+  state.sessions = [];
+  state.activeSessionId = null;
+  if (messagesList) messagesList.innerHTML = "";
+  loadSessions();
 }
 
 function getActiveSession() {
@@ -361,7 +404,10 @@ function renderHistory() {
       e.stopPropagation();
       state.sessions = state.sessions.filter((s) => s.id !== sess.id);
       if (state.activeSessionId === sess.id) {
-        state.activeSessionId = state.sessions[0]?.id || null;
+        const remainingInNb = state.sessions.filter(
+          (s) => (s.notebookId || "default") === (activeNb || "default")
+        );
+        state.activeSessionId = remainingInNb[0]?.id || null;
       }
       saveSessions();
       renderHistory();
@@ -1056,7 +1102,7 @@ function createMessageNode(msg, msgIdx) {
       const isWeb = cit.source_type === "web";
       chip.className = "citation-chip";
       chip.innerHTML = `
-        <span class="cit-num">[${cit.index}]</span>
+        <span class="cit-num">[${escapeHtml(String(cit.index ?? ""))}]</span>
         <span class="cit-source-tag ${isWeb ? "web" : "local"}">${isWeb ? "Web" : "Tài liệu"}</span>
         <span class="cit-label">${escapeHtml(cit.section)}</span>
       `;
@@ -1204,6 +1250,7 @@ async function sendPrompt(text, opts = {}) {
 }
 
 async function streamAnswer(query, sess, opts = {}) {
+  const targetSessionId = sess.id;
   const assistantMsg = {
     role: "assistant",
     content: "",
@@ -1215,7 +1262,10 @@ async function streamAnswer(query, sess, opts = {}) {
     loading: true,
   };
   sess.messages.push(assistantMsg);
-  renderActiveSession();
+  const targetMsgIdx = sess.messages.length - 1;
+  if (state.activeSessionId === targetSessionId) {
+    renderActiveSession();
+  }
 
   setStreamingUI(true);
   state.abortController = new AbortController();
@@ -1270,15 +1320,22 @@ async function streamAnswer(query, sess, opts = {}) {
     let buffer = "";
 
     const msgNodes = messagesList.querySelectorAll(".msg-row.assistant");
-    const activeRow = msgNodes[msgNodes.length - 1] || null;
+    const activeRow = state.activeSessionId === targetSessionId ? (msgNodes[msgNodes.length - 1] || null) : null;
     const liveMd = activeRow?.querySelector(".md-content");
     let rafPending = false;
     const scheduleRender = () => {
-      if (rafPending || !liveMd) return;
+      if (rafPending || state.activeSessionId !== targetSessionId) return;
       rafPending = true;
       requestAnimationFrame(() => {
         rafPending = false;
-        liveMd.innerHTML = renderMarkdown(assistantMsg.content);
+        if (state.activeSessionId !== targetSessionId) return;
+        const rowsNow = messagesList.querySelectorAll(".msg-row.assistant");
+        const targetMd =
+          liveMd && liveMd.isConnected
+            ? liveMd
+            : rowsNow[rowsNow.length - 1]?.querySelector(".md-content");
+        if (!targetMd) return;
+        targetMd.innerHTML = renderMarkdown(assistantMsg.content);
         scrollToBottom();
       });
     };
@@ -1304,11 +1361,12 @@ async function streamAnswer(query, sess, opts = {}) {
           assistantMsg.followup_suggestions = payload.followup_suggestions || [];
           assistantMsg.gate_activations = payload.gate_activations || null;
           assistantMsg.loading = false;
-          if (payload.gate_activations) {
+          if (payload.gate_activations && state.activeSessionId === targetSessionId) {
             renderGateVisualizer(payload.gate_activations);
           }
           if (
             payload.mindmap &&
+            state.activeSessionId === targetSessionId &&
             window._hopeStudyStudio &&
             typeof window._hopeStudyStudio.syncMindmapFromChat === "function"
           ) {
@@ -1332,14 +1390,18 @@ async function streamAnswer(query, sess, opts = {}) {
     assistantMsg.loading = false;
     state.abortController = null;
     setStreamingUI(false);
-    saveSessions();
-    const rows = messagesList.querySelectorAll(".msg-row.assistant");
-    const lastRow = rows[rows.length - 1];
-    if (lastRow && lastRow.parentNode) {
-      lastRow.replaceWith(createMessageNode(assistantMsg, Math.max(0, sess.messages.length - 1)));
-      scrollToBottom();
-    } else {
-      renderActiveSession();
+    if (state.sessions.some((s) => s.id === targetSessionId)) {
+      saveSessions();
+    }
+    if (state.activeSessionId === targetSessionId) {
+      const rows = messagesList.querySelectorAll(".msg-row.assistant");
+      const lastRow = rows[rows.length - 1];
+      if (lastRow && lastRow.parentNode) {
+        lastRow.replaceWith(createMessageNode(assistantMsg, targetMsgIdx));
+        scrollToBottom();
+      } else {
+        renderActiveSession();
+      }
     }
   }
 }
@@ -2529,6 +2591,7 @@ async function initAuthUI() {
   }
 
   function updateUserPill(user) {
+    state.user = user || null;
     if (user && user.username) {
       const shownName = (user.display_name || "").trim() || user.username;
       const initial = String(shownName).trim().charAt(0).toUpperCase() || "U";
@@ -2563,10 +2626,15 @@ async function initAuthUI() {
         }
       } catch (_) {}
     }
+    const prevUid = state.user && (state.user.id || state.user.username) ? String(state.user.id || state.user.username).trim() : "guest";
+    const nextUid = userObj && (userObj.id || userObj.username) ? String(userObj.id || userObj.username).trim() : "guest";
     localStorage.setItem(AUTH_TOKEN_KEY, data.token);
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(userObj));
     sessionStorage.removeItem(AUTH_GUEST_KEY);
     updateUserPill(userObj);
+    if (prevUid !== nextUid) {
+      resetChatSessionsForUser(userObj, { clearPrevStorage: false });
+    }
     overlay.classList.add("hidden");
     showErr("");
     showToast(`Xin chào, ${(userObj.display_name || "").trim() || userObj.username}!`);
@@ -2628,7 +2696,11 @@ async function initAuthUI() {
     guestBtn.addEventListener("click", () => {
       sessionStorage.setItem(AUTH_GUEST_KEY, "1");
       overlay.classList.add("hidden");
+      const hadUser = Boolean(state.user);
       updateUserPill(null);
+      if (hadUser) {
+        resetChatSessionsForUser(null, { clearPrevStorage: false });
+      }
     });
   }
 
@@ -2675,7 +2747,7 @@ async function initAuthUI() {
       if (!loginRes.ok) {
         throw new Error(loginData.detail || "Sai tài khoản hoặc mật khẩu.");
       }
-      applyLoginSession(loginData);
+      await applyLoginSession(loginData);
     } catch (err) {
       showErr(err.message || "Có lỗi xảy ra khi xác thực.");
     } finally {
@@ -2718,8 +2790,8 @@ async function initAuthUI() {
       try {
         u = JSON.parse(localStorage.getItem(AUTH_USER_KEY) || "null");
       } catch (_) {}
-      const totalDocs = (state.docs || []).length;
-      const activeDocs = (state.docs || []).filter((d) => d.enabled).length;
+      const totalDocs = (state.documents || []).length;
+      const activeDocs = (state.documents || []).filter((d) => d.enabled).length;
       const shownName = u ? ((u.display_name || "").trim() || u.username) : "Khách";
       const handleRaw = u ? String(u.username || "") : "khach";
       const handleText = handleRaw.includes("@") ? handleRaw : `@${handleRaw}`;
@@ -2912,11 +2984,12 @@ async function initAuthUI() {
             headers: { Authorization: `Bearer ${tok}` },
           });
         } catch (_) {}
-        localStorage.removeItem(AUTH_TOKEN_KEY);
-        localStorage.removeItem(AUTH_USER_KEY);
-        updateUserPill(null);
-        showToast("Đã đăng xuất.");
       }
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+      localStorage.removeItem(AUTH_USER_KEY);
+      resetChatSessionsForUser(null, { clearPrevStorage: true });
+      updateUserPill(null);
+      if (tok) showToast("Đã đăng xuất.");
       sessionStorage.removeItem(AUTH_GUEST_KEY);
       setAuthMode("login");
       overlay.classList.remove("hidden");
@@ -2933,7 +3006,13 @@ async function initAuthUI() {
       if (meRes.ok) {
         const meData = await meRes.json();
         if (meData.authenticated && meData.user) {
+          const prevUid = state.user && (state.user.id || state.user.username) ? String(state.user.id || state.user.username).trim() : "guest";
+          const nextUid = meData.user && (meData.user.id || meData.user.username) ? String(meData.user.id || meData.user.username).trim() : "guest";
+          localStorage.setItem(AUTH_USER_KEY, JSON.stringify(meData.user));
           updateUserPill(meData.user);
+          if (prevUid !== nextUid) {
+            resetChatSessionsForUser(meData.user, { clearPrevStorage: false });
+          }
           overlay.classList.add("hidden");
           return;
         }
@@ -2941,6 +3020,7 @@ async function initAuthUI() {
     } catch (_) {}
     localStorage.removeItem(AUTH_TOKEN_KEY);
     localStorage.removeItem(AUTH_USER_KEY);
+    resetChatSessionsForUser(null, { clearPrevStorage: true });
   }
 
   updateUserPill(null);
@@ -3602,6 +3682,7 @@ function initRagEvalDashboard() {
             <span class="rag-cfg-k">Head 3 (Rerank/Refusal)</span><span class="rag-cfg-v">${fmtHeadStatus(cfg.use_head3_active, cfg.use_head3_requested)}</span>
             <span class="rag-cfg-k">Head 4 (DocRouter)</span><span class="rag-cfg-v">${fmtHeadStatus(cfg.use_head4_active, cfg.use_head4_requested)}</span>
             <span class="rag-cfg-k">Head 5 (AnswerSpan)</span><span class="rag-cfg-v">${fmtHeadStatus(cfg.use_head5_active, cfg.use_head5_requested)}</span>
+            <span class="rag-cfg-k">Head 6 (Polarity)</span><span class="rag-cfg-v">${fmtHeadStatus(cfg.use_head6_active, cfg.use_head6_requested)}</span>
             <span class="rag-cfg-k">Vector Store / Top-K</span><span class="rag-cfg-v">${escapeHtml(cfg.vector_store_backend)} • Top-${cfg.top_k} • Init ${cfg.setup_ms} ms</span>
           </div>
           ${fbWarn}
@@ -3630,12 +3711,15 @@ function initRagEvalDashboard() {
         ic.use_head3_active,
         ic.use_head4_active,
         ic.use_head5_active,
+        ic.use_head6_active,
       ].filter(Boolean).length;
-      const activeBadge = activeHeadsCount >= 5
-        ? `<span class="rag-active-pill ok">Struct-HOPE v3.0 + 5 Heads (H1–H5) ACTIVE</span>`
-        : ic.use_head2_active && ic.use_head3_active
-          ? `<span class="rag-active-pill ok">Struct-HOPE + ${activeHeadsCount} Heads ACTIVE</span>`
-          : `<span class="rag-active-pill warn">${escapeHtml(ic.actual_embed_backend || "hash")}</span>`;
+      const activeBadge = activeHeadsCount >= 6
+        ? `<span class="rag-active-pill ok">Struct-HOPE + 6 Heads (H1–H6) ACTIVE</span>`
+        : activeHeadsCount >= 5
+          ? `<span class="rag-active-pill ok">Struct-HOPE v3.0 + 5 Heads (H1–H5) ACTIVE</span>`
+          : ic.use_head2_active && ic.use_head3_active
+            ? `<span class="rag-active-pill ok">Struct-HOPE + ${activeHeadsCount} Heads ACTIVE</span>`
+            : `<span class="rag-active-pill warn">${escapeHtml(ic.actual_embed_backend || "hash")}</span>`;
       sameCorpusBanner.classList.remove("hidden");
       sameCorpusBanner.innerHTML = `
         <div class="rag-same-corpus-left">
@@ -3957,7 +4041,7 @@ function initRagEvalDashboard() {
       const fbParts = [];
       if (ic.embed_fallback_reason) fbParts.push(`Embed fallback: ${ic.embed_fallback_reason}`);
       if (ic.heads_fallback_reason) fbParts.push(`5 Heads: ${ic.heads_fallback_reason}`);
-      const headSummary = `H1=${ic.use_head1_active ? "ON" : "OFF"}, H2=${ic.use_head2_active ? "ON" : "OFF"}, H3=${ic.use_head3_active ? "ON" : "OFF"}, H4=${ic.use_head4_active ? "ON" : "OFF"}, H5=${ic.use_head5_active ? "ON" : "OFF"}`;
+      const headSummary = `H1=${ic.use_head1_active ? "ON" : "OFF"}, H2=${ic.use_head2_active ? "ON" : "OFF"}, H3=${ic.use_head3_active ? "ON" : "OFF"}, H4=${ic.use_head4_active ? "ON" : "OFF"}, H5=${ic.use_head5_active ? "ON" : "OFF"}, H6=${ic.use_head6_active ? "ON" : "OFF"}`;
       allSuiteConfigStrip.classList.remove("hidden");
       allSuiteConfigStrip.innerHTML =
         `<strong>Bản gốc:</strong> <code>${escapeHtml(bc.actual_embed_backend || "hash")}</code> + ${escapeHtml(bc.retrieval_engine || "legacy")} ` +
@@ -4215,7 +4299,8 @@ function initRagEvalDashboard() {
   if (scrollGuideBtn && formatGuideCard) {
     scrollGuideBtn.addEventListener("click", () => {
       formatGuideCard.open = true;
-      formatGuideCard.scrollIntoView({ behavior: "smooth", block: "start" });
+      const reducedMotion = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      formatGuideCard.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
     });
   }
   if (refreshMetaBtn) {

@@ -666,7 +666,27 @@ class HybridReranker:
         head7_rt = _get_head7_runtime()
         if head7_rt is None:
             return
-        pool = candidates[: min(len(candidates), top_n)]
+        pool = list(candidates[: min(len(candidates), top_n)])
+        promoted_vec_ids: Set[str] = set()
+        from webapp.reasoning.semantic_recovery import is_semantic_recovery_enabled
+
+        if is_semantic_recovery_enabled():
+            for existing_c in pool:
+                ch_sc = existing_c.channel_scores or {}
+                v_cos = float(ch_sc.get("vector", 0.0) or 0.0)
+                if len(ch_sc) == 1 and "vector" in ch_sc and 0.18 <= v_cos < 0.34:
+                    promoted_vec_ids.add(existing_c.chunk_id)
+            extra_added = 0
+            for extra_c in candidates[len(pool) : min(len(candidates), 48)]:
+                if extra_added >= 4:
+                    break
+                ch_sc = extra_c.channel_scores or {}
+                v_cos = float(ch_sc.get("vector", 0.0) or 0.0)
+                if len(ch_sc) == 1 and "vector" in ch_sc and 0.18 <= v_cos < 0.34:
+                    pool.append(extra_c)
+                    promoted_vec_ids.add(extra_c.chunk_id)
+                    extra_added += 1
+
         texts = [
             f"{c.chunk.section}\n{c.chunk.text[:480]}" if c.chunk.section else c.chunk.text[:480]
             for c in pool
@@ -681,13 +701,25 @@ class HybridReranker:
         raw_ms = [float(r.get("maxsim", 0.0)) for r in ms_rows]
         lo_m, hi_m = min(raw_ms), max(raw_ms)
         span_m = max(hi_m - lo_m, 1e-4)
+        top1_ref_score = float(candidates[0].final_score) if candidates else 1.0
         for cand, r in zip(pool, ms_rows):
             ms_val = float(r.get("maxsim", 0.0))
             min_sal = float(r.get("min_salient_sim", 0.0))
+            low_frac = float(r.get("low_match_frac", 1.0))
             rel_norm = (ms_val - lo_m) / span_m
             # Combine relative token MaxSim rank + salient token coverage (non-destructive boost)
             mult = 0.94 + 0.16 * rel_norm + 0.06 * max(0.0, min(1.0, min_sal))
             cand.final_score = float(cand.final_score) * mult
+            # 2-tier Head 1 + Head 7A consensus: undo 0.45x RRF vector-only penalty ONLY when both agree strongly
+            if (
+                cand.chunk_id in promoted_vec_ids
+                and float((cand.channel_scores or {}).get("vector", 0.0) or 0.0) >= 0.22
+                and ms_val >= 0.26
+                and min_sal >= 0.10
+                and low_frac <= 0.45
+            ):
+                cand.final_score = min(top1_ref_score * 1.05, cand.final_score * 2.0)
+                cand.matched_signals.append("h7_vec_recover")
             cand.channel_scores["head7_maxsim"] = round(ms_val, 4)
             cand.channel_scores["head7_min_salient"] = round(min_sal, 4)
             cand.matched_signals.append(f"h7_ms:{ms_val:.2f}")

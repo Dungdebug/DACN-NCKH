@@ -64,14 +64,23 @@ class BM25Retriever:
 
         q_tokens = self._fuzzy_expand(q_tokens, corpus.df)
         q_unique = list(dict.fromkeys(q_tokens))
+        base_set = set(q_unique)
+
+        from webapp.reasoning.semantic_recovery import expand_concept_terms, is_semantic_recovery_enabled
+
+        sem_terms: List[str] = []
+        if is_semantic_recovery_enabled():
+            sem_terms = [t for t in expand_concept_terms(query, max_terms=8) if t not in base_set]
+        all_terms = q_unique + sem_terms
+
         n_docs = max(1, len(corpus.chunks))
         avg_dl = max(1.0, float(corpus.avg_dl or 1.0))
 
         acronyms = {a.lower() for a in re.findall(r"\b[A-Z][A-Z0-9-]{1,7}\b", query or "") if len(a) >= 2}
         idf_cache = {
-            term: (2.2 if term in acronyms else 1.0)
+            term: (2.2 if term in acronyms else (0.35 if term not in base_set else 1.0))
             * math.log(1.0 + (n_docs - corpus.df.get(term, 1) + 0.5) / (corpus.df.get(term, 1) + 0.5))
-            for term in q_unique
+            for term in all_terms
         }
 
         k1, b = self.k1, self.b
@@ -83,13 +92,20 @@ class BM25Retriever:
             dl = max(1, len(getattr(ch, "tokens", []) or []))
             score = 0.0
             matched: List[str] = []
-            for term in q_unique:
+            base_hits = 0
+            sem_hits = 0
+            for term in all_terms:
                 tf = tc.get(term, 0)
                 if tf <= 0:
                     continue
                 score += idf_cache[term] * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avg_dl))
-                matched.append(term)
-            if score <= 0.0:
+                if term in base_set:
+                    base_hits += 1
+                    matched.append(term)
+                else:
+                    sem_hits += 1
+                    matched.append(f"~{term}")
+            if score <= 0.0 or (base_hits == 0 and sem_hits < 2):
                 continue
             if getattr(ch, "is_boilerplate", False):
                 score *= 0.30

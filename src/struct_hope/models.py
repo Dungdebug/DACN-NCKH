@@ -77,6 +77,8 @@ class CausalSelfAttention(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, T, C = x.shape
+        if T == 0:
+            return torch.empty_like(x)
         qkv = self.qkv(x).view(B, T, 3, self.n_heads, self.head_dim)
         q, k, v = qkv.unbind(dim=2)
         q = q.transpose(1, 2)
@@ -145,6 +147,16 @@ class DualScaleDGDMemory(nn.Module):
         device = x.device
         if state is None or state["M_fast"].size(0) != B:
             state = self.init_state(B, device)
+        if T == 0:
+            if telemetry_sink is not None:
+                telemetry_sink["lss"] = 0.0
+                telemetry_sink["m_fast_norm"] = float(state["M_fast"].float().flatten(1).norm(dim=-1).mean().item())
+                telemetry_sink["m_slow_norm"] = float(state["M_slow"].float().flatten(1).norm(dim=-1).mean().item())
+                telemetry_sink["alpha_fast"] = 1.0
+                telemetry_sink["alpha_slow"] = 1.0
+                telemetry_sink["eta_fast"] = 0.0
+                telemetry_sink["eta_slow"] = 0.0
+            return torch.empty_like(x), state
 
         q_raw = self.w_q(x)
         k_raw = self.w_k(x)
@@ -309,6 +321,14 @@ class MultiTimescaleCMS(nn.Module):
         device = x.device
         if state is None or state["s_mid"].size(0) != B:
             state = self.init_state(B, device)
+        if x.size(1) == 0:
+            if telemetry_sink is not None:
+                w_f = F.softmax(self.level_gates.float(), dim=0)
+                telemetry_sink["cms_w"] = [float(w_f[0].item()), float(w_f[1].item()), float(w_f[2].item())]
+                telemetry_sink["h_norms"] = [0.0, 0.0, 0.0]
+                telemetry_sink["trig_mid"] = False
+                telemetry_sink["trig_low"] = False
+            return torch.empty_like(x), state
 
         s_mid = state["s_mid"].float()
         s_low = state["s_low"].float()
@@ -493,7 +513,7 @@ class HopeLanguageModel(nn.Module):
         logits = self.lm_head(self.ln_f(x))
         loss = None
         if targets is not None and bool((targets != -100).any().item()):
-            loss = F.cross_entropy(logits.float().view(-1, self.cfg.vocab_size), targets.view(-1), ignore_index=-100)
+            loss = F.cross_entropy(logits.float().reshape(-1, self.cfg.vocab_size), targets.reshape(-1), ignore_index=-100)
         if not return_telemetry:
             return logits, loss, new_states
 
@@ -569,6 +589,13 @@ def build_model(arch: str, cfg: HopeConfig) -> HopeLanguageModel:
         cfg.use_elastic_anchor = False
         return HopeLanguageModel(cfg)
     if key == "struct_hope_stream":
+        if not (cfg.use_st_cms or cfg.use_struct_dgd or cfg.use_asymmetric_lite or cfg.use_elastic_anchor):
+            cfg.use_st_cms = True
+            cfg.use_struct_dgd = True
+            cfg.use_asymmetric_lite = True
+            cfg.use_elastic_anchor = True
+        else:
+            cfg.use_st_cms = True
         cfg.per_stream_cms = True
         return HopeLanguageModel(cfg)
     raise ValueError(f"Unknown architecture: {arch}")

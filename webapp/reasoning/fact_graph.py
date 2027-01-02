@@ -14,6 +14,8 @@ SA-CMS Grounded Fact-Tuple & Entity-Edge Knowledge Graph + Entity/Dimension Guar
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
+from types import SimpleNamespace
 import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -36,7 +38,7 @@ _NUM_UNIT_FULL_RE = re.compile(
     r"(%|gCO2/kWh|Wh/kg|km/h|m/s|tỷ\s*đồng|ty\s*dong|triệu\s*đồng|trieu\s*dong|nghìn\s*đồng|nghin\s*dong|đồng|dong|"
     r"tín\s*chỉ|tin\s*chi|chu\s*kỳ|chu\s*ky|(?:full\s+)?cycles|microseconds|minutes|phút|phut|"
     r"seconds|giây|giay|hours|giờ|gio|days|ngày|ngay|months|tháng|thang|years|năm|nam|meters|mét|met|"
-    r"degrees\s*C|độ\s*C|do\s*C|mmHg|Gbps|Mbps|mWh|MWh|GWh|kWh|kHz|mHz|MHz|mK|mW|kW|MW|GW|MB|GB|TB|ms|ns|(?-i:(?<=\s)s)|kg|km|MP|W|tấn|tan|hecta)?(?![A-Za-zÀ-ỹ0-9])",
+    r"°\s*C|°\s*F|degrees\s*C|degrees\s*F|độ\s*C|do\s*C|độ\s*F|do\s*F|mmHg|Gbps|Mbps|mWh|MWh|GWh|kWh|Wh|GHz|kHz|mHz|MHz|Hz|mK|mW|kW|MW|GW|MB|GB|TB|ms|ns|(?-i:(?:(?<=\s)|(?<=\d)(?<!(?:18|19|20)\d\d))s(?![A-Za-zÀ-ỹ0-9/]))|kg|km|MP|W|tấn|tan|hecta)?(?![A-Za-zÀ-ỹ0-9])",
     re.IGNORECASE,
 )
 
@@ -63,7 +65,7 @@ def percent_label_distances(sent: str, m_start: int, m_end: int) -> Tuple[int, i
     def _min_dist(labels: Sequence[str]) -> int:
         best = 10**6
         for lbl in labels:
-            pat = rf"\b{re.escape(lbl)}\b(?!\s+(?:nhuan|ich))" if lbl == "loi" else rf"\b{re.escape(lbl)}\b"
+            pat = rf"\b{re.escape(lbl)}\b(?!\s+(?:nhuan|ich|suat))" if lbl == "loi" else rf"\b{re.escape(lbl)}\b"
             for km in re.finditer(pat, before_f):
                 between = before_f[km.end():]
                 gap = len(between) + (100 if _PCT_BARRIER_RE.search(between) else 0)
@@ -101,7 +103,7 @@ def _normalize_si_unit(unit_raw: str) -> str:
 _UNIT_TO_DIM: Dict[str, str] = {
     "%": "percent",
     "milli_w": "power", "kw": "power", "mega_w": "power", "mw": "power", "gw": "power", "w": "power",
-    "milli_wh": "energy", "kwh": "energy", "mega_wh": "energy", "mwh": "energy", "gwh": "energy",
+    "milli_wh": "energy", "wh": "energy", "kwh": "energy", "mega_wh": "energy", "mwh": "energy", "gwh": "energy",
     "wh/kg": "energy_density",
     "tấn": "mass", "tan": "mass", "kg": "mass",
     "km/h": "speed", "m/s": "speed",
@@ -112,8 +114,9 @@ _UNIT_TO_DIM: Dict[str, str] = {
     "năm": "time", "nam": "time", "years": "time",
     "mb": "memory", "gb": "memory", "tb": "memory",
     "gbps": "bandwidth", "mbps": "bandwidth",
-    "khz": "frequency", "mhz": "frequency",
-    "mk": "temperature", "độ c": "temperature", "do c": "temperature", "degrees c": "temperature",
+    "milli_hz": "frequency", "hz": "frequency", "khz": "frequency", "mega_hz": "frequency", "mhz": "frequency", "ghz": "frequency",
+    "mk": "temperature", "°c": "temperature", "° c": "temperature", "độ c": "temperature", "do c": "temperature", "degrees c": "temperature",
+    "°f": "temperature", "° f": "temperature", "độ f": "temperature", "do f": "temperature", "degrees f": "temperature",
     "mmhg": "pressure",
     "gco2/kwh": "carbon_intensity",
     "tỷ đồng": "currency", "ty dong": "currency", "triệu đồng": "currency", "trieu dong": "currency",
@@ -175,7 +178,7 @@ _GENERIC_CAPS_STOP = frozenset({
 # Universal SI scale factors to canonical base unit per dimension (prevents 900 W > 1 kW and 2 mW > 1 W!)
 _UNIT_SCALE_TO_BASE: Dict[str, float] = {
     "milli_w": 1e-3, "w": 1.0, "kw": 1e3, "mega_w": 1e6, "mw": 1e6, "gw": 1e9,
-    "milli_wh": 1e-6, "kwh": 1.0, "mega_wh": 1e3, "mwh": 1e3, "gwh": 1e6,
+    "milli_wh": 1e-3, "wh": 1.0, "kwh": 1e3, "mega_wh": 1e6, "mwh": 1e6, "gwh": 1e9,
     "kg": 1.0, "tấn": 1e3, "tan": 1e3,
     "m/s": 1.0, "km/h": 1.0 / 3.6,
     "meters": 1.0, "mét": 1.0, "met": 1.0, "km": 1e3,
@@ -185,7 +188,9 @@ _UNIT_SCALE_TO_BASE: Dict[str, float] = {
     "years": 31536000.0, "năm": 31536000.0, "nam": 31536000.0,
     "mb": 1.0, "gb": 1024.0, "tb": 1048576.0,
     "mbps": 1.0, "gbps": 1e3,
-    "khz": 1e3, "mhz": 1e6,
+    "milli_hz": 1e-3, "hz": 1.0, "khz": 1e3, "mega_hz": 1e6, "mhz": 1e6, "ghz": 1e9,
+    "°c": 1.0, "° c": 1.0, "độ c": 1.0, "do c": 1.0, "degrees c": 1.0,
+    "°f": 1.0, "° f": 1.0, "độ f": 1.0, "do f": 1.0, "degrees f": 1.0, "mk": 1.0,
     "đồng": 1.0, "dong": 1.0, "nghìn đồng": 1e3, "nghin dong": 1e3,
     "triệu đồng": 1e6, "trieu dong": 1e6, "tỷ đồng": 1e9, "ty dong": 1e9,
 }
@@ -249,6 +254,11 @@ def _parse_num(raw: str) -> Optional[float]:
         return float(s)
     except ValueError:
         return None
+
+
+def has_unit_measurement(text: str) -> bool:
+    """Require an explicit measured quantity, not digits in a name or section ID."""
+    return any(m.group(2) for m in _NUM_UNIT_FULL_RE.finditer(text))
 
 
 def extract_rigid_codes(text: str) -> List[str]:
@@ -331,6 +341,14 @@ class FactGraphIndex:
         self.corpus_versions_folded: Set[str] = set()
         self.corpus_years: Set[int] = set()
         self.doc_years: Dict[str, Set[int]] = {}
+        self.source_chunks: Dict[str, Any] = {}
+        self.source_names: Dict[str, str] = {}
+
+    @cached_property
+    def relations(self):
+        """Build directed links only for a relational query, within this snapshot."""
+        from webapp.reasoning.relational_qa import RelationIndex
+        return RelationIndex(self)
 
     @classmethod
     def build_from_chunks(cls, chunks: Sequence[Any], doc_names: Optional[Dict[str, str]] = None) -> "FactGraphIndex":
@@ -342,12 +360,16 @@ class FactGraphIndex:
             d_name = str(
                 doc_names.get(doc_id)
                 or getattr(ch, "doc_name", "")
-                or (ch.get("doc_name") if isinstance(ch, dict) else doc_id)
+                or (ch.get("doc_name") if isinstance(ch, dict) else None)
+                or doc_id
             ).split(" (")[0]
             sec = str(getattr(ch, "section", "") or (ch.get("section") if isinstance(ch, dict) else ""))
             chunk_id = str(getattr(ch, "chunk_id", "") or (ch.get("chunk_id") if isinstance(ch, dict) else ""))
             txt = str(getattr(ch, "text", "") or (ch.get("text") if isinstance(ch, dict) else ""))
             cit_idx = int((ch.get("index") if isinstance(ch, dict) else 0) or 0)
+            if chunk_id:
+                g.source_chunks[chunk_id] = SimpleNamespace(**ch) if isinstance(ch, dict) else ch
+                g.source_names[doc_id] = d_name
 
             ctx_header = f"{d_name} {sec}"
             ctx_years = {int(y) for y in re.findall(r"(?:19|20)\d{2}", ctx_header)}
@@ -381,9 +403,35 @@ class FactGraphIndex:
                         g.edges_by_entity.setdefault(na, []).append(e1)
                         g.edges_by_entity.setdefault(nb, []).append(e2)
 
-                # Extract typed FactTuples attached to the primary subject entity of the sentence
-                subj = ents[0] if ents else (sec or d_name)
-                subj_norm = fold_vi(subj)
+                # Extract typed FactTuples; when >= 2 entities share a sentence, bind each fact
+                # to the nearest preceding entity in the same clause rather than always ents[0].
+                default_subj = ents[0] if ents else (sec or d_name)
+                clause_spans: List[Tuple[int, int]] = []
+                ent_spans: List[Tuple[int, int, str]] = []
+                if len(ents) >= 2:
+                    c_pos = 0
+                    for cm in re.finditer(
+                        r"(?:;+|,(?!\d)|\b(?:while|whereas|and|but|còn|con|trong\s+khi|nhưng|nhung|và|va)\b)",
+                        sent,
+                        re.IGNORECASE,
+                    ):
+                        clause_spans.append((c_pos, cm.start()))
+                        c_pos = cm.end()
+                    clause_spans.append((c_pos, len(sent)))
+                    raw_ent_spans: List[Tuple[int, int, str]] = []
+                    for e_name in ents:
+                        for em in re.finditer(
+                            rf"(?<![A-Za-zÀ-ỹ0-9-]){re.escape(e_name)}(?![A-Za-zÀ-ỹ0-9-])",
+                            sent,
+                        ):
+                            raw_ent_spans.append((em.start(), em.end(), e_name))
+                    raw_ent_spans.sort(key=lambda x: (x[0], -(x[1] - x[0])))
+                    last_end = -1
+                    for es, ee, en in raw_ent_spans:
+                        if es >= last_end:
+                            ent_spans.append((es, ee, en))
+                            last_end = ee
+
                 s_toks = content_tokens(f"{sec} {sent}")
                 for m in _NUM_UNIT_FULL_RE.finditer(sent):
                     val_num = _parse_num(m.group(1))
@@ -396,6 +444,30 @@ class FactGraphIndex:
                         continue
                     if not unit_norm:
                         continue
+                    subj = default_subj
+                    ft_year = eff_year
+                    if ent_spans and clause_spans:
+                        m_pos = m.start()
+                        cl_s, cl_e = 0, len(sent)
+                        for cs, ce in clause_spans:
+                            if cs <= m_pos <= ce:
+                                cl_s, cl_e = cs, ce
+                                break
+                        in_clause_prev = [en for es, _ee, en in ent_spans if cl_s <= es < m_pos]
+                        if in_clause_prev:
+                            subj = in_clause_prev[-1]
+                        else:
+                            sent_prev = [en for es, _ee, en in ent_spans if es < m_pos]
+                            if sent_prev:
+                                subj = sent_prev[-1]
+                            else:
+                                in_clause_any = [en for es, _ee, en in ent_spans if cl_s <= es < cl_e]
+                                if in_clause_any:
+                                    subj = in_clause_any[0]
+                        cl_years = {int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", sent[cl_s:cl_e])}
+                        if len(cl_years) == 1:
+                            ft_year = next(iter(cl_years))
+                    subj_norm = fold_vi(subj)
                     dim = _UNIT_TO_DIM.get(unit_norm, unit_norm)
                     pct_pol = ""
                     if unit_norm == "%":
@@ -411,7 +483,7 @@ class FactGraphIndex:
                         value_num=val_num,
                         unit_norm=unit_norm,
                         dimension=dim,
-                        year=eff_year,
+                        year=ft_year,
                         doc_id=doc_id,
                         doc_name=d_name,
                         chunk_id=chunk_id,
@@ -489,6 +561,233 @@ class FactGraphIndex:
                 audit.missing_dimension = dim_name
                 audit.reason = f"Tài liệu đang bật không có dữ liệu về thuộc tính `{dim_name}` được hỏi."
                 return audit
+            if dim_name == "warranty":
+                from webapp.reasoning.semantic_recovery import is_semantic_recovery_enabled
+
+                if is_semantic_recovery_enabled():
+                    ext_code_re = re.compile(
+                        r"(?<![A-Za-zÀ-ỹ0-9-])(?<![A-Za-zÀ-ỹ0-9]_)"
+                        r"([A-ZÀ-Ỹ][A-Za-zÀ-ỹ0-9]*(?:-[A-Za-zÀ-ỹ0-9]+)+(?:_[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+)?|"
+                        r"[A-Z]{1,4}\d{1,5}[A-Za-z0-9]{0,4}(?:-[A-Za-zÀ-ỹ0-9]+)*(?:_[A-Za-z0-9]+)*(?:\.[A-Za-z0-9]+)?)"
+                        r"(?![A-Za-zÀ-ỹ0-9-]|_[A-Za-zÀ-ỹ0-9]|\.[A-Za-z0-9])"
+                    )
+
+                    def _extract_full_codes(raw_text: str) -> List[str]:
+                        out_c: List[str] = []
+                        seen_c: Set[str] = set()
+                        for cm in ext_code_re.finditer(raw_text or ""):
+                            raw_c = cm.group(1).strip()
+                            if not any(ch.isdigit() for ch in raw_c):
+                                continue
+                            low_c = fold_vi(raw_c)
+                            if re.fullmatch(r"(?:tier|level|grade|type|cap|muc)[-\s]?\d+", low_c):
+                                continue
+                            if re.fullmatch(r"10%|80%|co2|gco2", low_c):
+                                continue
+                            if low_c not in seen_c:
+                                seen_c.add(low_c)
+                                out_c.append(raw_c)
+                        return out_c
+
+                    w_codes = _extract_full_codes(query) or list(q_codes)
+                    if len(w_codes) == 1:
+                        target_raw = w_codes[0]
+                        target_cf = fold_vi(target_raw)
+                        code_pat = re.compile(
+                            rf"(?<![a-z0-9-])(?<![a-z0-9]_){re.escape(target_cf)}(?![a-z0-9-]|_[a-z0-9]|\.[a-z0-9])"
+                        )
+                        attr_pats = tuple(
+                            re.compile(rf"(?<![a-z0-9]){re.escape(ac)}(?![a-z0-9])")
+                            for ac in attr_cues
+                        )
+                        clause_split_re = re.compile(
+                            r"(?:;+|,(?!\d)|\b(?:còn|con|trong\s+khi|nhưng|nhung|while|whereas|but)\b)",
+                            re.IGNORECASE,
+                        )
+                        inline_head_re = re.compile(
+                            r"^(?:#{1,6}\s+.+|(?:ch[uươ]ơng|ph[aầ]n|m[uụ]c|b[aà]i|section|chapter|\d+(?:\.\d+)*\.?)\s+[^\n]{2,80})$",
+                            re.IGNORECASE,
+                        )
+                        and_other_code_re = re.compile(
+                            r"\b(?:và|va|and)\s+(?:(?:thiết\s+bị|thiet\s+bi|mẫu|mau|dòng|dong|mã|ma|model|device|unit|system)\s+)?"
+                            r"(?:[A-ZÀ-Ỹ][A-Za-zÀ-ỹ0-9]*(?:-[A-Za-zÀ-ỹ0-9]{1,8})+|[A-Z]{1,4}\d{1,5})"
+                        )
+
+                        def _has_target(txt_s: str) -> bool:
+                            return bool(code_pat.search(fold_vi(txt_s)))
+
+                        def _has_warranty(txt_s: str) -> bool:
+                            f_s = fold_vi(txt_s)
+                            return any(ap.search(f_s) for ap in attr_pats)
+
+                        def _other_codes(txt_s: str) -> Set[str]:
+                            return {fold_vi(c) for c in _extract_full_codes(txt_s) if fold_vi(c) != target_cf}
+
+                        def _split_line_sents(line_s: str) -> List[str]:
+                            masked = re.sub(r"(?<=\d)\.(?=\d)", "\u2024", line_s)
+                            out_s: List[str] = []
+                            pos = 0
+                            for sm in re.finditer(r"(?<=[.!?])\s+(?=[A-ZÀ-Ỹ0-9\"'(])", masked):
+                                seg = line_s[pos:sm.start()].strip()
+                                if seg:
+                                    out_s.append(seg)
+                                pos = sm.end()
+                            tail = line_s[pos:].strip()
+                            if tail:
+                                out_s.append(tail)
+                            return out_s
+
+                        def _same_sent_grounded(sent_s: str) -> bool:
+                            if not (_has_target(sent_s) and _has_warranty(sent_s)):
+                                return False
+                            if not _other_codes(sent_s):
+                                return True
+                            raw_clauses = [c.strip() for c in clause_split_re.split(sent_s) if c.strip()]
+                            clauses: List[str] = []
+                            for cl in raw_clauses:
+                                sub_pos = 0
+                                for am in and_other_code_re.finditer(cl):
+                                    prefix = cl[sub_pos:am.start()]
+                                    m_t = code_pat.search(fold_vi(prefix))
+                                    if m_t and len(re.findall(r"[a-z0-9]+", fold_vi(prefix)[m_t.end():])) >= 2:
+                                        clauses.append(prefix.strip())
+                                        sub_pos = am.start()
+                                rem = cl[sub_pos:].strip()
+                                if rem:
+                                    clauses.append(rem)
+                            for c_idx, cl in enumerate(clauses):
+                                if not _has_warranty(cl):
+                                    continue
+                                if _has_target(cl):
+                                    return True
+                                if c_idx > 0 and not _other_codes(cl):
+                                    prev_cl = clauses[c_idx - 1]
+                                    if _has_target(prev_cl) and not _other_codes(prev_cl):
+                                        return True
+                            return False
+
+                        def _chunk_grounds_warranty(ch_obj: Any) -> bool:
+                            sec = str(getattr(ch_obj, "section", "") or "").strip()
+                            sec_path = str(getattr(ch_obj, "section_path", "") or "").strip()
+                            body = str(getattr(ch_obj, "text", "") or "")
+                            if not _has_warranty(f"{sec} {sec_path} {body}"):
+                                return False
+
+                            if sec and (_has_target(sec) or _other_codes(sec)):
+                                active_heading = sec
+                            elif sec_path and (_has_target(sec_path) or _other_codes(sec_path)):
+                                active_heading = sec_path
+                            else:
+                                active_heading = sec or sec_path
+                            active_hd_level = 0
+
+                            if (
+                                active_heading
+                                and body.strip()
+                                and _has_target(active_heading)
+                                and _has_warranty(active_heading)
+                                and not _other_codes(active_heading)
+                            ):
+                                return True
+
+                            sents: List[Tuple[str, str]] = []
+                            table_warranty_col: Optional[int] = None
+                            table_seen_sep = False
+                            in_table_rows = False
+
+                            for raw_ln in body.splitlines():
+                                ln = raw_ln.strip()
+                                if not ln:
+                                    table_warranty_col = None
+                                    table_seen_sep = False
+                                    in_table_rows = False
+                                    continue
+
+                                if ln.startswith("|") and ln.count("|") >= 2:
+                                    cells = [c.strip() for c in ln.strip("|").split("|")]
+                                    if all(re.fullmatch(r":?-{2,}:?", c or "") for c in cells if c):
+                                        table_seen_sep = True
+                                        continue
+                                    if not table_seen_sep and not in_table_rows:
+                                        in_table_rows = True
+                                        for col_i, cell in enumerate(cells):
+                                            if _has_warranty(cell):
+                                                table_warranty_col = col_i
+                                                break
+                                        if table_warranty_col is not None:
+                                            continue
+                                    elif table_warranty_col is not None:
+                                        if (
+                                            table_warranty_col < len(cells)
+                                            and _has_target(ln)
+                                            and not _other_codes(ln)
+                                        ):
+                                            val_cell = fold_vi(cells[table_warranty_col])
+                                            if (
+                                                re.search(r"[a-z0-9]", val_cell)
+                                                and val_cell not in ("n/a", "na", "none", "null", "khong", "khong co", "chua ro", "chua co")
+                                            ):
+                                                return True
+                                        continue
+                                else:
+                                    table_warranty_col = None
+                                    table_seen_sep = False
+                                    in_table_rows = False
+
+                                if ln.startswith("#") or (len(ln) <= 90 and not ln.endswith(".") and inline_head_re.match(ln)):
+                                    hd_lvl = len(ln) - len(ln.lstrip("#")) if ln.startswith("#") else 0
+                                    clean_hd = ln.lstrip("#").strip()
+                                    if clean_hd:
+                                        if _has_target(clean_hd) and _has_warranty(clean_hd) and not _other_codes(clean_hd):
+                                            return True
+                                        if _has_target(clean_hd) or _other_codes(clean_hd):
+                                            active_heading = clean_hd
+                                            active_hd_level = hd_lvl
+                                        elif hd_lvl > 0 and (
+                                            (active_hd_level == 0 and hd_lvl >= 2)
+                                            or (active_hd_level > 0 and hd_lvl > active_hd_level)
+                                        ):
+                                            if _has_warranty(clean_hd) and _has_target(active_heading) and not _other_codes(active_heading):
+                                                return True
+                                        else:
+                                            active_heading = clean_hd
+                                            active_hd_level = hd_lvl
+                                    continue
+
+                                for s_item in _split_line_sents(ln):
+                                    sents.append((s_item, active_heading))
+
+                            for i, (sent_s, eff_hd) in enumerate(sents):
+                                if not _has_warranty(sent_s):
+                                    continue
+                                if _same_sent_grounded(sent_s):
+                                    return True
+                                if _other_codes(sent_s):
+                                    continue
+                                if i > 0:
+                                    prev_s = sents[i - 1][0]
+                                    if _has_target(prev_s) and not _other_codes(prev_s):
+                                        return True
+                                if eff_hd and _has_target(eff_hd) and not _other_codes(eff_hd):
+                                    prev_switched = i > 0 and bool(_other_codes(sents[i - 1][0])) and not _has_target(sents[i - 1][0])
+                                    if not prev_switched:
+                                        return True
+                            return False
+
+                        if self.source_chunks:
+                            warranty_grounded = any(_chunk_grounds_warranty(ch) for ch in self.source_chunks.values())
+                        else:
+                            warranty_grounded = any(
+                                _has_target(blob) and _has_warranty(blob)
+                                for blob in self.corpus_text_folded.splitlines()
+                            )
+                        if not warranty_grounded:
+                            audit.ok = False
+                            audit.missing_dimension = dim_name
+                            audit.reason = (
+                                f"Tài liệu đang bật không có thông tin bảo hành gắn trực tiếp với mã `{target_raw}`."
+                            )
+                            return audit
             if unit_cues and dim_name == "monetary_cost":
                 # Even if generic words like "giá" or "đồng" appear elsewhere, verify monetary cost cue appears near a currency unit
                 has_cost_with_currency = bool(
@@ -513,8 +812,10 @@ class FactGraphIndex:
         `lowest memory`, `mẫu tàu vận tốc cao hơn`) directly from grounded `FactTuple`s.
         """
         qf = fold_vi(query)
-        want_max = bool(re.search(r"\b(highest|largest|biggest|maximum|fastest|deepest|most|cao\s+nhat|lon\s+nhat|nhanh\s+nhat|sau\s+nhat|cao\s+hon)\b", qf))
-        want_min = bool(re.search(r"\b(lowest|smallest|least|lightest|cheapest|shortest|thap\s+nhat|nho\s+nhat|it\s+nhat|nhe\s+nhat|thap\s+hon)\b", qf))
+        is_fastest = bool(re.search(r"\b(fastest|quickest|nhanh\s+nhat|nhanh\s+hon)\b", qf))
+        is_slowest = bool(re.search(r"\b(slowest|cham\s+nhat|cham\s+hon)\b", qf))
+        want_max = bool(re.search(r"\b(highest|largest|biggest|maximum|fastest|quickest|deepest|most|warmest|hottest|cao\s+nhat|lon\s+nhat|nhanh\s+nhat|sau\s+nhat|cao\s+hon)\b", qf))
+        want_min = bool(re.search(r"\b(lowest|smallest|least|lightest|cheapest|shortest|slowest|coldest|coolest|thap\s+nhat|nho\s+nhat|it\s+nhat|nhe\s+nhat|cham\s+nhat|thap\s+hon)\b", qf))
         if not (want_max or want_min):
             return None
 
@@ -528,13 +829,15 @@ class FactGraphIndex:
                 "percent",
             ),
             (("memory", "ram", "vram", "bo nho"), "memory"),
-            (("latency", "do tre", "thoi gian", "minutes", "phut"), "time"),
+            (("latency", "do tre", "response time", "inference time", "thoi gian", "phan hoi", "minutes", "phut", "charge", "sac"), "time"),
             (("energy density", "mat do nang luong", "wh/kg"), "energy_density"),
             (("cycle", "chu ky"), "cycles"),
-            (("speed", "van toc", "km/h"), "speed"),
+            (("speed", "van toc", "toc do", "km/h"), "speed"),
             (("depth", "do sau"), "distance"),
             (("power", "cong suat", "watt"), "power"),
-            (("capacity", "dung luong", "kwh"), "energy"),
+            (("capacity", "dung luong", "kwh", "mwh", "energy", "nang luong"), "energy"),
+            (("frequency", "tan so", "mhz", "khz", "ghz", "hz"), "frequency"),
+            (("temperature", "nhiet do", "do c", "°c", "coldest", "warmest", "hottest"), "temperature"),
             (("suc nang", "lifting", "tai trong", "mass", "weight"), "mass"),
         ]
         target_dim = ""
@@ -542,20 +845,49 @@ class FactGraphIndex:
             if any(tr in qf for tr in triggers):
                 target_dim = dname
                 break
+        if not target_dim and (is_fastest or is_slowest):
+            if len({ft.subject_norm for ft in (self.by_dim.get("speed") or [])}) >= 2:
+                target_dim = "speed"
+            elif len({ft.subject_norm for ft in (self.by_dim.get("time") or [])}) >= 2:
+                target_dim = "time"
         if not target_dim:
             return None
+
+        # On time/latency dimension, "fastest"/"nhanh nhất" means MINIMUM duration (e.g. 900 ms beats 1.5 s)
+        if target_dim == "time":
+            if is_fastest:
+                want_max, want_min = False, True
+            elif is_slowest:
+                want_max, want_min = True, False
 
         cands = list(self.by_dim.get(target_dim) or [])
         if target_dim == "percent":
             q_pos = any(re.search(rf"\b{re.escape(lbl)}\b", qf) for lbl in _PCT_POS_LABELS)
             q_neg = any(
-                re.search(rf"\b{re.escape(lbl)}\b(?!\s+(?:nhuan|ich))" if lbl == "loi" else rf"\b{re.escape(lbl)}\b", qf)
+                re.search(rf"\b{re.escape(lbl)}\b(?!\s+(?:nhuan|ich|suat))" if lbl == "loi" else rf"\b{re.escape(lbl)}\b", qf)
                 for lbl in _PCT_NEG_LABELS
             )
             if q_pos and not q_neg:
                 cands = [ft for ft in cands if ft.pct_polarity != "neg"]
             elif q_neg and not q_pos:
                 cands = [ft for ft in cands if ft.pct_polarity != "pos"]
+
+        # Filter to target year when query pins a single year (e.g. "highest accuracy in 2025")
+        q_years = {int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", query or "")}
+        if len(q_years) == 1:
+            target_yr = next(iter(q_years))
+            yr_exact = [ft for ft in cands if ft.year == target_yr]
+            if len({ft.subject_norm for ft in yr_exact}) >= 2:
+                cands = yr_exact
+            else:
+                yr_str = str(target_yr)
+                yr_cands = [
+                    ft for ft in cands
+                    if ft.year == target_yr or re.search(rf"\b{yr_str}\b", f"{ft.doc_name} {ft.sentence_text}")
+                ]
+                if len({ft.subject_norm for ft in yr_cands}) >= 2:
+                    cands = yr_cands
+
         if len(cands) < 2:
             return None
         # Filter to candidates sharing context tokens with query if possible
@@ -606,18 +938,32 @@ class FactGraphIndex:
         ent_a, ent_b = entities[0], entities[1]
         ea_f, eb_f = fold_vi(ent_a), fold_vi(ent_b)
 
-        def _facts_for(ef: str) -> Dict[str, FactTuple]:
+        def _facts_for(ef: str, other_ef: str) -> Dict[str, FactTuple]:
             out: Dict[str, FactTuple] = {}
             ef_toks = content_tokens(ef)
             for ft in self.facts:
-                sf = fold_vi(f"{ft.doc_name} {ft.subject} {ft.sentence_text}")
-                if ef in sf or (ef_toks and len(ef_toks & content_tokens(sf)) == len(ef_toks)):
+                if (
+                    ft.subject_norm == ef
+                    or re.search(rf"(?<![a-z0-9-]){re.escape(ef)}(?![a-z0-9-])", ft.subject_norm)
+                    or (ef_toks and ef_toks.issubset(content_tokens(ft.subject_norm)))
+                ):
                     if ft.dimension not in out:
                         out[ft.dimension] = ft
+            for ft in self.facts:
+                if ft.dimension in out:
+                    continue
+                if other_ef and (
+                    ft.subject_norm == other_ef
+                    or re.search(rf"(?<![a-z0-9-]){re.escape(other_ef)}(?![a-z0-9-])", ft.subject_norm)
+                ) and ef not in ft.subject_norm:
+                    continue
+                sf = fold_vi(f"{ft.doc_name} {ft.subject} {ft.sentence_text}")
+                if ef in sf or (ef_toks and len(ef_toks & content_tokens(sf)) == len(ef_toks)):
+                    out[ft.dimension] = ft
             return out
 
-        fa = _facts_for(ea_f)
-        fb = _facts_for(eb_f)
+        fa = _facts_for(ea_f, eb_f)
+        fb = _facts_for(eb_f, ea_f)
         common_dims = [d for d in fa if d in fb]
         if not common_dims:
             return None
@@ -654,7 +1000,7 @@ class FactGraphIndex:
             c_b = f" `[{b_ft.citation_index}]`" if b_ft.citation_index else ""
             if a_ft.unit_norm == b_ft.unit_norm:
                 diff = b_ft.value_num - a_ft.value_num
-                if abs(diff) < 1e-9:
+                if abs(diff) <= 1e-6 * max(abs(a_ft.value_num), abs(b_ft.value_num), 1e-12):
                     delta_s = "Đồng nhất (0)" if is_vi else "Identical (0)"
                 else:
                     sign = "+" if diff > 0 else ""

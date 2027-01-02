@@ -43,7 +43,7 @@ def _norm_tokens(text: str) -> List[str]:
 
 
 def _short_label(text: str, max_len: int = 56) -> str:
-    clean = re.sub(r"\s+", " ", (text or "")).strip(" -:;•|#*")
+    clean = re.sub(r"\s+", " ", (text or "")).strip(" -—–:;•|#*=_~")
     if len(clean) <= max_len:
         return clean
     cut = clean[: max_len - 1].rsplit(" ", 1)[0]
@@ -265,6 +265,8 @@ def build_document_mindmap(
     doc_rec = engine.documents.get(doc_id)
     if doc_rec is None:
         raise KeyError(f"Document not found: {doc_id}")
+    if not bool(getattr(doc_rec, "enabled", True)):
+        raise ValueError(f"Tài liệu `{doc_id}` đang bị tắt, không thể vẽ sơ đồ tư duy.")
 
     doc_name_clean = _clean_doc_name(doc_rec.name) or doc_id
     doc_chunks = [c for c in engine.chunks if c.doc_id == doc_id and not getattr(c, "is_boilerplate", False)]
@@ -324,6 +326,8 @@ def build_document_mindmap(
                 # Skip root title if parts[0] is the top-level document heading (# Title)
                 rel_parts = parts[1:] if len(parts) >= 3 else parts
                 for depth_idx, part_title in enumerate(rel_parts[:-1]):
+                    if not _short_label(part_title, 50):
+                        continue
                     p_key = " > ".join(rel_parts[: depth_idx + 1])
                     if p_key not in path_node_uids:
                         synth_uid = f"{doc_id}::path_{len(path_node_uids)}"
@@ -406,7 +410,7 @@ def build_document_mindmap(
                 cur_bucket: Optional[Dict[str, Any]] = None
                 for ln, pred in zip(raw_lines[:160], preds):
                     lbl = str(pred[0]) if isinstance(pred, (tuple, list)) and pred else (str(pred.get("label", "BODY")) if isinstance(pred, dict) else str(pred))
-                    if lbl in ("H1", "H2", "H3", "TITLE", "HEADING"):
+                    if lbl in ("H1", "H2", "H3", "TITLE", "HEADING") and _short_label(ln, 50):
                         lvl = 1 if lbl in ("H1", "TITLE") else (2 if lbl == "H2" else 3)
                         cur_bucket = {
                             "sec_uid": f"{doc_id}::h2_{len(recovered)}",
@@ -449,13 +453,17 @@ def build_document_mindmap(
             except Exception:
                 pass
 
+    # Drop punctuation-only/empty headings (e.g. "## ---") before fallback & graph assembly
+    section_entries = [e for e in section_entries if _short_label(e.get("title", ""), 50)]
+
     # Fallback flat baseline (when both SA-CMS and Head 2 are disabled for ablation)
     if not section_entries:
         for idx, ch in enumerate(doc_chunks[:max_sections]):
+            sec_t = ch.section if _short_label(ch.section or "", 50) else f"Đoạn {idx + 1}"
             section_entries.append(
                 {
                     "sec_uid": ch.chunk_id,
-                    "title": ch.section or f"Đoạn {idx + 1}",
+                    "title": sec_t,
                     "level": 1,
                     "ancestors": [],
                     "page_start": int(getattr(ch, "page_start", 1) or 1),
@@ -675,12 +683,15 @@ def build_document_mindmap(
                 k=rem_concepts,
             )
             for c_i, concept in enumerate(selected_concepts):
+                c_lbl = _short_label(concept, 42)
+                if not c_lbl:
+                    continue
                 cid = f"concept::{idx}_{c_i}"
                 nodes.append(
                     {
                         "id": cid,
                         "parent_id": nid,
-                        "label": _short_label(concept, 42),
+                        "label": c_lbl,
                         "full_label": concept,
                         "level": lvl + 1,
                         "type": "concept",
@@ -743,9 +754,13 @@ def build_document_mindmap(
 
     # Build clean Mermaid flowchart export string (offline copy/export ready)
     mermaid_lines = ["flowchart LR"]
+    emitted_ids: Set[str] = set()
     for n in nodes:
+        lbl = _escape_mermaid(n["label"]).strip()
+        if not lbl:
+            continue
+        emitted_ids.add(n["id"])
         safe_id = re.sub(r"[^a-zA-Z0-9_]", "_", n["id"])
-        lbl = _escape_mermaid(n["label"])
         if n["type"] == "document":
             mermaid_lines.append(f'    {safe_id}(["{lbl}"])')
         elif n["type"] == "concept":
@@ -753,6 +768,8 @@ def build_document_mindmap(
         else:
             mermaid_lines.append(f'    {safe_id}["{lbl}"]')
     for ed in edges:
+        if ed["source"] not in emitted_ids or ed["target"] not in emitted_ids:
+            continue
         s_id = re.sub(r"[^a-zA-Z0-9_]", "_", ed["source"])
         t_id = re.sub(r"[^a-zA-Z0-9_]", "_", ed["target"])
         if ed["kind"] == "semantic_link":
@@ -894,9 +911,13 @@ def build_multidoc_mindmap(
     100% Zero-LLM: composes `build_document_mindmap` per source + Head 1 cross-document semantic links.
     """
     t0 = time.perf_counter()
-    valid_ids = [did for did in dict.fromkeys(doc_ids or []) if did in engine.documents]
+    valid_ids = [
+        did
+        for did in dict.fromkeys(doc_ids or [])
+        if did in engine.documents and bool(getattr(engine.documents.get(did), "enabled", True))
+    ]
     if not valid_ids:
-        raise KeyError("Không có tài liệu nào đang bật để vẽ sơ đồ tư duy.")
+        raise ValueError("Không có tài liệu nào đang bật để vẽ sơ đồ tư duy.")
 
     if len(valid_ids) == 1:
         mm = build_document_mindmap(
@@ -953,12 +974,19 @@ def build_multidoc_mindmap(
 
         id_map: Dict[str, str] = {}
         for n in sub.get("nodes") or []:
+            orig_lvl = int(n.get("level", 0))
+            is_leaf_fact = n.get("type") == "fact"
+            if orig_lvl > max_depth or (orig_lvl >= max_depth and not is_leaf_fact):
+                continue
+            if orig_lvl == 0:
+                new_parent = root_id
+            else:
+                parent_orig = n.get("parent_id") or ""
+                if parent_orig not in id_map:
+                    continue
+                new_parent = id_map[parent_orig]
             new_id = f"d{d_idx}__{n['id']}"
             id_map[n["id"]] = new_id
-            orig_lvl = int(n.get("level", 0))
-            if orig_lvl >= max_depth:
-                continue
-            new_parent = root_id if orig_lvl == 0 else id_map.get(n.get("parent_id") or "", root_id)
             new_node = dict(n)
             new_node["id"] = new_id
             new_node["parent_id"] = new_parent
@@ -1017,9 +1045,13 @@ def build_multidoc_mindmap(
             cross_links += 1
 
     mermaid_lines = ["flowchart LR"]
+    emitted_ids_m: Set[str] = set()
     for n in nodes:
+        lbl = _escape_mermaid(n["label"]).strip()
+        if not lbl:
+            continue
+        emitted_ids_m.add(n["id"])
         safe_id = re.sub(r"[^a-zA-Z0-9_]", "_", n["id"])
-        lbl = _escape_mermaid(n["label"])
         if n["level"] == 0:
             mermaid_lines.append(f'    {safe_id}(["{lbl}"])')
         elif n.get("type") == "concept":
@@ -1027,6 +1059,8 @@ def build_multidoc_mindmap(
         else:
             mermaid_lines.append(f'    {safe_id}["{lbl}"]')
     for ed in edges:
+        if ed["source"] not in emitted_ids_m or ed["target"] not in emitted_ids_m:
+            continue
         s_id = re.sub(r"[^a-zA-Z0-9_]", "_", ed["source"])
         t_id = re.sub(r"[^a-zA-Z0-9_]", "_", ed["target"])
         if ed["kind"] == "semantic_link":
@@ -1069,7 +1103,11 @@ def build_conversational_mindmap(
     Returns `{answer, citations, mindmap, telemetry}` strictly grounded in `doc_ids`.
     """
     t0 = time.perf_counter()
-    valid_ids = [did for did in dict.fromkeys(doc_ids or []) if did in engine.documents]
+    valid_ids = [
+        did
+        for did in dict.fromkeys(doc_ids or [])
+        if did in engine.documents and bool(getattr(engine.documents.get(did), "enabled", True))
+    ]
     if not valid_ids:
         return {
             "answer": "Hiện chưa có tài liệu nào được bật trong sổ tay để vẽ sơ đồ tư duy. Hãy tích chọn hoặc tải lên ít nhất 1 tài liệu ở cột **Nguồn** rồi thử lại.",

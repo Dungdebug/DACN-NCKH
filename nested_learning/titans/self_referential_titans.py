@@ -416,6 +416,8 @@ class DeepSelfReferentialTitans(nn.Module):
         B, T, D = x.shape
         if state is None:
             state = self.init_state(B, device=x.device, dtype=x.dtype)
+        if T == 0:
+            return torch.empty_like(x), state
 
         # Apply causal local Conv1d (window size 4, Section 8.3)
         if self.local_conv is not None:
@@ -424,7 +426,6 @@ class DeepSelfReferentialTitans(nn.Module):
         else:
             x_conv = x
 
-        step_c = min(self.mem_chunk_size, self.proj_chunk_size)
         outputs = []
 
         # Pending chunk buffers so dual chunk sizes (Section 8.2: mem_chunk_size != proj_chunk_size)
@@ -432,9 +433,15 @@ class DeepSelfReferentialTitans(nn.Module):
         mem_buf: Dict[str, list] = {"k": [], "v": [], "eta": [], "alpha": []}
         proj_buf: Dict[str, list] = {"k": [], "v": [], "eta": [], "alpha": []}
 
-        for start in range(0, T, step_c):
-            end = min(start + step_c, T)
+        start = 0
+        while start < T:
+            cur_pos = state["step"]
+            to_mem = self.mem_chunk_size - (cur_pos % self.mem_chunk_size)
+            to_proj = self.proj_chunk_size - (cur_pos % self.proj_chunk_size)
+            end = start + min(to_mem, to_proj, T - start)
             x_c = x_conv[:, start:end, :]  # (B, c_len, D)
+            c_len = end - start
+            start = end
 
             # Base linear stems
             x_k = self.stem_k(x_c)
@@ -475,7 +482,7 @@ class DeepSelfReferentialTitans(nn.Module):
                 proj_buf["eta"].append(eta_t)
                 proj_buf["alpha"].append(alpha_t)
 
-                new_tokens_pos = state["step"] + (end - start)
+                new_tokens_pos = state["step"] + c_len
 
                 # Update M_memory when reaching mem_chunk_size boundary (or end of sequence)
                 if (new_tokens_pos % self.mem_chunk_size == 0) or (end == T):
@@ -559,7 +566,7 @@ class DeepSelfReferentialTitans(nn.Module):
                 proj_buf["eta"].append(eta_t)
                 proj_buf["alpha"].append(alpha_t)
 
-                new_tokens_pos = state["step"] + (end - start)
+                new_tokens_pos = state["step"] + c_len
                 if (new_tokens_pos % self.mem_chunk_size == 0) or (end == T):
                     k_mem = torch.cat(mem_buf["k"], dim=1) if len(mem_buf["k"]) > 1 else mem_buf["k"][0]
                     v_mem = torch.cat(mem_buf["v"], dim=1) if len(mem_buf["v"]) > 1 else mem_buf["v"][0]

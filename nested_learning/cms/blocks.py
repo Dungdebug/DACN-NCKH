@@ -88,6 +88,24 @@ class SwiGLUFFN(nn.Module):
             self.down_proj.bias.copy_(hf_mlp.down_proj.bias.data * down_scale)
 
 
+class _FallbackRMSNorm(nn.Module):
+    """Weight-only RMSNorm fallback for PyTorch < 2.4 (matches nn.RMSNorm with zero bias parameter)."""
+
+    def __init__(self, normalized_shape: int, eps: float = 1e-6) -> None:
+        super().__init__()
+        self.eps = float(eps)
+        self.weight = nn.Parameter(torch.ones(normalized_shape))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x_f = x.float()
+        rms = torch.rsqrt(x_f.pow(2).mean(dim=-1, keepdim=True) + self.eps)
+        return (x_f * rms).to(x.dtype) * self.weight
+
+
+def make_rmsnorm(d_model: int) -> nn.Module:
+    return nn.RMSNorm(d_model) if hasattr(nn, "RMSNorm") else _FallbackRMSNorm(d_model)
+
+
 class ResidualMLPBlock(nn.Module):
     """
     Single MLP memory level M^(f_l)(x) = x + FFN^(f_l)(Norm(x)) (or without internal norm if pre-normed).
@@ -107,9 +125,7 @@ class ResidualMLPBlock(nn.Module):
     ):
         super().__init__()
         self.use_norm = use_norm
-        self.norm = nn.RMSNorm(d_model) if hasattr(nn, "RMSNorm") else nn.LayerNorm(d_model)
-        if not use_norm:
-            self.norm = nn.Identity()
+        self.norm = make_rmsnorm(d_model) if use_norm else nn.Identity()
 
         if ffn_type == "swiglu":
             self.ffn = SwiGLUFFN(d_model=d_model, d_ff=d_ff, bias=bias, dropout=dropout)

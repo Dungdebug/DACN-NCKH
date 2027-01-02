@@ -11,9 +11,51 @@ plus explicit version-mismatch alerts when a source document was updated after t
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+import unicodedata
+from typing import Any, Dict, List, Optional, Tuple
 
 from webapp.reasoning.evidence_fusion import split_sentences_with_offsets
+from webapp.studio.mindmap import _clean_doc_name
+
+
+def _find_span_nfc_bounds(text: str, needle: str) -> Optional[Tuple[int, int]]:
+    """Finds `needle` inside `text` after NFC normalization, returning `[start, end)` in original `text`."""
+    sp = (needle or "").strip()
+    if not sp or not text:
+        return None
+    pos = text.find(sp)
+    if pos >= 0:
+        return pos, pos + len(sp)
+    pos = text.lower().find(sp.lower())
+    if pos >= 0:
+        return pos, pos + len(sp)
+    sp_nfc = unicodedata.normalize("NFC", sp)
+    pos = text.find(sp_nfc)
+    if pos >= 0:
+        return pos, pos + len(sp_nfc)
+    pos = text.lower().find(sp_nfc.lower())
+    if pos >= 0:
+        return pos, pos + len(sp_nfc)
+    # Handle NFD `text` vs NFC `needle` via grapheme-cluster index map
+    nfc_chars: List[str] = []
+    char_bounds: List[Tuple[int, int]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        j = i + 1
+        while j < n and unicodedata.combining(text[j]):
+            j += 1
+        cluster = unicodedata.normalize("NFC", text[i:j])
+        for ch in cluster:
+            nfc_chars.append(ch)
+            char_bounds.append((i, j))
+        i = j
+    nfc_str = "".join(nfc_chars)
+    sp_nfc_low = sp_nfc.lower()
+    idx = nfc_str.lower().find(sp_nfc_low)
+    if idx < 0 or idx + len(sp_nfc_low) > len(char_bounds):
+        return None
+    return char_bounds[idx][0], char_bounds[idx + len(sp_nfc_low) - 1][1]
 
 
 def _utf16_offset(text: str, py_idx: int) -> int:
@@ -115,15 +157,27 @@ def build_source_context(
                     s_rel_start, s_rel_end = sents[s_idx][1], sents[s_idx][2]
             except Exception:
                 pass
+        elif span_start is not None and span_end is not None and 0 <= span_start < span_end <= len(t_text):
+            sents = split_sentences_with_offsets(t_text)
+            sp_a, sp_b = int(span_start), int(span_end)
+            for _st_txt, st_a, st_b in sents:
+                if st_a <= sp_a and sp_b <= st_b:
+                    s_rel_start, s_rel_end = st_a, st_b
+                    break
+            if s_rel_start is None:
+                for _st_txt, st_a, st_b in sents:
+                    if st_a <= sp_a < st_b:
+                        s_rel_start, s_rel_end = st_a, st_b
+                        break
 
     if s_rel_start is None or s_rel_end is None:
         sents = split_sentences_with_offsets(t_text)
         sec_clean = str(target_ch.section or "").strip().lower()
-        # 1. Prefer the exact sentence containing `span_text` when provided
-        if span_text and span_text.strip() and sents:
-            sp_low = span_text.strip().lower()
+        # 1. Prefer the exact sentence containing `span_text` when provided (only on live matched chunk)
+        if not chunk_missing and span_text and span_text.strip() and sents:
+            sp_nfc_low = unicodedata.normalize("NFC", span_text.strip()).lower()
             for st_txt, st_a, st_b in sents:
-                if sp_low in st_txt.lower():
+                if sp_nfc_low in unicodedata.normalize("NFC", st_txt).lower():
                     s_rel_start, s_rel_end = st_a, st_b
                     break
         # 2. Otherwise pick the first non-heading body sentence
@@ -141,25 +195,22 @@ def build_source_context(
     abs_sent_start = t_base + s_rel_start
     abs_sent_end = t_base + s_rel_end
 
-    # Resolve exact answer-span highlight strictly inside matched sentence
+    # Resolve exact answer-span highlight strictly inside matched sentence (never on fallback chunk[0])
     abs_span_start: Optional[int] = None
     abs_span_end: Optional[int] = None
     if not chunk_missing and span_start is not None and span_end is not None and 0 <= span_start < span_end <= len(t_text):
         abs_span_start = t_base + int(span_start)
         abs_span_end = t_base + int(span_end)
-    elif span_text and span_text.strip():
-        sp = span_text.strip()
+    elif not chunk_missing and span_text and span_text.strip():
         sent_seg = t_text[s_rel_start:s_rel_end]
-        rel_pos = sent_seg.find(sp)
-        if rel_pos < 0:
-            rel_pos = sent_seg.lower().find(sp.lower())
-        if rel_pos >= 0:
-            abs_span_start = t_base + s_rel_start + rel_pos
-            abs_span_end = abs_span_start + len(sp)
+        bounds = _find_span_nfc_bounds(sent_seg, span_text)
+        if bounds is not None:
+            abs_span_start = t_base + s_rel_start + bounds[0]
+            abs_span_end = t_base + s_rel_start + bounds[1]
 
     return {
         "doc_id": doc_id,
-        "doc_name": str(getattr(doc_rec, "name", doc_id)).split(" (")[0],
+        "doc_name": _clean_doc_name(str(getattr(doc_rec, "name", doc_id))) or doc_id,
         "document_version": current_version,
         "requested_version": requested_version,
         "version_mismatch": version_mismatch,

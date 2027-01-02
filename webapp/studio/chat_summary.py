@@ -207,7 +207,23 @@ def summarize_chat_session(
             )
             pending_q = None
 
-    allowed_scope: Optional[Set[str]] = set(active_doc_ids) if active_doc_ids is not None else None
+    if active_doc_ids is not None:
+        if engine is not None and hasattr(engine, "documents"):
+            allowed_scope = {
+                did for did in active_doc_ids
+                if did in engine.documents and bool(getattr(engine.documents[did], "enabled", True))
+            }
+        else:
+            allowed_scope = set(active_doc_ids)
+    elif engine is not None and hasattr(engine, "documents"):
+        enabled_all = {
+            did for did, d in engine.documents.items()
+            if bool(getattr(d, "enabled", True))
+        }
+        disabled_any = len(enabled_all) < len(engine.documents)
+        allowed_scope = enabled_all if disabled_any else None
+    else:
+        allowed_scope = None
     if allowed_scope is not None and len(allowed_scope) == 0:
         return {
             "turn_count": 0,
@@ -241,7 +257,13 @@ def summarize_chat_session(
             "unanswered_gaps": [],
             "suggested_sections": [],
             "export_markdown": "# Tóm tắt phiên hỏi đáp\n\nChưa có lượt hỏi đáp nào để tóm tắt.",
-            "telemetry": {"latency_ms": round((time.perf_counter() - t0) * 1000.0, 2), "heads_used": []},
+            "telemetry": {
+                "engine": "Struct-HOPE Chat Summarizer (Head 3 + Head 5 + Head 1 MMR)",
+                "mode": "chat_summary",
+                "refused": True,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "heads_used": [],
+            },
         }
 
     scoped_turns: List[Dict[str, Any]] = []
@@ -251,21 +273,48 @@ def summarize_chat_session(
     for t in turns:
         raw_cits = list(t.get("citations") or [])
         cit_doc_ids = {str(c.get("doc_id") or "") for c in raw_cits if c.get("doc_id")}
-        # Strict scope filter: if active_doc_ids is locked (e.g. Focus Doc B), exclude turns cited solely from inactive docs
-        if allowed_scope is not None and cit_doc_ids and not (cit_doc_ids & allowed_scope):
-            skipped_out_of_scope_turns += 1
-            continue
+        is_refused = _is_refused_answer(t["answer"], t.get("telemetry"))
+        # Strict scope filter: when active_doc_ids is locked, exclude inactive-doc turns AND uncited non-refused turns
+        if allowed_scope is not None:
+            if cit_doc_ids and not (cit_doc_ids & allowed_scope):
+                skipped_out_of_scope_turns += 1
+                continue
+            if not is_refused and not cit_doc_ids:
+                skipped_out_of_scope_turns += 1
+                continue
         filtered_cits = (
-            [c for c in raw_cits if not c.get("doc_id") or str(c.get("doc_id")) in allowed_scope]
+            [c for c in raw_cits if str(c.get("doc_id") or "") in allowed_scope]
             if allowed_scope is not None
             else raw_cits
         )
-        t_scoped = {**t, "citations": filtered_cits}
+        t_scoped = {**t, "citations": filtered_cits, "raw_citations": raw_cits}
         scoped_turns.append(t_scoped)
-        if _is_refused_answer(t_scoped["answer"], t_scoped.get("telemetry")):
+        if is_refused:
             unanswered_gaps.append({"query": t_scoped["query"], "reason": "Không đủ bằng chứng trong tài liệu đang chọn"})
             continue
         answered_turns.append(t_scoped)
+
+    if not scoped_turns:
+        return {
+            "turn_count": 0,
+            "answered_count": 0,
+            "unanswered_count": 0,
+            "key_questions": [],
+            "topic_groups": [],
+            "core_facts": [],
+            "citations": [],
+            "unanswered_gaps": [],
+            "suggested_sections": [],
+            "export_markdown": "# Tóm tắt phiên hỏi đáp\n\nKhông có lượt hỏi đáp nào thuộc các tài liệu đang bật để tóm tắt.",
+            "telemetry": {
+                "engine": "Struct-HOPE Chat Summarizer (Head 3 + Head 5 + Head 1 MMR)",
+                "mode": "chat_summary",
+                "refused": True,
+                "skipped_out_of_scope_turns": skipped_out_of_scope_turns,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "heads_used": [],
+            },
+        }
 
     # Extract candidate grounded sentences per answered turn & score with Head 3 conditioned on turn query
     sent_pool: List[Dict[str, Any]] = []
@@ -282,10 +331,52 @@ def summarize_chat_session(
                 allowed_doc_names.add(dn_norm)
             else:
                 inactive_doc_names.add(dn_norm)
+    if allowed_scope is not None:
+        for t in answered_turns:
+            for c in t.get("raw_citations") or []:
+                did = str(c.get("doc_id") or "")
+                dn = _strip_accents(str(c.get("doc_name") or did).split(" (")[0].strip().lower())
+                if not dn:
+                    continue
+                if did in allowed_scope:
+                    allowed_doc_names.add(dn)
+                elif did:
+                    inactive_doc_names.add(dn)
 
     for t_idx, t in enumerate(answered_turns):
         q_t = t["query"]
         cits = t["citations"]
+        raw_cits_t = t.get("raw_citations") or cits
+        cit_by_idx: Dict[int, Dict[str, Any]] = {}
+        active_cit_idxs: Set[int] = set()
+        inactive_cit_idxs: Set[int] = set()
+        for pos_i, c in enumerate(raw_cits_t, start=1):
+            try:
+                ci = int(c.get("index")) if c.get("index") is not None else pos_i
+            except (TypeError, ValueError):
+                ci = pos_i
+            cit_by_idx[ci] = c
+            did_c = str(c.get("doc_id") or "")
+            if allowed_scope is not None:
+                if did_c and did_c in allowed_scope:
+                    active_cit_idxs.add(ci)
+                else:
+                    inactive_cit_idxs.add(ci)
+            else:
+                active_cit_idxs.add(ci)
+
+        is_mixed_turn = bool(allowed_scope is not None and inactive_cit_idxs)
+        turn_has_inline_cits = bool(re.search(r"`?\[\d+\]`?", t["answer"]))
+        active_cit_toks: Set[str] = set()
+        inactive_cit_toks: Set[str] = set()
+        if is_mixed_turn:
+            for ci, c in cit_by_idx.items():
+                toks = set(re.findall(r"[a-z0-9]{2,}", _strip_accents(f"{c.get('section', '')} {c.get('text', '')}".lower())))
+                if ci in active_cit_idxs:
+                    active_cit_toks |= toks
+                else:
+                    inactive_cit_toks |= toks
+
         primary_sec = "Tổng hợp chung"
         primary_doc = ""
         if cits:
@@ -318,6 +409,8 @@ def summarize_chat_session(
         current_doc_label = primary_doc
         current_sec_label = primary_sec
         skip_inactive_block = False
+        in_active_doc_block = False
+        in_cross_doc_block = False
         sent_meta: List[Tuple[str, str, str]] = []  # (sentence, doc_name, section)
         for raw_ln in t["answer"].splitlines():
             ln_s = raw_ln.strip()
@@ -329,18 +422,86 @@ def summarize_chat_session(
                 current_doc_label = strip_markdown_inline(m_doc_h.group(1)).strip()
                 current_sec_label = "Nội dung chính"
                 lbl_norm = _strip_accents(current_doc_label.lower())
+                in_cross_doc_block = False
                 skip_inactive_block = bool(
                     allowed_scope is not None
                     and lbl_norm in inactive_doc_names
                     and lbl_norm not in allowed_doc_names
                 )
+                in_active_doc_block = bool(
+                    allowed_scope is not None
+                    and not skip_inactive_block
+                    and (lbl_norm in allowed_doc_names or not inactive_doc_names)
+                )
                 continue
             if ln_s.startswith("#"):
-                skip_inactive_block = False
+                h_norm = _strip_accents(strip_markdown_inline(ln_s).lower())
+                if allowed_scope is not None and any(
+                    dn and len(dn) >= 3 and dn in h_norm and dn not in allowed_doc_names
+                    for dn in inactive_doc_names
+                ):
+                    skip_inactive_block = True
+                    in_active_doc_block = False
+                    in_cross_doc_block = False
+                elif any(k in h_norm for k in ("diem giao nhau", "khac biet", "so sanh", "cross-doc", "comparison")):
+                    in_cross_doc_block = True
+                    in_active_doc_block = False
+                    skip_inactive_block = False
+                elif ln_s.startswith("####") and skip_inactive_block:
+                    pass
+                else:
+                    in_cross_doc_block = False
+                    skip_inactive_block = False
                 continue
             if skip_inactive_block:
                 continue
+            ln_cits = [int(x) for x in re.findall(r"`?\[(\d+)\]`?", ln_s)]
             for sub in _SENT_SPLIT_RE.split(ln_s):
+                sub_cits = [int(x) for x in re.findall(r"`?\[(\d+)\]`?", sub)]
+                s_doc_eff = current_doc_label
+                s_sec_eff = current_sec_label
+                if is_mixed_turn:
+                    sub_norm_raw = _strip_accents(strip_markdown_inline(sub).lower())
+                    # Drop any sentence explicitly mentioning an inactive doc name
+                    if any(
+                        dn and len(dn) >= 3 and dn in sub_norm_raw and dn not in allowed_doc_names
+                        for dn in inactive_doc_names
+                    ):
+                        continue
+                    if sub_cits:
+                        if any(ci in inactive_cit_idxs for ci in sub_cits):
+                            continue
+                        act_hits = [ci for ci in sub_cits if ci in active_cit_idxs]
+                        if not act_hits:
+                            continue
+                        c_ref = cit_by_idx.get(act_hits[0]) or {}
+                        if c_ref.get("doc_name"):
+                            s_doc_eff = str(c_ref["doc_name"]).split(" (")[0]
+                        if c_ref.get("section"):
+                            s_sec_eff = str(c_ref["section"])
+                    elif ln_cits:
+                        if any(ci in inactive_cit_idxs for ci in ln_cits):
+                            continue
+                        act_hits = [ci for ci in ln_cits if ci in active_cit_idxs]
+                        if not act_hits:
+                            continue
+                        c_ref = cit_by_idx.get(act_hits[0]) or {}
+                        if c_ref.get("doc_name"):
+                            s_doc_eff = str(c_ref["doc_name"]).split(" (")[0]
+                        if c_ref.get("section"):
+                            s_sec_eff = str(c_ref["section"])
+                    else:
+                        if in_cross_doc_block:
+                            continue
+                        if turn_has_inline_cits and not in_active_doc_block:
+                            continue
+                        if not in_active_doc_block:
+                            # Neither inline markers nor active doc heading: require clear overlap with active citation text
+                            sub_toks = set(re.findall(r"[a-z0-9]{2,}", sub_norm_raw))
+                            act_ov = len(sub_toks & active_cit_toks)
+                            inact_ov = len(sub_toks & inactive_cit_toks)
+                            if act_ov == 0 or act_ov <= inact_ov:
+                                continue
                 cl = _clean_line(sub)
                 if len(cl) < 24 or len(cl) > 360:
                     continue
@@ -351,7 +512,7 @@ def summarize_chat_session(
                     continue
                 seen_s.add(nk)
                 raw_sents.append(cl)
-                sent_meta.append((cl, current_doc_label, current_sec_label))
+                sent_meta.append((cl, s_doc_eff, s_sec_eff))
         raw_sents = raw_sents[:10]
         sent_meta = sent_meta[:10]
         if not raw_sents:

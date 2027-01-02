@@ -8,6 +8,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from nested_learning.cms.blocks import make_rmsnorm
 from nested_learning.hope.blocks import HOPEBlock
 
 
@@ -140,8 +141,7 @@ class HOPELanguageModel(nn.Module):
             for _ in range(n_layers)
         ])
 
-        NormCls = nn.RMSNorm if hasattr(nn, "RMSNorm") else nn.LayerNorm
-        self.final_norm = NormCls(d_model)
+        self.final_norm = make_rmsnorm(d_model)
         self.lm_head = nn.Linear(d_model, vocab_size, bias=False)
 
         if tie_weights:
@@ -167,6 +167,11 @@ class HOPELanguageModel(nn.Module):
         for layer in self.layers:
             if layer.cms is not None:
                 layer.cms.save_initial_state()
+
+    def load_state_dict(self, state_dict, strict: bool = True, *args, **kwargs):
+        res = super().load_state_dict(state_dict, strict=strict, *args, **kwargs)
+        self.sync_cms_initial_states()
+        return res
 
     def reset_memories(self) -> None:
         """Resets all CMS blocks across all layers back to theta_0."""
@@ -209,11 +214,15 @@ class HOPELanguageModel(nn.Module):
 
         loss = None
         if targets is not None:
-            loss = F.cross_entropy(
-                logits.reshape(-1, self.vocab_size),
-                targets.reshape(-1),
-                ignore_index=-100,
-            )
+            flat_targets = targets.reshape(-1)
+            if bool((flat_targets != -100).any().item()):
+                loss = F.cross_entropy(
+                    logits.reshape(-1, self.vocab_size),
+                    flat_targets,
+                    ignore_index=-100,
+                )
+            else:
+                loss = logits.sum() * 0.0
 
         return logits, loss, new_states
 

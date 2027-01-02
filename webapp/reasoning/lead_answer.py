@@ -49,7 +49,7 @@ _NUM_UNIT_PAT = re.compile(
     r"%|gCO2/kWh|Wh/kg|km/h|m/s|tỷ\s*đồng|ty\s*dong|triệu\s*đồng|trieu\s*dong|nghìn\s*đồng|nghin\s*dong|đồng|dong|"
     r"tín\s*chỉ|tin\s*chi|hàng\s*container|hang\s*container|chu\s*kỳ|chu\s*ky|cycles|yêu\s*cầu\s*mỗi\s*giây|yêu\s*cầu/giây|"
     r"microseconds|minutes|phút|phut|seconds|giây|giay|hours|giờ|gio|days|ngày|ngay|months|tháng|thang|years|năm|nam|"
-    r"degrees\s*C|độ\s*C|do\s*C|mmHg|Gbps|Mbps|MWh|GWh|kWh|kHz|MHz|mK|kW|MW|GW|MB|GB|TB|ms|ns|(?-i:(?<=\s)s)|kg|km|MP|W|tấn|tan|hecta|điểm|diem"
+    r"°\s*C|°\s*F|degrees\s*C|degrees\s*F|độ\s*C|do\s*C|độ\s*F|do\s*F|mmHg|Gbps|Mbps|mWh|MWh|GWh|kWh|Wh|GHz|kHz|mHz|MHz|Hz|mK|mW|kW|MW|GW|MB|GB|TB|ms|ns|(?-i:(?:(?<=\s)|(?<=\d)(?<!(?:18|19|20)\d\d))s(?![A-Za-zÀ-ỹ0-9/]))|kg|km|MP|W|tấn|tan|hecta|điểm|diem"
     r"))?(?![A-Za-zÀ-ỹ0-9\-])",
     re.IGNORECASE,
 )
@@ -59,8 +59,9 @@ _QUERY_UNIT_HINTS = (
     (("trieu dong", "chuyen toi da", "han muc", "thuong", "hoc phi", "tro cap", "stipend", "hoc bong"), ("trieu dong", "ty dong")),
     (("mmhg", "huyet ap"), ("mmhg",)),
     (("mb", "gb", "vram", "ram", "bo nho"), ("mb", "gb", "tb")),
-    (("cong suat", "watt", "tieu thu", "dien nang", " w ", "kw", "mw"), ("kw", "mw", "gw", "w")),
-    (("dung luong", "kwh", "mwh"), ("kwh", "mwh", "gwh")),
+    (("cong suat", "watt", "tieu thu", "dien nang", " w ", "kw", "mw"), ("mw", "kw", "gw", "w")),
+    (("dung luong", "energy", "nang luong", "kwh", "mwh", "gwh"), ("mwh", "wh", "kwh", "gwh")),
+    (("tan so", "frequency", "clock", "xung nhip", "ghz", "mhz", "khz", "hz"), ("ghz", "mhz", "khz", "hz")),
     (("mat do nang luong", "wh/kg"), ("wh/kg",)),
     (("ms", "do tre", "ngat mach", "latency"), ("ms", "ns", "s", "giay", "seconds")),
     (("phut", "minutes", "bao lau", "thoi gian", "co lap"), ("phut", "minutes", "gio", "hours", "giay", "seconds", "s", "ms")),
@@ -68,7 +69,7 @@ _QUERY_UNIT_HINTS = (
     (("gio", "hours"), ("gio", "hours", "phut")),
     (("suc nang", "tai trong", "ap luc", "truc banh", "tan", "nang bao nhieu", "mass", "weight", "kg"), ("tan", "kg")),
     (("van toc", "toc do", "km/h", "m/s", "gio", "speed", "wind"), ("km/h", "m/s")),
-    (("nhiet do", "do c", "mk", "how cold", "temperature"), ("do c", "degrees c", "mk")),
+    (("nhiet do", "do c", "°c", "°f", "mk", "how cold", "temperature"), ("°c", "° c", "do c", "degrees c", "°f", "° f", "do f", "degrees f", "mk")),
     (("tin chi",), ("tin chi",)),
     (("thong luong", "yeu cau moi giay"), ("yeu cau",)),
     (("gpa", "diem"), ("/4", "diem")),
@@ -80,7 +81,7 @@ _QUERY_UNIT_HINTS = (
 
 def _has_unit_hint(text_folded: str, hints: tuple[str, ...]) -> bool:
     for h in hints:
-        if h.startswith("/") or h == "%":
+        if h.startswith("/") or h == "%" or "°" in h:
             if h in text_folded:
                 return True
         elif re.search(rf"(?<![a-z/]){re.escape(h)}(?![a-z/])", text_folded):
@@ -94,6 +95,8 @@ def _expected_unit_hints(query_folded: str) -> tuple[str, ...]:
     for triggers, units in _QUERY_UNIT_HINTS:
         if any(tr in padded for tr in triggers):
             hints.extend(units)
+    if re.search(r"\bwh\b", query_folded):
+        hints.extend(("mwh", "wh", "kwh", "gwh"))
     return tuple(dict.fromkeys(hints))
 
 
@@ -157,6 +160,47 @@ def _select_role_aligned_typed_span(
         else:
             # Strict dimensional safety: NEVER pick a number with an incompatible unit (e.g. "94.5%" or "60 kWh" for "công suất kW")!
             return None
+
+    # Multi-entity single-sentence clause scoping (e.g. "Alpha có độ trễ 20 ms và Bravo có độ trễ 10 ms", query "Bravo")
+    if len(filtered) >= 2:
+        cl_bounds: List[tuple[int, int, str]] = []
+        c_pos = 0
+        for cm in re.finditer(
+            r"(?:;+|,(?!\d)|\b(?:while|whereas|and|but|còn|con|trong\s+khi|nhưng|nhung|và|va)\b)",
+            sent.text,
+            re.IGNORECASE,
+        ):
+            cl_bounds.append((c_pos, cm.start(), sent.text[c_pos : cm.start()]))
+            c_pos = cm.end()
+        cl_bounds.append((c_pos, len(sent.text), sent.text[c_pos:]))
+        if len(cl_bounds) >= 2:
+            q_clause_toks = {
+                t for t in re.findall(r"[a-z0-9]+", plan.folded)
+                if len(t) >= 2 and t not in {
+                    "what", "which", "how", "much", "many", "is", "are", "was", "were", "the", "of",
+                    "bao", "nhieu", "la", "cua", "co", "dat", "trong", "cho", "voi", "va",
+                }
+            }
+            cl_tok_sets = [set(re.findall(r"[a-z0-9]+", fold_vi(ct))) for _, _, ct in cl_bounds]
+            cl_scores: List[int] = []
+            for cts in cl_tok_sets:
+                sc = 0
+                for qt in q_clause_toks & cts:
+                    df = sum(1 for other in cl_tok_sets if qt in other)
+                    if df < len(cl_tok_sets):
+                        sc += 2
+                cl_scores.append(sc)
+            max_cl_sc = max(cl_scores) if cl_scores else 0
+            if max_cl_sc > 0:
+                scoped_matches = [
+                    m for m in filtered
+                    if any(
+                        cs <= m.start() < ce and sc == max_cl_sc
+                        for (cs, ce, _), sc in zip(cl_bounds, cl_scores)
+                    )
+                ]
+                if scoped_matches:
+                    filtered = scoped_matches
 
     if len(filtered) == 1 and (plan.expected_span_type in ("year", "percent") or unit_hints):
         m = filtered[0]
@@ -286,6 +330,7 @@ def build_grounded_lead_answer(
         max_chunks=5,
         max_sentences=28,
         head3_rt=head3_rt if use_evidence_fusion else None,
+        head7_rt=head7_rt if use_evidence_fusion else None,
         resolved_bridges=resolved_bridges,
     )
     tel["evidence_candidates"] = len(pool)

@@ -27,16 +27,21 @@ _QUIZ_CMD_RE = re.compile(
     r"(?:^|\b)(?:tao|sinh|lap|viet|ra|cho\s+(?:minh|toi|em)|generate|create|make)\s+"
     r"(?:(?:giup|ho)\s+)?(?:(?:mot|a|an)\s+)?(?:1\s+(?=(?:bai|de|bo)\b))?"
     r"(?:(\d+)(?!\d)[\s-]*)?(?:cau\s*(?:hoi\s*)?|questions?\s+)?"
-    r"(?:(?:bai|de)\s*(?:kiem\s*tra|thi|on(?:\s*tap)?)(?:\s+trac\s*nghiem)?|"
-    r"trac\s*nghiem|bo\s*quiz|quiz|mock\s*exam|practice\s*test|exam|flashcards?)\b",
+    r"(?:(?:(?:bai|de)\s*)?kiem\s*tra(?:\s+trac\s*nghiem)?|"
+    r"(?:bai|de)\s*(?:thi|on(?:\s*tap)?)(?:\s+trac\s*nghiem)?|"
+    r"(?:bo\s+)?trac\s*nghiem|bo\s*quiz|quiz|mock\s*exam|practice\s*test|exam|flashcards?)\b",
+    re.IGNORECASE,
+)
+_QUIZ_COUNT_PREF_RE = re.compile(
+    r"\b(\d+)(?:\s*|-)(?:cau\s+hoi|cau\s+(?:trac\s*nghiem|kiem\s*tra|thi|quiz)|trac\s*nghiem|kiem\s*tra|questions?)\b",
     re.IGNORECASE,
 )
 _QUIZ_COUNT_RE = re.compile(
-    r"\b(\d+)(?:\s*|-)(?:cau(?:\s*hoi)?|questions?)\b",
+    r"\b(\d+)(?:\s*|-)(?:cau(?!\s+(?:chuyen|noi|tho|van|truc|hinh|tao|do)\b)(?:\s*hoi)?|questions?)\b",
     re.IGNORECASE,
 )
 _EXAM_MODE_RE = re.compile(
-    r"\b(?:bai\s*kiem\s*tra|de\s*kiem\s*tra|de\s*thi|de\s*on(?:\s*tap)?|mock\s*exam|practice\s*test|exam)\b",
+    r"\b(?:(?:(?:bai|de)\s*)?kiem\s*tra|de\s*thi|de\s*on(?:\s*tap)?|mock\s*exam|practice\s*test|exam)\b",
     re.IGNORECASE,
 )
 _AUDIO_CMD_RE = re.compile(
@@ -89,7 +94,11 @@ def try_route_conversational_studio(
     if not raw or len(raw) > 260:
         return None
     qn = _norm(raw)
-    valid_ids = [did for did in dict.fromkeys(allowed_doc_ids or []) if did in engine.documents]
+    valid_ids = [
+        did
+        for did in dict.fromkeys(allowed_doc_ids or [])
+        if did in engine.documents and bool(getattr(engine.documents.get(did), "enabled", True))
+    ]
 
     # 1. Explicit Quiz / Exam generation command
     m_quiz = _QUIZ_CMD_RE.search(qn)
@@ -102,12 +111,20 @@ def try_route_conversational_studio(
             }
         from webapp.studio.quiz_exam import generate_grounded_quiz_or_exam
 
-        m_cnt = _QUIZ_COUNT_RE.search(qn)
-        raw_n = m_cnt.group(1) if m_cnt else m_quiz.group(1)
+        pref_matches = _QUIZ_COUNT_PREF_RE.findall(qn)
+        gen_matches = _QUIZ_COUNT_RE.findall(qn)
+        raw_n = pref_matches[-1] if pref_matches else (gen_matches[-1] if gen_matches else m_quiz.group(1))
         n_q = int(raw_n) if raw_n else 5
         n_q = max(3, min(20, n_q))
         quiz_mode = "exam" if _EXAM_MODE_RE.search(qn) else "quiz"
-        qz = generate_grounded_quiz_or_exam(engine, doc_ids=valid_ids, mode=quiz_mode, num_questions=n_q)
+        try:
+            qz = generate_grounded_quiz_or_exam(engine, doc_ids=valid_ids, mode=quiz_mode, num_questions=n_q)
+        except ValueError as exc:
+            return {
+                "answer": str(exc),
+                "citations": [],
+                "telemetry": {"refused": True, "studio_task": "quiz_chat"},
+            }
         qs = qz.get("questions") or []
         title_lbl = "Đề kiểm tra" if quiz_mode == "exam" else "Bộ"
         lines = [f"### {title_lbl} {len(qs)} câu hỏi Trắc nghiệm bám nguồn (100% Zero-LLM)\n"]
@@ -176,10 +193,23 @@ def try_route_conversational_studio(
         }
 
     # 3. Explicit 2-Document Comparison command ("so sánh 2 tài liệu này")
-    if _COMPARE_2DOCS_CMD_RE.search(qn) and len(valid_ids) >= 2:
+    if _COMPARE_2DOCS_CMD_RE.search(qn):
+        if len(valid_ids) < 2:
+            return {
+                "answer": "Cần bật ít nhất 2 tài liệu ở cột **Nguồn** để so sánh đối chiếu 2 tài liệu.",
+                "citations": [],
+                "telemetry": {"refused": True, "studio_task": "compare_2docs_chat"},
+            }
         from webapp.studio.compare import compare_two_documents
 
-        cmp = compare_two_documents(engine, doc_a_id=valid_ids[0], doc_b_id=valid_ids[1], max_sections=16)
+        try:
+            cmp = compare_two_documents(engine, doc_a_id=valid_ids[0], doc_b_id=valid_ids[1], max_sections=16)
+        except ValueError as exc:
+            return {
+                "answer": str(exc),
+                "citations": [],
+                "telemetry": {"refused": True, "studio_task": "compare_2docs_chat"},
+            }
         doc_a_meta = cmp.get("doc_a") if isinstance(cmp.get("doc_a"), dict) else {}
         doc_b_meta = cmp.get("doc_b") if isinstance(cmp.get("doc_b"), dict) else {}
         doc_a_id = str(doc_a_meta.get("doc_id") or valid_ids[0])

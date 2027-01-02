@@ -150,18 +150,8 @@ def _detect_pair_status(
     """
     signals: List[str] = []
 
-    # 1. Check SA-CMS Fact-Card conflict hits matching this section pair
+    # 1. Check SA-CMS Fact-Card conflict hits + order-insensitive numeric multiset diff
     if use_rules:
-        for cf in cms_conflicts:
-            if (
-                (cf.get("section_a") == sec_a["section"] and cf.get("section_b") == sec_b["section"])
-                or (cf.get("section_a") == sec_b["section"] and cf.get("section_b") == sec_a["section"])
-            ):
-                signals.append(f"SA-CMS {cf.get('kind', 'conflict')}")
-                reason = f"Lệch {cf.get('subject', 'thông số')}: [{cf.get('val_a')}] vs [{cf.get('val_b')}]"
-                return "conflict", reason, float(cf.get("similarity", 0.85)), signals
-
-        # Direct numeric delta check on aligned summaries/texts with same unit
         nums_a = _extract_numeric_tokens(sec_a["text"][:1200])
         nums_b = _extract_numeric_tokens(sec_b["text"][:1200])
         by_unit_a: Dict[str, List[Tuple[float, str]]] = {}
@@ -172,12 +162,57 @@ def _detect_pair_status(
         for v, u, raw in nums_b:
             if u:
                 by_unit_b.setdefault(u, []).append((v, raw))
-        for u in set(by_unit_a) & set(by_unit_b):
-            va, ra = by_unit_a[u][0]
-            vb, rb = by_unit_b[u][0]
-            if max(abs(va), abs(vb)) > 0 and abs(va - vb) / max(abs(va), abs(vb)) >= 0.05:
-                signals.append("Numeric Delta Rule (>=5%)")
-                return "conflict", f"Chênh lệch chỉ số ({u}): {ra} vs {rb}", 0.82, signals
+
+        unmatched_by_unit: Dict[str, Tuple[List[Tuple[float, str]], List[Tuple[float, str]]]] = {}
+        for u in sorted(set(by_unit_a) & set(by_unit_b)):
+            list_a = sorted(by_unit_a[u], key=lambda x: x[0])
+            list_b = sorted(by_unit_b[u], key=lambda x: x[0])
+            unmatched_a: List[Tuple[float, str]] = []
+            used_b: Set[int] = set()
+            for va, ra in list_a:
+                best_j = -1
+                best_rel = 1.0
+                for j, (vb, _rb) in enumerate(list_b):
+                    if j in used_b:
+                        continue
+                    denom = max(abs(va), abs(vb))
+                    rel = 0.0 if denom == 0 else abs(va - vb) / denom
+                    if rel < 0.05 and rel < best_rel:
+                        best_rel = rel
+                        best_j = j
+                if best_j >= 0:
+                    used_b.add(best_j)
+                else:
+                    unmatched_a.append((va, ra))
+            unmatched_b = [list_b[j] for j in range(len(list_b)) if j not in used_b]
+            unmatched_by_unit[u] = (unmatched_a, unmatched_b)
+
+        for cf in cms_conflicts:
+            if (
+                (cf.get("section_a") == sec_a["section"] and cf.get("section_b") == sec_b["section"])
+                or (cf.get("section_a") == sec_b["section"] and cf.get("section_b") == sec_a["section"])
+            ):
+                # Suppress false numeric_mismatch when both sections share the exact same order-insensitive (val, unit) multiset
+                if cf.get("kind") == "numeric_mismatch":
+                    cf_nums_a = _extract_numeric_tokens(str(cf.get("val_a") or ""))
+                    cf_nums_b = _extract_numeric_tokens(str(cf.get("val_b") or ""))
+                    if cf_nums_a and cf_nums_b and cf_nums_a[0][1] and cf_nums_a[0][1] == cf_nums_b[0][1]:
+                        u_cf = cf_nums_a[0][1]
+                        if u_cf in unmatched_by_unit:
+                            ua_u, ub_u = unmatched_by_unit[u_cf]
+                            if not ua_u and not ub_u:
+                                continue
+                signals.append(f"SA-CMS {cf.get('kind', 'conflict')}")
+                reason = f"Lệch {cf.get('subject', 'thông số')}: [{cf.get('val_a')}] vs [{cf.get('val_b')}]"
+                return "conflict", reason, float(cf.get("similarity", 0.85)), signals
+
+        for u, (unmatched_a, unmatched_b) in unmatched_by_unit.items():
+            if unmatched_a and unmatched_b:
+                va, ra = unmatched_a[0]
+                vb, rb = unmatched_b[0]
+                if max(abs(va), abs(vb)) > 0 and abs(va - vb) / max(abs(va), abs(vb)) >= 0.05:
+                    signals.append("Numeric Delta Rule (>=5%)")
+                    return "conflict", f"Chênh lệch chỉ số ({u}): {ra} vs {rb}", 0.82, signals
 
     # 2. Secondary Head 6 Polarity corroboration (ONLY when lexical overlap confirms shared topic)
     lex_ov = _jaccard(sec_a["lex_tokens"], sec_b["lex_tokens"])
@@ -228,6 +263,8 @@ def compare_two_documents(
     rec_b = engine.documents.get(doc_b_id)
     if rec_a is None or rec_b is None:
         raise KeyError("Không tìm thấy một hoặc cả hai tài liệu cần so sánh.")
+    if not bool(getattr(rec_a, "enabled", True)) or not bool(getattr(rec_b, "enabled", True)):
+        raise ValueError("Tài liệu đang bị tắt, hãy bật lại cả hai tài liệu trước khi so sánh.")
     if doc_a_id == doc_b_id:
         raise ValueError("Hãy chọn 2 tài liệu khác nhau để so sánh.")
 

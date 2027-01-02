@@ -39,7 +39,18 @@ _NUM_UNIT_RE = re.compile(
     re.IGNORECASE,
 )
 _ACRONYM_RE = re.compile(r"\b([A-Z][A-Z0-9-]{2,14}(?:-\d+)?)\b")
-_QUOTED_TERM_RE = re.compile(r"(?:[\"“«'`])([^\"”»'`]{3,42})(?:[\"”»'`])")
+_QUOTED_TERM_RE = re.compile(
+    r'(?:(?<!\w)"(\S[^"\n]{1,40}\S)"(?!\w)'
+    r"|“(\S[^”\n]{1,40}\S)”"
+    r"|«(\S[^»\n]{1,40}\S)»"
+    r"|(?<!\w)`(\S[^`\n]{1,40}\S)`(?!\w)"
+    r"|(?<!\w)'(\S[^'\n]{1,40}\S)'(?!\w))"
+)
+_SPAN_STOPWORDS = {
+    "va", "hoac", "hay", "la", "cua", "cho", "voi", "trong", "tren", "duoi",
+    "den", "tu", "theo", "nhu", "khi", "ma", "thi", "nen", "vi",
+    "and", "or", "the", "of", "in", "to", "for", "with", "is", "are",
+}
 _DEF_RE = re.compile(r"^([A-Za-zÀ-ỹ0-9\s\-()]{4,48}?)\s+(?:là|gồm|bao gồm|được định nghĩa là|is|refers to|means)\s+(.{18,})", re.IGNORECASE)
 _VI_UPPER = "A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴÝỶỸ"
 _VI_LOWER = _VI_UPPER.lower()
@@ -64,15 +75,43 @@ def _clean_sentence(sent: str) -> str:
     return s
 
 
+def _strip_outer_unmatched_parens(s: str) -> str:
+    s = (s or "").strip(" .,;:!?\"'")
+    while len(s) >= 2 and s.startswith("(") and s.endswith(")"):
+        depth = 0
+        wraps_all = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i < len(s) - 1:
+                    wraps_all = False
+                    break
+        if wraps_all and depth == 0:
+            s = s[1:-1].strip(" .,;:!?\"'")
+        else:
+            break
+    while s.startswith(")"):
+        s = s[1:].strip(" .,;:!?\"'")
+    while s.endswith("("):
+        s = s[:-1].strip(" .,;:!?\"'")
+    while s.startswith("(") and s.count("(") > s.count(")"):
+        s = s[1:].strip(" .,;:!?\"'")
+    while s.endswith(")") and s.count(")") > s.count("("):
+        s = s[:-1].strip(" .,;:!?\"'")
+    return s
+
+
 def _extract_typed_spans(sent: str) -> List[Tuple[str, str]]:
     """Extracts typed answerable spans `(span_text, span_type)` verbatim from a factual sentence."""
     out: List[Tuple[str, str]] = []
     seen: Set[str] = set()
 
     def _add(val: str, kind: str) -> None:
-        v = val.strip(" .,;:!?\"'()")
+        v = _strip_outer_unmatched_parens(val)
         nk = _norm_key(v)
-        if len(v) < 2 or len(v) > 52 or not nk or nk in seen:
+        if len(v) < 2 or len(v) > 52 or not nk or nk in seen or nk in _SPAN_STOPWORDS:
             return
         seen.add(nk)
         out.append((v, kind))
@@ -88,7 +127,9 @@ def _extract_typed_spans(sent: str) -> List[Tuple[str, str]]:
     for m in _PERSON_NAME_RE.finditer(sent):
         _add(m.group(1), "PERSON_NAME")
     for m in _QUOTED_TERM_RE.finditer(sent):
-        _add(m.group(1), "CONCEPT_TERM")
+        q_val = next((g for g in m.groups() if g), "")
+        if q_val:
+            _add(q_val, "CONCEPT_TERM")
     m_def = _DEF_RE.match(sent)
     if m_def:
         _add(m_def.group(1), "CONCEPT_TERM")
@@ -172,8 +213,27 @@ def _numeric_perturbations(raw_val: str, kind: str, rng: random.Random) -> List[
         base = float(num_s.replace(",", "."))
     except ValueError:
         return []
-    if base <= 0:
+    if base < 0:
         return []
+    if base == 0:
+        zero_vals = [1.0, 2.0, 5.0, 10.0, 15.0, 20.0] if decimals == 0 else [
+            round(d * (10.0 ** (-decimals)), decimals) for d in (1, 2, 5, 10, 20, 50)
+        ]
+        rng.shuffle(zero_vals)
+        out_z: List[str] = []
+        seen_z = {_norm_key(raw_val)}
+        for nv in zero_vals:
+            if "%" in suffix and nv > 100.0:
+                continue
+            fmt = f"{nv:.{decimals}f}" if decimals > 0 else str(int(round(nv)))
+            if use_comma:
+                fmt = fmt.replace(".", ",")
+            cand = f"{fmt}{suffix}"
+            nk = _norm_key(cand)
+            if nk not in seen_z:
+                seen_z.add(nk)
+                out_z.append(cand)
+        return out_z[:6]
 
     factors = [0.75, 0.85, 1.15, 1.25, 1.40]
     rng.shuffle(factors)
@@ -321,6 +381,7 @@ def generate_grounded_quiz_or_exam(
         page_start = int(getattr(ch, "page_start", 1) or 1)
 
         raw_sents = split_sentences_with_offsets(ch.text or "")
+        norm_raw_sents = [_norm_key(_clean_sentence(strip_markdown_inline(stxt))) for stxt, _, _ in raw_sents]
         for s_idx, s in enumerate(
             extract_clean_body_sentences(ch.text or "", section_title=sec_title, min_len=36, max_len=320)
         ):
@@ -330,11 +391,35 @@ def generate_grounded_quiz_or_exam(
             seen_sent.add(nk)
 
             matched_si = s_idx
-            s_probe = s[:40].lower()
-            for ri, (stxt, _, _) in enumerate(raw_sents):
-                if s_probe in stxt.lower():
-                    matched_si = ri
-                    break
+            # Exact / full-sentence normalized match first (avoids shared-prefix s[:40] collisions)
+            exact_hits = [ri for ri, rn in enumerate(norm_raw_sents) if rn == nk]
+            if exact_hits:
+                matched_si = exact_hits[0]
+            else:
+                sub_hits = [
+                    (abs(len(rn) - len(nk)), ri)
+                    for ri, rn in enumerate(norm_raw_sents)
+                    if rn and (nk in rn or (len(rn) >= 24 and rn in nk))
+                ]
+                if sub_hits:
+                    sub_hits.sort(key=lambda x: x[0])
+                    matched_si = sub_hits[0][1]
+                elif norm_raw_sents:
+                    s_toks = set(re.findall(r"[a-z0-9]+", nk))
+                    s_suf = nk[-24:]
+                    best_ri, best_sc = matched_si, 0.0
+                    for ri, rn in enumerate(norm_raw_sents):
+                        r_toks = set(re.findall(r"[a-z0-9]+", rn))
+                        if not r_toks:
+                            continue
+                        jacc = len(s_toks & r_toks) / max(1, len(s_toks | r_toks))
+                        suf_bonus = 0.25 if (len(s_suf) >= 8 and s_suf in rn) else 0.0
+                        sc_r = jacc + suf_bonus
+                        if sc_r > best_sc:
+                            best_sc = sc_r
+                            best_ri = ri
+                    if best_sc >= 0.35:
+                        matched_si = best_ri
             sentence_id = f"{ch.chunk_id}::s{matched_si}"
 
             spans = _extract_typed_spans(s)
@@ -877,25 +962,49 @@ def grade_exam_submission(
     per_question: List[Dict[str, Any]] = []
     sec_stats: Dict[str, Dict[str, Any]] = {}
 
+    ua = user_answers if isinstance(user_answers, dict) else {}
     for q in questions:
-        qid = str(q["id"])
-        chosen = user_answers.get(qid)
-        correct_idx = int(q["correct_index"])
+        if not isinstance(q, dict) or "id" not in q or "correct_index" not in q:
+            raise ValueError("Mỗi câu hỏi cần là dict hợp lệ chứa đầy đủ `id` và `correct_index`.")
+        raw_ci = q["correct_index"]
+        if isinstance(raw_ci, bool) or not isinstance(raw_ci, int) or raw_ci < 0:
+            raise ValueError(f"Giá trị `correct_index` không hợp lệ cho câu hỏi {q['id']!r}: {raw_ci!r}")
+        opts_list = q.get("options")
+        if isinstance(opts_list, list) and len(opts_list) > 0 and raw_ci >= len(opts_list):
+            raise ValueError(f"Giá trị `correct_index` vượt quá số lựa chọn cho câu hỏi {q['id']!r}: {raw_ci!r}")
+        correct_idx = raw_ci
+        raw_qid = q["id"]
+        qid = str(raw_qid)
+        if qid in ua:
+            chosen = ua[qid]
+        elif raw_qid in ua:
+            chosen = ua[raw_qid]
+        else:
+            chosen = None
+        ca_raw = q.get("correct_answer")
+        ca_str = str(ca_raw).strip() if ca_raw is not None else ""
         is_correct = False
-        if chosen is not None and not isinstance(chosen, bool) and str(chosen) != "":
+        if chosen is not None and not isinstance(chosen, bool) and str(chosen).strip() != "":
             if isinstance(chosen, float):
                 if math.isfinite(chosen) and chosen.is_integer():
                     is_correct = int(chosen) == correct_idx
             elif isinstance(chosen, int):
                 is_correct = chosen == correct_idx
             else:
-                try:
-                    is_correct = int(chosen) == correct_idx
-                except (TypeError, ValueError, OverflowError):
-                    is_correct = _norm_key(str(chosen)) == _norm_key(str(q["correct_answer"]))
+                if ca_str:
+                    c_norm = _norm_key(str(chosen))
+                    ca_norm = _norm_key(ca_str)
+                    if c_norm and ca_norm and c_norm == ca_norm:
+                        is_correct = True
+                if not is_correct:
+                    try:
+                        is_correct = int(chosen) == correct_idx
+                    except (TypeError, ValueError, OverflowError):
+                        is_correct = False
         if is_correct:
             correct_count += 1
 
+        out_chosen = None if (isinstance(chosen, float) and not math.isfinite(chosen)) else chosen
         cit = q.get("citation") or {}
         sec_key = f"{cit.get('doc_name', '')} :: {cit.get('section', 'Nội dung chính')}"
         st = sec_stats.setdefault(
@@ -918,7 +1027,7 @@ def grade_exam_submission(
                 "id": qid,
                 "index": q.get("index"),
                 "is_correct": is_correct,
-                "chosen_index": chosen,
+                "chosen_index": out_chosen,
                 "correct_index": correct_idx,
                 "correct_answer": q.get("correct_answer"),
                 "explanation": q.get("explanation", ""),

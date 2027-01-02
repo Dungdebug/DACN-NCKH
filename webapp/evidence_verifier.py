@@ -158,8 +158,8 @@ _BILINGUAL_ATTR_BRIDGE: Tuple[Tuple[Tuple[str, ...], Tuple[str, ...]], ...] = (
     (("cong suat", "dien nang"), ("power", "watt", "kw", "mw")),
     (("hieu suat",), ("efficiency", "performance", "%")),
     (("dung luong", "nang luong"), ("capacity", "energy", "kwh", "wh")),
-    (("van toc", "toc do"), ("speed", "velocity", "throughput")),
-    (("nhiet do",), ("temperature", "thermal", "mk", "celsius")),
+    (("van toc", "toc do"), ("speed", "velocity", "km/h", "m/s", "throughput")),
+    (("nhiet do",), ("temperature", "thermal", "mk", "celsius", "°c", "°f", "degrees")),
     (("do sau", "do cao", "quy dao"), ("depth", "altitude", "orbit", "meters", "km")),
     (("tai trong", "suc nang", "khoi luong"), ("weight", "mass", "payload", "lifting", "kg")),
     (("phat thai", "khi thai", "cacbon"), ("carbon", "emission", "emissions", "gco2")),
@@ -200,9 +200,22 @@ def _norm_tokens(text: str) -> List[str]:
     return [t for t in re.findall(r"[a-z0-9]+", _strip_accents((text or "").lower())) if len(t) >= 2 or t.isdigit()]
 
 
+_VI_DIAC_CHAR_RE = re.compile(r"[đăâêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]")
+_VI_UNIQUE_CHAR_RE = re.compile(r"[đăơưảãạằắẳẵặầấẩẫậẻẽẹềếểễệỉĩịỏõọồốổỗộờớởỡợủũụừứửữựỳýỷỹỵ]")
+
+
 def _diacritic_tokens(text: str) -> Set[str]:
     nfc = unicodedata.normalize("NFC", (text or "").lower())
     return {t for t in re.findall(r"[^\W_]{2,}", nfc) if not t.isascii()}
+
+
+def _has_vi_diacritics_text(text: str) -> bool:
+    """True only when text actually contains Vietnamese-specific diacritic words (never tripped by 1 EN loanword like `naïve` or `µs`)."""
+    nfc = unicodedata.normalize("NFC", (text or "").lower())
+    vi_words = {t for t in re.findall(r"[^\W_]{2,}", nfc) if _VI_DIAC_CHAR_RE.search(t)}
+    if len(vi_words) >= 3:
+        return True
+    return len(vi_words) >= 2 and any(_VI_UNIQUE_CHAR_RE.search(w) for w in vi_words)
 
 
 def _content_tokens(text: str) -> List[str]:
@@ -481,6 +494,15 @@ class EvidenceVerifier:
             if not (is_entity_choice_en and cue == "ratio")
         )
         is_def_q = any(cue in q_norm for cue in _DEFINITION_QUERY_CUES)
+        from webapp.reasoning.fact_graph import extract_rigid_codes, has_unit_measurement
+        from webapp.reasoning.semantic_recovery import (
+            check_neural_paraphrase_consensus,
+            compute_concept_bridge_hits,
+            is_semantic_recovery_enabled,
+        )
+
+        q_rigid_codes = extract_rigid_codes(query)
+        sem_recovery_on = is_semantic_recovery_enabled()
 
         raw_pairs: List[Tuple[EvidenceAssessment, Dict[str, Any], Tuple[Any, float]]] = []
         pair_meta: List[Dict[str, Any]] = []
@@ -536,24 +558,68 @@ class EvidenceVerifier:
             sec_token_set = set(_norm_tokens(sec_combo))
             sec_content_set = {t for t in _content_tokens(sec_combo) if not t.isdigit()} or sec_token_set
             c_diac = _diacritic_tokens(full_combo)
+            c_is_vi_text = _has_vi_diacritics_text(full_combo)
             c_bigrams = _bigrams(_content_tokens(full_combo))
             text_norm = _strip_accents(text.lower())
+            full_combo_norm = _strip_accents(full_combo.lower())
+            text_low = full_combo.lower()
+
+            # Rigid alphanumeric code guard: block sibling-code false match (e.g. query "Alpha-2" hitting "Alpha-1" via shared stem "alpha")
+            # while never blocking legitimate 2-hop bridge chunks that don't mention any sibling code.
+            rigid_code_mismatch = False
+            if q_rigid_codes:
+                has_exact_rc = any(
+                    re.search(rf"(?<![a-z0-9-]){re.escape(_strip_accents(rc.lower()))}(?![a-z0-9-])", full_combo_norm)
+                    for rc in q_rigid_codes
+                )
+                if not has_exact_rc:
+                    c_rigid_codes = extract_rigid_codes(full_combo)
+                    q_stems = {
+                        re.split(r"[-_.\s]", _strip_accents(rc.lower()))[0]
+                        for rc in q_rigid_codes
+                        if len(re.split(r"[-_.\s]", _strip_accents(rc.lower()))[0]) >= 3
+                    }
+                    c_stems = {
+                        re.split(r"[-_.\s]", _strip_accents(rc.lower()))[0]
+                        for rc in c_rigid_codes
+                        if len(re.split(r"[-_.\s]", _strip_accents(rc.lower()))[0]) >= 3
+                    }
+                    if q_stems & c_stems:
+                        rigid_code_mismatch = True
 
             matched_terms = sorted(q_content_set & c_token_set) if q_content_set else []
             has_meaningful_seed = any((not t.isdigit()) or len(t) >= 2 for t in matched_terms)
             # Cross-lingual VI->EN technical attribute bridging (supports accented & accentless VI; requires >=1 shared entity/code token!)
-            is_cross_lingual_vi_en = bool(q_is_vi and not c_diac and has_meaningful_seed)
+            is_cross_lingual_vi_en = bool(q_is_vi and not c_is_vi_text and has_meaningful_seed and not rigid_code_mismatch)
             cross_attr_hits = 0
             if is_cross_lingual_vi_en:
                 for vi_phrases, en_terms in _BILINGUAL_ATTR_BRIDGE:
                     if any(vp in q_norm for vp in vi_phrases):
-                        if any((et in c_token_set) or (et == "%" and "%" in text) for et in en_terms):
+                        if any(
+                            (et in c_token_set) or (any(sym in et for sym in ("%", "/", "°")) and et in text_low)
+                            for et in en_terms
+                        ):
                             cross_attr_hits += 1
                             for vp in vi_phrases:
                                 if vp in q_norm:
                                     for vt in vp.split():
                                         if vt in q_content_set and vt not in matched_terms:
                                             matched_terms.append(vt)
+            # Bidirectional VI<->EN / VI<->VI / EN<->EN same-dimension concept bridge (requires anchor fidelity)
+            sem_bridged_tokens: Set[str] = set()
+            sem_bridged_concepts: List[str] = []
+            # Route descriptions, headings and model codes can identify the right
+            # subject without providing the requested measurement. Keep those
+            # candidates as bridges but give them no extra numeric-answer credit.
+            if (sem_recovery_on and not rigid_code_mismatch
+                    and (not is_numeric_q or has_unit_measurement(text))):
+                sem_bridged_tokens, sem_bridged_concepts = compute_concept_bridge_hits(
+                    query, text, q_content_set, set(_norm_tokens(text))
+                )
+                for bt in sorted(sem_bridged_tokens):
+                    if bt not in matched_terms:
+                        matched_terms.append(bt)
+
             kw_cov = len(matched_terms) / max(1, len(q_content_set)) if q_content_set else 0.0
 
             subj_matched = (subj_set & (c_token_set | set(matched_terms))) if subj_set else set()
@@ -568,17 +634,29 @@ class EvidenceVerifier:
             )
             bg_cov = len(subj_bigrams & c_bigrams) / max(1, len(subj_bigrams)) if subj_bigrams else kw_cov
 
-            # Diacritic fidelity check for accented Vietnamese queries (skip penalty on verified VI->EN cross-lingual hits)
+            # Diacritic fidelity check for accented Vietnamese queries (skip penalty on verified VI->EN cross-lingual hits;
+            # for verified concept bridges, credit ONLY the bridged synonym tokens while keeping unbridged entity diacritics strict)
             diac_match_ratio = 1.0
             if q_diac and not (is_cross_lingual_vi_en and cross_attr_hits >= 1):
                 q_diac_content = {w for w in q_diac if _strip_accents(w) not in _STOPWORDS}
                 if q_diac_content:
-                    diac_match_ratio = len(q_diac_content & c_diac) / len(q_diac_content)
+                    diac_hits = sum(
+                        1 for w in q_diac_content
+                        if (w in c_diac) or (sem_bridged_tokens and _strip_accents(w) in sem_bridged_tokens)
+                    )
+                    diac_match_ratio = diac_hits / len(q_diac_content)
             subj_diac_ratio = diac_match_ratio
             if subject and not (is_cross_lingual_vi_en and cross_attr_hits >= 1):
                 s_diac = _diacritic_tokens(subject)
                 s_diac_content = {w for w in s_diac if _strip_accents(w) not in _STOPWORDS}
-                subj_diac_ratio = (len(s_diac_content & c_diac) / len(s_diac_content)) if s_diac_content else 1.0
+                if s_diac_content:
+                    s_diac_hits = sum(
+                        1 for w in s_diac_content
+                        if (w in c_diac) or (sem_bridged_tokens and _strip_accents(w) in sem_bridged_tokens)
+                    )
+                    subj_diac_ratio = s_diac_hits / len(s_diac_content)
+                else:
+                    subj_diac_ratio = 1.0
 
             # Intent alignment check
             intent_bonus = 0.0
@@ -640,6 +718,8 @@ class EvidenceVerifier:
                 # with phrase/bigram adjacency; 3-4 word queries without any bigram/phrase match require >= 75% coverage.
                 if is_cross_lingual_vi_en and cross_attr_hits >= 1:
                     has_core_match = subj_cov >= 0.50 and kw_cov >= 0.50
+                elif sem_bridged_concepts and not rigid_code_mismatch:
+                    has_core_match = subj_cov >= 0.50 and kw_cov >= 0.50 and diac_match_ratio >= 0.50
                 elif len(subj_set) == 2:
                     has_core_match = (
                         subj_cov >= 0.99
@@ -667,6 +747,28 @@ class EvidenceVerifier:
                             and (has_structural_ref or any((not t.isdigit()) or len(t) >= 4 for t in matched_terms))
                         )
                     )
+                structural_marker_mismatch = False
+                if has_structural_ref and matched_terms and all(t.isdigit() and len(t) <= 2 for t in matched_terms):
+                    chunk_has_structural_marker = bool(
+                        re.search(
+                            r"\b(?:chuong|muc|phan|bai|bang|hinh|trang|chapter|section|part|table|figure|page|heading)\s*(?:so\s*)?(?:\d+|[ivxlcdm]+)\b",
+                            full_combo_norm,
+                        )
+                    ) or (bool(sec_combo.strip()) and any(t in sec_token_set for t in matched_terms))
+                    if not chunk_has_structural_marker:
+                        structural_marker_mismatch = True
+                        has_core_match = False
+                if rigid_code_mismatch:
+                    has_core_match = False
+                if (
+                    q_diac
+                    and c_is_vi_text
+                    and not (is_cross_lingual_vi_en and cross_attr_hits >= 1)
+                    and not sem_bridged_concepts
+                    and diac_match_ratio == 0.0
+                    and len([w for w in q_diac if _strip_accents(w) not in _STOPWORDS]) >= 2
+                ):
+                    has_core_match = False
                 if not has_structural_ref and matched_terms and all(t.isdigit() and len(t) == 1 for t in matched_terms):
                     has_core_match = False
                 # Guard: numeric questions without any numbers in text cannot be direct_answer alone
@@ -676,6 +778,8 @@ class EvidenceVerifier:
                 if has_core_match and ev_score >= 0.44:
                     label = "direct_answer"
                     reason = f"Khớp trực tiếp chủ đề ({int(subj_cov * 100)}%) và từ khóa câu hỏi ({int(kw_cov * 100)}%)."
+                    if sem_bridged_concepts:
+                        reason = f"{reason} [sem_recovery_concept={','.join(sem_bridged_concepts[:3])}]"
                 elif (subj_cov >= 0.34 or kw_cov >= 0.34) and ev_score >= 0.28:
                     label = "supporting"
                     reason = f"Có ngữ cảnh liên quan một phần (chủ đề {int(subj_cov * 100)}%, từ khóa {int(kw_cov * 100)}%)."
@@ -709,6 +813,8 @@ class EvidenceVerifier:
                     "phrase_bonus": phrase_bonus,
                     "diac_ratio": diac_match_ratio,
                     "has_num": has_num or (not is_numeric_q),
+                    "rigid_code_mismatch": rigid_code_mismatch,
+                    "structural_marker_mismatch": structural_marker_mismatch if not (section_scoped or overview_mode) else False,
                 }
             )
 
@@ -871,6 +977,8 @@ class EvidenceVerifier:
                             )
                             if (
                                 not vi_short_oos_block
+                                and not m_p.get("rigid_code_mismatch")
+                                and not m_p.get("structural_marker_mismatch")
                                 and ass.label in ("supporting", "weak")
                                 and ans_p >= ans_thr
                                 and rel_p >= rel_thr
@@ -1006,7 +1114,30 @@ class EvidenceVerifier:
                                 and ms_val >= 0.15
                                 and has_num_ok
                             )
-                            if ass.label in ("supporting", "weak") and (h3v4_strong or h3v4_para_rescue):
+                            m_p_v8 = pair_meta[idx_p]
+                            vi_short_oos_v8 = (
+                                bool(q_diac)
+                                and 2 <= len(subj_set) <= 4
+                                and ass.bigram_coverage == 0.0
+                                and m_p_v8["phrase_bonus"] == 0.0
+                                and not (m_p_v8["diac_ratio"] >= 0.65 and ass.subject_coverage >= 0.75)
+                            )
+                            sem_ok_v8, sem_tag_v8 = check_neural_paraphrase_consensus(
+                                suff,
+                                ms_val,
+                                min_sal,
+                                has_num_ok=has_num_ok,
+                                rigid_code_mismatch=bool(m_p_v8.get("rigid_code_mismatch")),
+                                structural_marker_mismatch=bool(m_p_v8.get("structural_marker_mismatch")),
+                                vi_short_oos_block=vi_short_oos_v8,
+                            )
+                            if (
+                                not m_p_v8.get("rigid_code_mismatch")
+                                and not m_p_v8.get("structural_marker_mismatch")
+                                and ass.label in ("supporting", "weak")
+                                and (ass.keyword_coverage > 0.0 or ass.subject_coverage > 0.0)
+                                and (h3v4_strong or h3v4_para_rescue)
+                            ):
                                 ass.label = "direct_answer"
                                 ass.evidence_score = max(
                                     ass.evidence_score,
@@ -1016,6 +1147,17 @@ class EvidenceVerifier:
                                     f"{ass.reason} [H7+H3v4 rescue rel={p_rel:.2f}, ent={p_ent:.2f}, "
                                     f"ans={p_ans:.2f}, ms={ms_val:.2f}]"
                                 )
+                            elif (
+                                sem_ok_v8
+                                and ass.label in ("supporting", "weak", "irrelevant")
+                                and ass.evidence_score > 0.05
+                            ):
+                                ass.label = "direct_answer"
+                                ass.evidence_score = max(
+                                    ass.evidence_score,
+                                    0.30 * ass.evidence_score + 0.25 * p_rel + 0.20 * p_ent + 0.15 * p_attr + 0.10 * p_ans,
+                                )
+                                ass.reason = f"{ass.reason} {sem_tag_v8}"
                             else:
                                 neural_v8 = 0.35 * p_rel + 0.30 * p_ent + 0.25 * p_ans + 0.10 * max(0.0, min(1.0, ms_val))
                                 ass.evidence_score = max(0.0, min(1.0, 0.72 * ass.evidence_score + 0.28 * neural_v8))

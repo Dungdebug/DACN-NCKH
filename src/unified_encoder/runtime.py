@@ -10,6 +10,7 @@ Shares the frozen 100% homegrown `webapp.neural_encoder.StructHopeHomegrownEncod
 from __future__ import annotations
 
 from collections import OrderedDict
+import hashlib
 import os
 from pathlib import Path
 import threading
@@ -95,8 +96,6 @@ class UnifiedEncoderRuntime:
         manifest = self.meta.get("bundle_manifest") if isinstance(self.meta, dict) else None
         if not isinstance(manifest, dict):
             return
-        import hashlib
-
         def _full_sha(p: Any) -> str:
             fp = Path(str(p))
             if not fp.is_file():
@@ -105,19 +104,19 @@ class UnifiedEncoderRuntime:
             with fp.open("rb") as fh:
                 for blk in iter(lambda: fh.read(1 << 20), b""):
                     h.update(blk)
-            return h.hexdigest()[:16]
+            return h.hexdigest()
 
-        exp_tok = str(manifest.get("tokenizer_sha256") or "")
-        exp_bb = str(manifest.get("backbone_sha256") or "")
+        exp_tok = str(manifest.get("tokenizer_sha256") or "").strip().lower()
+        exp_bb = str(manifest.get("backbone_sha256") or "").strip().lower()
         cur_tok = _full_sha(getattr(self.encoder, "tokenizer_path", ""))
         cur_bb = _full_sha(getattr(self.encoder, "checkpoint_path", ""))
-        if exp_tok and cur_tok and exp_tok != cur_tok:
+        if exp_tok and cur_tok and not cur_tok.startswith(exp_tok):
             raise RuntimeError(
-                f"Bundle mismatch: heads.pt expects tokenizer sha256={exp_tok}, active encoder has {cur_tok}"
+                f"Bundle mismatch: heads.pt expects tokenizer sha256={exp_tok}, active encoder has {cur_tok[:len(exp_tok)]}"
             )
-        if exp_bb and cur_bb and exp_bb != cur_bb:
+        if exp_bb and cur_bb and not cur_bb.startswith(exp_bb):
             raise RuntimeError(
-                f"Bundle mismatch: heads.pt expects backbone sha256={exp_bb}, active encoder has {cur_bb}"
+                f"Bundle mismatch: heads.pt expects backbone sha256={exp_bb}, active encoder has {cur_bb[:len(exp_bb)]}"
             )
 
     @classmethod
@@ -239,21 +238,26 @@ class UnifiedEncoderRuntime:
                     return None
             return inst
 
+    @staticmethod
+    def _text_digest(text: Optional[str]) -> str:
+        return hashlib.sha1((text or "").strip().encode("utf-8")).hexdigest()
+
     def _put_cache_locked(self, cache_key: Tuple[str, bool, str], vec: np.ndarray) -> None:
-        self._passage_cache[cache_key] = vec
+        self._passage_cache[cache_key] = np.array(vec, copy=True)
         self._passage_cache.move_to_end(cache_key)
         while len(self._passage_cache) > self._MAX_CACHE_ENTRIES:
             self._passage_cache.popitem(last=False)
 
     def _encode_passages_cached(self, texts: Sequence[str]) -> np.ndarray:
-        """Encode passages with bounded LRU in-memory cache keyed by (bundle_sig, head1_active, text)."""
+        """Encode passages with bounded LRU in-memory cache keyed by (bundle_sig, head1_active, sha1)."""
         n = len(texts)
         if n == 0:
             return np.zeros((0, self.encoder.dim), dtype=np.float32)
 
         h1_active = self.encoder.is_head1_contrastive_active()
         bsig = self._bundle_sig
-        keys = [(t or "").strip()[:2000] for t in texts]
+        cleaned = [(t or "").strip() for t in texts]
+        keys = [self._text_digest(c) for c in cleaned]
         out = np.zeros((n, self.encoder.dim), dtype=np.float32)
         missing_idx: List[int] = []
         missing_texts: List[str] = []
@@ -267,7 +271,7 @@ class UnifiedEncoderRuntime:
                     out[i] = vec
                 else:
                     missing_idx.append(i)
-                    missing_texts.append(k)
+                    missing_texts.append(cleaned[i])
 
         if missing_texts:
             encoded = self.encoder.encode_passages(
@@ -291,33 +295,39 @@ class UnifiedEncoderRuntime:
         if not texts:
             return 0
         h1_active = self.encoder.is_head1_contrastive_active()
-        missing: List[str] = []
+        bsig = self._bundle_sig
+        missing_keys: List[str] = []
+        missing_texts: List[str] = []
         seen_local = set()
 
         with self._cache_lock:
             for t in texts:
-                k = (t or "").strip()[:2000]
-                if not k or k in seen_local:
+                c = (t or "").strip()
+                if not c:
+                    continue
+                k = self._text_digest(c)
+                if k in seen_local:
                     continue
                 seen_local.add(k)
-                ck = (h1_active, k)
+                ck = (bsig, h1_active, k)
                 if ck in self._passage_cache:
                     self._passage_cache.move_to_end(ck)
                 else:
-                    missing.append(k)
+                    missing_keys.append(k)
+                    missing_texts.append(c)
 
-        if not missing:
+        if not missing_texts:
             return 0
 
         encoded = self.encoder.encode_passages(
-            missing,
+            missing_texts,
             batch_size=64,
             max_length=self.max_length,
         )
         with self._cache_lock:
-            for k, vec in zip(missing, encoded):
-                self._put_cache_locked((h1_active, k), vec)
-        return len(missing)
+            for k, vec in zip(missing_keys, encoded):
+                self._put_cache_locked((bsig, h1_active, k), vec)
+        return len(missing_keys)
 
     def classify_lines(
         self,
@@ -380,18 +390,26 @@ class UnifiedEncoderRuntime:
         """
         if not texts:
             return []
+        q_clean = (query or "").strip()
+        if not q_clean:
+            return [(0.0, 0.0) for _ in texts]
         if not is_torch_main_thread():
             return run_on_torch_thread(self.score_query_texts, query, texts)
 
-        q_key = (query or "").strip()[:512]
+        q_key = self._text_digest(q_clean)
         bsig = self._bundle_sig
         out: List[Optional[Tuple[float, float]]] = [None] * len(texts)
         miss_idx: List[int] = []
         miss_texts: List[str] = []
+        miss_keys: List[str] = []
 
         with self._cache_lock:
             for i, t in enumerate(texts):
-                tk = (t or "").strip()[:1200]
+                t_clean = (t or "").strip()
+                if not t_clean:
+                    out[i] = (0.0, 0.0)
+                    continue
+                tk = self._text_digest(t_clean)
                 ck = (bsig, q_key, tk)
                 hit = self._h3_pair_cache.get(ck)
                 if hit is not None:
@@ -400,6 +418,7 @@ class UnifiedEncoderRuntime:
                 else:
                     miss_idx.append(i)
                     miss_texts.append(t)
+                    miss_keys.append(tk)
 
         if miss_texts:
             q_vec = self.encoder.encode_query(query, max_length=self.max_length)  # (384,)
@@ -423,7 +442,7 @@ class UnifiedEncoderRuntime:
                 for local_i, orig_i in enumerate(miss_idx):
                     pair = pairs[local_i]
                     out[orig_i] = pair
-                    ck = (bsig, q_key, (miss_texts[local_i] or "").strip()[:1200])
+                    ck = (bsig, q_key, miss_keys[local_i])
                     self._h3_pair_cache[ck] = pair
                     self._h3_pair_cache.move_to_end(ck)
                     while len(self._h3_pair_cache) > 8192:

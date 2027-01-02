@@ -299,47 +299,57 @@ class ContinuumMemorySystem(nn.Module):
             for l_idx in active_levels:
                 self._tokens_since_update[l_idx] += num_tokens
                 c_l = self.chunk_sizes[l_idx]
+                total_tok = self._tokens_since_update[l_idx]
 
-                if self._tokens_since_update[l_idx] >= c_l or (
-                    allow_partial_flush and self._tokens_since_update[l_idx] > 0
-                ):
-                    denom = float(self._tokens_since_update[l_idx]) if self.grad_reduction == "mean" else 1.0
+                full_updates = total_tok // c_l
+                rem_tok = total_tok % c_l
+                do_partial = allow_partial_flush and (rem_tok > 0)
+                n_updates = full_updates + (1 if do_partial else 0)
+
+                if n_updates > 0:
                     eta_l = self.learning_rates[l_idx]
+                    inv_total = 1.0 / float(total_tok)
 
                     for name, p in self.blocks[l_idx].named_parameters():
                         g_acc = self._grad_accum[l_idx].get(name, None)
                         if g_acc is None:
                             continue
-                        g_step = g_acc / denom
+                        g_per_tok = g_acc * inv_total
 
-                        if self.inner_optimizer == "dgd" and p.ndim == 2:
-                            x_in = self._last_inputs.get((l_idx, name), None)
-                            new_p = dgd_step_matrix(
-                                weight=p,
-                                grad_weight=g_step,
-                                layer_input=x_in,
-                                lr=eta_l,
-                                retention=1.0,
-                                normalize_input=True,
-                            )
-                            p.copy_(new_p)
-                        else:
-                            p.add_(g_step, alpha=-eta_l)
+                        for u_i in range(n_updates):
+                            step_toks = float(c_l) if u_i < full_updates else float(rem_tok)
+                            g_step = g_per_tok if self.grad_reduction == "mean" else (g_per_tok * step_toks)
+                            if self.inner_optimizer == "dgd" and p.ndim == 2:
+                                x_in = self._last_inputs.get((l_idx, name), None)
+                                new_p = dgd_step_matrix(
+                                    weight=p,
+                                    grad_weight=g_step,
+                                    layer_input=x_in,
+                                    lr=eta_l,
+                                    retention=1.0,
+                                    normalize_input=True,
+                                )
+                                p.copy_(new_p)
+                            else:
+                                p.add_(g_step, alpha=-eta_l)
 
-                    self._grad_accum[l_idx].clear()
-                    if self._tokens_since_update[l_idx] >= c_l:
-                        self._tokens_since_update[l_idx] %= c_l
-                    else:
+                        if not do_partial and rem_tok > 0:
+                            self._grad_accum[l_idx][name] = g_per_tok * float(rem_tok)
+
+                    if do_partial or rem_tok == 0:
+                        self._grad_accum[l_idx].clear()
                         self._tokens_since_update[l_idx] = 0
+                    else:
+                        self._tokens_since_update[l_idx] = rem_tok
 
-                    self.update_counts[l_idx] += 1
-                    updated_levels.append(l_idx)
+                    self.update_counts[l_idx] += n_updates
+                    updated_levels.extend([l_idx] * n_updates)
 
             # Nested CMS (Equation 72, page 28):
             # When slower level s updates after completing C^(s), faster child level (s - 1 in high->low order)
             # re-initializes to its meta-learned initial state theta_0.
             if self.variant == "nested" and updated_levels:
-                for l_idx in updated_levels:
+                for l_idx in set(updated_levels):
                     # Find any strictly faster level (smaller chunk size) and reset it to theta_0
                     for faster_idx in range(self.num_levels):
                         if self.chunk_sizes[faster_idx] < self.chunk_sizes[l_idx]:
